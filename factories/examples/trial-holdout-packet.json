@@ -1,0 +1,21 @@
+{
+  "theme": "How might a shift to a morning index-options settlement change the gap between near-term at-the-money implied volatility and the next monthly expiry?",
+  "as_of": "2026-07-14",
+  "sources": [
+    {
+      "id": "settlement-notice",
+      "date": "2026-07-07",
+      "text": "Fictional Lyra Exchange notice: starting July 24, the expiring weekly contracts settle using opening prints. The next monthly expiry still uses closing prints."
+    },
+    {
+      "id": "liquidity-sheet",
+      "date": "2026-07-13",
+      "text": "Fictional quotes from a prior weekly expiry showed wider bid-ask spreads during the first 15 minutes than at midday. The sheet contained spreads only, without implied volatility or position data."
+    },
+    {
+      "id": "broker-note",
+      "date": "2026-07-14",
+      "text": "One fictional broker expects weekly hedges to roll into the next expiry by the prior close. The note gives no aggregate positioning estimate."
+    }
+  ]
+}

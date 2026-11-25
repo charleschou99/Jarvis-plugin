@@ -1,0 +1,38 @@
+{
+  "discovery": {
+    "trace_name": "jarvis.discovery",
+    "environment": "development",
+    "tags": [
+      "jarvis",
+      "discovery"
+    ],
+    "credentials_prefix": "JARVIS_DISCOVERY_LANGFUSE"
+  },
+  "framing": {
+    "trace_name": "jarvis.framing",
+    "environment": "development",
+    "tags": [
+      "jarvis",
+      "framing"
+    ],
+    "credentials_prefix": "JARVIS_FRAMING_LANGFUSE"
+  },
+  "study": {
+    "trace_name": "jarvis.study",
+    "environment": "development",
+    "tags": [
+      "jarvis",
+      "study"
+    ],
+    "credentials_prefix": "JARVIS_STUDY_LANGFUSE"
+  },
+  "engineering": {
+    "trace_name": "jarvis.engineering",
+    "environment": "development",
+    "tags": [
+      "jarvis",
+      "engineering"
+    ],
+    "credentials_prefix": "JARVIS_ENGINEERING_LANGFUSE"
+  }
+}

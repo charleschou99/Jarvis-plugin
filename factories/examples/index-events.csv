@@ -1,0 +1,5 @@
+event_id,cohort,iv_before,iv_after,control_iv_change
+weight-1,publication,23,22,0.2
+weight-2,publication,21,20.4,-0.1
+close-1,effective-close,20,20.6,0.2
+close-2,effective-close,22,22.3,0.1

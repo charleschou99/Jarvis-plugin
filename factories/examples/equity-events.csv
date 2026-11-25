@@ -1,0 +1,4 @@
+event_id,cohort,return_before,return_after,sector_change
+issuer-1,announcement,0,2.4,0.8
+issuer-2,announcement,0,-1.0,-0.3
+issuer-3,announcement,0,0.9,0.4

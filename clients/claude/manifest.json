@@ -1,0 +1,17 @@
+{
+  "manifest_version": "0.4",
+  "name": "jarvis",
+  "display_name": "Jarvis",
+  "version": "0.1.0",
+  "description": "Use the Jarvis equity and index research factories from Claude Desktop.",
+  "author": { "name": "Jarvis" },
+  "server": {
+    "type": "uv",
+    "entry_point": "server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "server.py"]
+    }
+  },
+  "tools_generated": true
+}

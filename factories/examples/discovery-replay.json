@@ -1,0 +1,32 @@
+{
+  "packet_sha256": "c9e665bc65974f30a57c2e665fb2e80942aaf1b697e769d753b0bf1c9e46dd99",
+  "lead": {
+    "thesis": "Effective-close hedging demand could lift index implied volatility.",
+    "assumption": "The supplied desk expectation reflects positioning at the close.",
+    "mechanism": "Option hedging concentrates when the new basket takes effect.",
+    "prediction": "Matched IV changes are larger near the effective close.",
+    "test": "Compare like-for-like IV changes at publication and implementation.",
+    "falsifier": "Changes concentrate at publication and disappear by implementation.",
+    "source_ids": [
+      "schedule",
+      "memo"
+    ],
+    "consensus_status": "inferred"
+  },
+  "challenge": {
+    "assessment": "Timing of final information changes which event window tests the mechanism.",
+    "alternative": {
+      "thesis": "Weight publication may resolve uncertainty before the effective close.",
+      "assumption": "Once weights are final, exposure is sufficiently predictable to hedge.",
+      "mechanism": "The publication can remove a source of event uncertainty.",
+      "prediction": "Matched IV falls near publication with little additional decline at implementation.",
+      "test": "Measure the change separately at both event timestamps using matched contracts.",
+      "falsifier": "The publication windows show no decline and the main move consistently follows implementation.",
+      "source_ids": [
+        "method",
+        "schedule"
+      ],
+      "consensus_status": "inferred"
+    }
+  }
+}

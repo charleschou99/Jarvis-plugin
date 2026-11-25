@@ -1,0 +1,14 @@
+{
+  "name": "jarvis-local",
+  "interface": {
+    "displayName": "Jarvis local plugins"
+  },
+  "plugins": [
+    {
+      "name": "jarvis",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

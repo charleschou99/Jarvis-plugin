@@ -1,0 +1,21 @@
+{
+  "theme": "How might a scheduled rebalance affect one-month at-the-money index option implied volatility?",
+  "as_of": "2026-06-09",
+  "sources": [
+    {
+      "id": "method",
+      "date": "2026-05-01",
+      "text": "Fictional Orion Index rulebook: the preliminary basket is announced before final weights are published. Rebalance trades are marked at the effective close."
+    },
+    {
+      "id": "schedule",
+      "date": "2026-06-08",
+      "text": "Fictional calendar: final weights are scheduled for June 12 at 16:00 New York time. Effective close is June 19 at 16:00. Options observations can be matched at the same maturity and moneyness."
+    },
+    {
+      "id": "memo",
+      "date": "2026-06-09",
+      "text": "One fictional desk note expects effective-close hedging demand. This is one desk's stated expectation."
+    }
+  ]
+}

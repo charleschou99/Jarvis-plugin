@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "jarvis",
+  "version": "0.1.0",
+  "description": "Use the Jarvis equity research factories from a local ChatGPT thread.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Jarvis",
+        "shortDescription": "Work with your local equity research factories"
+      }
+    }
+  }
+}

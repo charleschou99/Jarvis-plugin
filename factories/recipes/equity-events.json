@@ -1,0 +1,20 @@
+{
+  "id": "paired-event-change",
+  "before": "return_before",
+  "after": "return_after",
+  "benchmark": {"kind": "matched_control", "name": "Corresponding same-window sector return change", "column": "sector_change"},
+  "measure": "cumulative equity return",
+  "checks": [
+    "Check issuer eligibility at the observation date.",
+    "Compare with a sector control over the same interval."
+  ],
+  "module": "paired_event_change",
+  "required_inputs": [
+    "event_id",
+    "cohort",
+    "return_before",
+    "return_after",
+    "sector_change"
+  ],
+  "method": "Compute after-minus-before change per event, subtract its matched benchmark change, and report means by cohort and overall."
+}

@@ -1,0 +1,10 @@
+{
+  "desk": "US index options",
+  "scope": "US equity/index vanilla options",
+  "outside_scope": "non-US-equity/index vanilla options",
+  "unit": "IV points",
+  "pnl_currency": "USD",
+  "population": "point-in-time index membership",
+  "risk": "Changes to tenor or moneyness can dominate the event comparison.",
+  "recipe": "../recipes/index-options.json"
+}

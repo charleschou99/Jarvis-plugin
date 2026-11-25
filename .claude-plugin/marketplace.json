@@ -1,0 +1,12 @@
+{
+  "name": "jarvis-local",
+  "description": "Install the Jarvis research plugin from this folder.",
+  "owner": { "name": "Jarvis" },
+  "plugins": [
+    {
+      "name": "jarvis",
+      "source": "./",
+      "description": "Local equity and index research factories."
+    }
+  ]
+}

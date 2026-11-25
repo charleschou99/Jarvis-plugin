@@ -1,0 +1,20 @@
+{
+  "id": "paired-event-change",
+  "before": "iv_before",
+  "after": "iv_after",
+  "benchmark": {"kind": "matched_control", "name": "Matched non-event change at the same tenor and moneyness", "column": "control_iv_change"},
+  "measure": "one-month ATM implied volatility",
+  "checks": [
+    "Use the eligible membership on each event date.",
+    "Match tenor, moneyness and observation time."
+  ],
+  "module": "paired_event_change",
+  "required_inputs": [
+    "event_id",
+    "cohort",
+    "iv_before",
+    "iv_after",
+    "control_iv_change"
+  ],
+  "method": "Compute after-minus-before change per event, subtract its matched benchmark change, and report means by cohort and overall."
+}

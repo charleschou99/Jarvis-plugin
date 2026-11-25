@@ -1,0 +1,9 @@
+{
+  "question": "How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
+  "universe": "Orion Index options with point-in-time membership",
+  "window": "Matched daily closes around each event date in the supplied synthetic panel",
+  "metric": "one-month ATM implied volatility",
+  "benchmark": {"kind": "matched_control", "name": "Matched non-event change at the same tenor and moneyness", "column": "control_iv_change"},
+  "deliverable": "A paired-event comparison in IV points with sensitivity and limitations",
+  "test": "Group the observations around each timestamp and compare the predicted changes; keep the weights-publication and effective-close cohorts separate."
+}

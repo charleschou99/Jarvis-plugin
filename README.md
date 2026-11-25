@@ -4,13 +4,15 @@ Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarv
 
 ## Run the synthetic demo
 
-From the Jarvis plugin folder, run this in Windows PowerShell 5.1 or later. Install uv first if it is missing, then reopen PowerShell. [Install uv](https://docs.astral.sh/uv/getting-started/installation/#winget)
+Clone this repository and run the demo from the `Jarvis-plugin` folder in Windows PowerShell 5.1 or later. Install uv first if it is missing, then reopen PowerShell. [Install uv](https://docs.astral.sh/uv/getting-started/installation/#winget)
 
 ```powershell
 winget install --id astral-sh.uv -e
 ```
 
 ```powershell
+git clone https://github.com/charleschou99/Jarvis-plugin.git
+Set-Location Jarvis-plugin
 uv run --script factories/demo_factories.py --research-only
 ```
 
@@ -18,9 +20,9 @@ The offline demo replays discovery, frames a brief, signs it with a disposable f
 
 ## Install
 
-- **ChatGPT** — Install the included local marketplace for a desktop Work or Codex chat. For chatgpt.com, connect the server through your workspace's OpenAI Secure MCP Tunnel. [ChatGPT setup](docs/chatgpt.md)
-- **Claude Desktop** — Import the ready-made [Jarvis extension](clients/claude/jarvis.mcpb). Claude Code can install the local marketplace or load this folder for one session. [Claude setup](docs/claude.md)
-- **Cursor** — Open **Customize → Import from Disk** and select this folder. [Cursor setup](docs/cursor.md)
+- **ChatGPT** — Add the `charleschou99/Jarvis-plugin` marketplace for a desktop Work or Codex chat, or open a local clone. For chatgpt.com, connect the server through your workspace's OpenAI Secure MCP Tunnel. [ChatGPT setup](docs/chatgpt.md)
+- **Claude Desktop** — Download and import the ready-made [Jarvis extension](clients/claude/jarvis.mcpb). Claude Code can add the `charleschou99/Jarvis-plugin` marketplace or load a local clone for one session. [Claude setup](docs/claude.md)
+- **Cursor** — Clone this repository, open **Customize → Import from Disk** and select the cloned `Jarvis-plugin` folder. [Cursor setup](docs/cursor.md)
 
 The first launch downloads the Python dependencies. Claude Desktop manages the extension runtime.
 
@@ -32,7 +34,7 @@ The first launch downloads the Python dependencies. Claude Desktop manages the e
 
 ## Configure a reviewer
 
-Use a separate trusted machine or account that the agent cannot access. Install uv and keep a trusted copy of this project on the reviewer machine. OpenSSL generates a password-encrypted Ed25519 key and prompts for its password. The signing command uses uv to install the pinned dependency in an isolated environment.
+Use a separate trusted machine or account that the agent cannot access. Install uv and clone a trusted copy of this repository on the reviewer machine. OpenSSL generates a password-encrypted Ed25519 key and prompts for its password. The signing command uses uv to install the pinned dependency in an isolated environment.
 
 ```powershell
 openssl genpkey -algorithm ED25519 -aes-256-cbc -out reviewer-private.pem
@@ -51,7 +53,7 @@ Use the [Windows launch setup](#set-the-windows-launch-environment) to give the 
 
 ### Sign each ready draft
 
-For each ready draft, run the export from the Jarvis plugin folder on the host, then transfer `request.json` to the reviewer environment.
+For each ready draft, run the export from your `Jarvis-plugin` clone on the host, then transfer `request.json` to the reviewer environment.
 
 ```powershell
 uv run --script server.py review DRAFT_ID -o request.json

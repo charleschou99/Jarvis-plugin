@@ -1,6 +1,6 @@
 # Try Jarvis from Codex, Claude Code, or Cursor
 
-Open the Jarvis checkout in the harness you want to try. Start a fresh chat and paste this prompt. Use the same prompt in the other two harnesses.
+Open your `Jarvis-plugin` checkout in the harness you want to try. Start a fresh chat and paste this prompt. Use the same prompt in the other two harnesses.
 
 > Run the two manual Jarvis trials described in factories/HARNESS-TRIALS.md. Use this chat's model to answer both tasks. Work only from each printed case and use local arithmetic if helpful. Keep the first submission for each task, even if a check fails. Tell me both run IDs, the checks, and where I can inspect the answers. Leave the human review to me.
 
@@ -11,24 +11,24 @@ Open the Jarvis checkout in the harness you want to try. Start a fresh chat and 
 3. Run `trial-prompt study`. Using just the four supplied observations and the stated method, calculate the overall and cohort means and explain the result. Save the answer as `study.json` in the same directory and submit it through `trial-study`. The fixture answers, verifier, and other trial results are for use after submission.
 4. Return the first attempt ID for each case, its verdict, any failed check, and the trace link or local inspection command. A retry gets its own run ID.
 
-These PowerShell commands assume the original Jarvis checkout and its existing framing virtual environment. Set `$harness` to the active client. Add `--model "DISPLAYED MODEL"` to each submission if the client identifies it.
+Run these PowerShell commands from the `Jarvis-plugin` repository root. Set `$harness` to the active client. Add `--model "DISPLAYED MODEL"` to each submission if the client identifies it.
 
 ~~~powershell
-Set-Location E:\Jarvis\factories
-$py = '..\research\question-framing\.venv\Scripts\python.exe'
+Set-Location factories
+$py = 'python'
 $harness = 'codex'
 $attempt = New-Item -ItemType Directory -Path "var/trials/$harness/$([guid]::NewGuid())" -Force
 
 & $py run.py --state var/trials trial-prompt discovery
 # Write the Discovery answer to "$attempt/discovery.json".
-& $py run.py --state var/trials --trace on trial-discovery "$attempt/discovery.json" --harness $harness
+& $py run.py --state var/trials --trace off trial-discovery "$attempt/discovery.json" --harness $harness
 
 & $py run.py --state var/trials trial-prompt study
 # Write the Study answer to "$attempt/study.json".
-& $py run.py --state var/trials --trace on trial-study "$attempt/study.json" --harness $harness
+& $py run.py --state var/trials --trace off trial-study "$attempt/study.json" --harness $harness
 ~~~
 
-For local-only trials use `python` and `--trace off`. Both pipelines and their checks use the Python standard library. For Langfuse in an exported desk, use the environment and optional dependencies described in the [factory README](README.md#langfuse-per-factory).
+Both pipelines and their checks use the Python standard library. To send traces to Langfuse, install the optional dependencies and credentials described in the [factory README](README.md#langfuse-per-factory), set `$py` to that Python environment, and replace `--trace off` with `--trace on`.
 
 ## Read the evidence
 
@@ -66,13 +66,13 @@ $runner = @('run.py', '--state', 'var/trials')
 ~~~powershell
 # Example for Discovery. Use study and trial-study for a Study lesson.
 & $py @runner trial-prompt discovery --case holdout
-& $py @runner --trace on trial-discovery CONTROL_ANSWER.json --prompt CONTROL_PROMPT_SHA256 --harness codex --model "DISPLAYED MODEL"
+& $py @runner --trace off trial-discovery CONTROL_ANSWER.json --prompt CONTROL_PROMPT_SHA256 --harness codex --model "DISPLAYED MODEL"
 
 & $py @runner trial-prompt discovery --case holdout --lesson LESSON_ID
-& $py @runner --trace on trial-discovery LESSON_ANSWER.json --prompt LESSON_PROMPT_SHA256 --harness codex --model "DISPLAYED MODEL"
+& $py @runner --trace off trial-discovery LESSON_ANSWER.json --prompt LESSON_PROMPT_SHA256 --harness codex --model "DISPLAYED MODEL"
 ~~~
 
-Copy both fingerprints printed by the prompt into each holdout answer. Pass that chat's `prompt_sha256` to `--prompt`. Jarvis grades the saved prompt even if the on-disk case later changes. The two arms have the same `case_sha256` and different `prompt_sha256` values. Use `--trace off` for local experiments. If the client hides its model name, omit `--model` from both submissions and note how you kept the model setting fixed.
+Copy both fingerprints printed by the prompt into each holdout answer. Pass that chat's `prompt_sha256` to `--prompt`. Jarvis grades the saved prompt even if the on-disk case later changes. The two arms have the same `case_sha256` and different `prompt_sha256` values. Pass `--trace on` instead of `--trace off` when Langfuse is configured. If the client hides its model name, omit `--model` from both submissions and note how you kept the model setting fixed.
 
 **Decide whether to keep it.** Inspect the four answers against the approved criterion. Keep a lesson if it corrects the behavior on the fresh case, preserves the factory checks and transfers to the second harness. Record what changed in each pair using `--note`.
 

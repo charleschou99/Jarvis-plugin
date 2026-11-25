@@ -35,7 +35,7 @@ Five editable skills live in `.agents/skills/`. Jarvis is model-agnostic—you c
 
 1. **Discovery.** A desk theme and dated packet produce a lead, an Outsmart challenge, citations and a falsification test. Run `python run.py discovery examples/packet.json` for one live lead call and one live challenge call. For an explicit replay, add `--fixture examples/discovery-replay.json`. The replay checks the packet fingerprint.
 2. **Framing.** Run `python run.py framing examples/index-request.json`. To select an idea, add `--from-run DISCOVERY_ID --candidate alternative` or choose `lead`. Selecting both means starting two briefs. A structured request works offline. For model-assisted drafting, add `--live` and provide the `question` and explicit `benchmark` in the request. Give the observation window in the question, the separate `window` field, or a `clarifications` array of researcher statements. A live draft that passes the initial guards goes through one independent rubric review before it can be approved. If it has open questions, revise the request and start a new draft. Use the signed approval procedure below for a ready draft.
-3. **Study.** Run `python run.py order --approval APPROVAL_ID` to obtain the work order and inspect its proposed inputs, risks, and checks. Run the bundled example with `python run.py study ORDER_ID --dataset-id synthetic-index-events` or choose `synthetic-equity-events` for an equity-events order. The reference recipe checks unique observations and reconciles raw and benchmark-adjusted changes. It reports results by event cohort, concentration sensitivity and limitations. Use `python run.py show STUDY_ID --markdown` to render the report. Inside the original Jarvis checkout, `order --legacy-session SESSION_ID` can produce a historical planning record. Execution requires a new signed approval and work order for the current recipe.
+3. **Study.** Run `uv run --script run.py order --approval APPROVAL_ID` to obtain the work order and inspect its proposed inputs, risks, and checks. Run the bundled example with `uv run --script run.py study ORDER_ID --dataset-id synthetic-index-events` or choose `synthetic-equity-events` for an equity-events order. The reference recipe checks unique observations and reconciles raw and benchmark-adjusted changes. It reports results by event cohort, concentration sensitivity and limitations. Use `python run.py show STUDY_ID --markdown` to render the report.
 4. **Engineering.** Use the engineering skill to implement a ticket in a Git worktree. Package the selected changes with `python run.py engineering --repo PATH --ticket "DESCRIPTION" --file PATH_TO_CHANGED_FILE --check '["python","-m","unittest"]'`. Repeat `--file` for additional files. The runner applies the captured diff to a temporary checkout of the recorded base, runs the supplied check there, then confirms the selected diff is still current. Use a trusted local check command whose project inputs are available in the base or the selected patch.
 
 ## Sign a research brief
@@ -55,7 +55,7 @@ Export the stored brief on the verifier host with `uv run --script run.py approv
 uv run --script run.py sign-approval request.json --reviewer "Research reviewer" --private-key reviewer-private.pem --encrypted-key -o signed.json
 ```
 
-Read the entire displayed brief. Type `approve` when the exact draft matches your decision and enter the private key password. Return only the signature file to the verifier host. Import it with `python run.py approve FRAMING_ID --signature signed.json` and record the returned approval ID. Study reconstructs the order from the draft and signature using the trusted current profile. Historical unsigned approvals and work orders can still be read in the journal. To use a historical brief for execution, frame and sign it again.
+Read the entire displayed brief. Type `approve` when the exact draft matches your decision and enter the private key password. Return only the signature file to the verifier host. Import it with `uv run --script run.py approve FRAMING_ID --signature signed.json` and record the returned approval ID. Study reconstructs the order from the draft and signature using the trusted current profile. Historical unsigned approvals and work orders can still be read in the journal. To use a historical brief for execution, frame and sign it again.
 
 ## Resolve study snapshots
 
@@ -65,7 +65,7 @@ Run `python run.py list-datasets` to display the metadata. Run Study with `--dat
 
 ## Langfuse per factory
 
-Install the optional live dependencies with `python -m pip install -r requirements-live.txt`. Inside Jarvis the existing framing virtual environment and repository environment file work directly. In an exported project, use a local `.env` or `--env-file PATH`. Environment variables take precedence.
+Install the optional live dependencies with `python -m pip install -r requirements-live.txt`. Copy `.env.example` to `.env` and fill in the credentials, or pass `--env-file PATH`. Environment variables take precedence.
 
 Each entry in `factories.json` controls the factory's trace name, tags, environment and credentials prefix. With the existing shared credentials, the four factories appear as distinct tagged trace groups in the same project. To route a factory to another project, set all three variables for that factory's prefix in `.env.example`. Partial overrides produce a recorded tracing error. The local journal location is independent of every trace destination.
 
@@ -81,7 +81,7 @@ All four factories use `var/journal.sqlite3` by default. Set `--state DIR` to is
 python run.py issue RUN_ID --expected "..." --observed "..." --affected "..." --detector "researcher"
 python run.py resolve ISSUE_NUMBER --verified-by-run CORRECTED_RUN_ID --correction "..." --reviewer NAME
 python run.py review RUN_ID --hash EVIDENCE_SHA256 --decision verify --reviewer NAME --note "..."
-python -m unittest discover -s tests -v
+uv run --with 'cryptography==50.0.2' python -B -m unittest discover -s tests -v
 ```
 
 Human review and brief approval each have their own record. The original failed eval remains inspectable after a successful rerun. A researcher owns the interpretation of sources, any generalization beyond the studied sample and the decision to pursue a hypothesis.

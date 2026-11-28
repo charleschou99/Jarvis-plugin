@@ -29,7 +29,7 @@ Start with one of the JSON profiles in `profiles/`. Set the desk scope, signal u
 
 Use `{"kind":"zero"}` for a fixed zero or `{"kind":"matched_control","name":"…","column":"…"}` for a named control and its CSV column. Enter the rule explicitly in the research request and review it in the hashed brief. The rule and metric must agree with the recipe at both work-order creation and Study execution. For a zero-benchmark variant of the reference recipe, set its benchmark to zero, remove the control column from its required inputs, and update the method and checks. Historical briefs and work orders with a prose benchmark require a fresh framing and approval.
 
-Five editable skills live in `.agents/skills/`. Jarvis is model-agnostic—you can wire any model, provider, or coding harness to these factories. The two Discovery prompts and the live Framing prompt use those skill files directly (`idea-discovery`, `outsmart`, `research-framing`). The Study and Engineering skills (`study`, `engineering`) guide the researcher or coding agent using the checked tools. The interactive framing menu also accepts a profile through `JARVIS_DESK_PROFILE`.
+Six editable skills live in `.agents/skills/`. Jarvis is model-agnostic—you can wire any model, provider, or coding harness to these factories. `jarvis-start` records a draft receipt before research begins. The two Discovery prompts and the live Framing prompt use those skill files directly (`idea-discovery`, `outsmart`, `research-framing`). The Study and Engineering skills (`study`, `engineering`) guide the researcher or coding agent using the checked tools. The interactive framing menu also accepts a profile through `JARVIS_DESK_PROFILE`.
 
 ## Run the four factories
 

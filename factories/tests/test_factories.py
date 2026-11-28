@@ -597,11 +597,11 @@ class FactoryTests(unittest.TestCase):
             redacted = clean({"a": "secret-jarvis-1", "b": ["secret-custom-2", "secret-ds-3"]})
             self.assertEqual(redacted, {"a": "[REDACTED]", "b": ["[REDACTED]", "[REDACTED]"]})
 
-    def test_export_copies_five_skills_and_no_local_state(self):
+    def test_export_copies_six_skills_and_no_local_state(self):
         dest = self.state / "exported-desk"
         export_starter(dest)
         skills = sorted(p.parent.name for p in (dest / ".agents/skills").glob("*/SKILL.md"))
-        self.assertEqual(skills, ["engineering", "idea-discovery", "outsmart", "research-framing", "study"])
+        self.assertEqual(skills, ["engineering", "idea-discovery", "jarvis-start", "outsmart", "research-framing", "study"])
         self.assertTrue((dest / "export.py").is_file())
         self.assertFalse((dest / "var").exists())
 

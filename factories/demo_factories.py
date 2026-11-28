@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["cryptography==50.0.2"]
+# dependencies = []
 # ///
 """Exercise all four Jarvis factories with shareable synthetic inputs."""
 import argparse
@@ -10,26 +10,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-
-from kit import approval
 from kit.engineering import CheckoutDirectory
 
 ROOT = Path(__file__).resolve().parent
 FIXTURE_REVIEWER = "SYNTHETIC FIXTURE DECISION"
-
-
-def fixture_reviewer(directory):
-    """Create disposable signing material for the synthetic demo and its tests."""
-    key = Ed25519PrivateKey.generate()
-    private_path = directory / "fixture-private.pem"
-    private_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                               serialization.NoEncryption()))
-    public = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    reviewers = directory / "fixture-reviewers.json"
-    reviewers.write_text(json.dumps({FIXTURE_REVIEWER: public.decode("ascii")}), encoding="utf-8")
-    return private_path, reviewers
 
 
 def demo(profile, state, trace=False, env_file=None, *, research_only=False):
@@ -48,16 +32,12 @@ def demo(profile, state, trace=False, env_file=None, *, research_only=False):
     case = "index" if profile == "index-options" else "equity"
     selection = ["--from-run", discovery["run_id"], "--candidate", "alternative"] if case == "index" else []
     draft = call("framing", examples / (case + "-request.json"), *selection)
-    with CheckoutDirectory(prefix="jarvis-fixture-review-") as tmp:
-        private, reviewers = fixture_reviewer(Path(tmp))
-        env = {**os.environ, "JARVIS_REVIEWERS_FILE": str(reviewers), "JARVIS_DATASETS_FILE": ""}
-        request = call("approval-request", draft["run_id"])
-        signature = Path(tmp) / "fixture-signature.json"
-        signature.write_text(json.dumps(approval.sign(request, FIXTURE_REVIEWER, private)), encoding="utf-8")
-        approved = call("approve", draft["run_id"], "--signature", signature, env=env)
-        order = call("order", "--approval", approved["run_id"], env=env)
-        report = call("study", order["run_id"], "--dataset-id", f"synthetic-{case}-events",
-                      "--ledger-dataset-id", "synthetic-ledger", "--marks-dataset-id", "synthetic-marks", env=env)
+    env = {**os.environ, "JARVIS_DATASETS_FILE": ""}
+    approved = call("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
+                    "--reviewer", FIXTURE_REVIEWER, env=env)
+    order = call("order", "--approval", approved["run_id"], env=env)
+    report = call("study", order["run_id"], "--dataset-id", f"synthetic-{case}-events",
+                  "--ledger-dataset-id", "synthetic-ledger", "--marks-dataset-id", "synthetic-marks", env=env)
     runs = {"discovery": discovery, "framing": draft, "approval": approved, "order": order, "study": report}
     if not research_only:
         runs["engineering"] = engineering_demo(call)

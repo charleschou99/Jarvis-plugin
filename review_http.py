@@ -1,0 +1,221 @@
+"""Local browser review of exact Jarvis briefs."""
+import difflib
+import hashlib
+import hmac
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import re
+import secrets
+from urllib.parse import parse_qs
+
+from review_queue import ReviewConflict
+
+UI_PORT = 8772
+TIMEOUT = 10
+REVIEW_PATH = re.compile(r"/review/([a-f0-9]{32})")
+STYLE = """
+body{font:16px system-ui,sans-serif;color:#172327;background:#edf1ee;margin:0}
+main{max-width:760px;margin:auto;padding:32px 20px}
+section,form{background:#fff;border:1px solid #d0d8d3;border-radius:8px;padding:20px;margin:16px 0}
+h1,h2{line-height:1.2;margin-top:0}h2{font-size:1.2rem}
+dt{font-weight:650;margin-top:10px}dd{margin:2px 0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+pre,code{overflow-wrap:anywhere;white-space:pre-wrap}label{display:block;margin-bottom:7px}
+input,textarea{box-sizing:border-box;max-width:100%;font:inherit;padding:6px;margin-bottom:10px}textarea{width:100%}
+button{font:inherit;cursor:pointer;padding:8px 14px;border:1px solid #22534b;border-radius:5px;background:#fff;color:#22534b}
+button.primary{background:#22534b;color:white}.error{border-color:#963733;color:#963733}
+"""
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(TIMEOUT)
+        return connection, address
+
+    def handle_error(self, request, client_address):
+        # Request paths, form values and authorization headers stay out of logs.
+        pass
+
+
+class LocalHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def send(self, status, content, media_type):
+        body = content.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", media_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # Keep native same-origin form POSTs from sending an opaque Origin.
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    @property
+    def host(self):
+        return f"127.0.0.1:{self.server.server_port}"
+
+    def check_host(self):
+        if self.headers.get_all("Host") != [self.host]:
+            raise PermissionError("Invalid Host header.")
+
+    def body(self, media_type, maximum):
+        sizes = self.headers.get_all("Content-Length") or []
+        if (len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,7}", sizes[0])
+                or not 0 < int(sizes[0]) <= maximum or self.headers.get("Transfer-Encoding")
+                or self.headers.get_content_type() != media_type):
+            raise ValueError("Invalid request body.")
+        return self.rfile.read(int(sizes[0])).decode("utf-8")
+
+
+def page(title, content):
+    return (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f'<title>{escape(title)}</title><style>{STYLE}</style><main>{content}</main></html>'
+    )
+
+
+def review_page(data, csrf, canonical, reviewer, error=None):
+    request = data["request"]
+    brief = request["brief"]
+    labels = {
+        "question": "Research question", "benchmark": "Benchmark", "test": "Test",
+        "window": "Observation window", "open_questions": "Unresolved choices",
+    }
+    def display(value):
+        if value in (None, "", []):
+            return "None recorded"
+        if isinstance(value, str):
+            return escape(value)
+        return escape(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
+
+    def field(key):
+        label = escape(labels.get(key, key.replace("_", " ").capitalize()))
+        value = brief[key]
+        if key == "benchmark" and isinstance(value, dict):
+            if value.get("kind") == "zero":
+                return f"<dt>{label}</dt><dd>Fixed zero</dd>"
+            if value.get("kind") == "matched_control":
+                return f"<dt>{label}</dt><dd>Matched control · {display(value.get('name'))}<br>Column · {display(value.get('column'))}</dd>"
+        return f"<dt>{label}</dt><dd>{display(value)}</dd>"
+
+    primary = ("question", "universe", "window", "metric", "benchmark", "test", "deliverable", "open_questions")
+    fields = "".join(field(key) for key in primary if key in brief)
+    provenance = "".join(field(key) for key in brief if key not in primary)
+    previous = ""
+    if data["prior_request"]:
+        before = json.dumps(data["prior_request"]["brief"], ensure_ascii=False, indent=2, sort_keys=True)
+        after = json.dumps(brief, ensure_ascii=False, indent=2, sort_keys=True)
+        prior_id = escape(data["prior_request"]["draft_id"])
+        diff = "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(),
+                                               fromfile="Prior brief", tofile="This brief", lineterm=""))
+        previous = (f'<section><h2>Changes from the <a href="/review/{prior_id}">prior review</a></h2>'
+                    f'<p>{display(data["prior_feedback"])}</p><pre>{escape(diff or "No change to the brief content.")}</pre></section>')
+    decision = ""
+    if data["status"] == "pending" and request["readiness"] == "review":
+        hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
+        decision = (
+            f'<form method="post" autocomplete="off">{hidden}<h2>Approve this brief</h2>'
+            '<p>Approve the exact brief shown above.</p>'
+            '<button class="primary" name="action" value="approve">Approve</button></form>'
+            f'<form method="post">{hidden}<h2>Request changes</h2>'
+            '<label for="feedback">What needs to change?</label>'
+            '<textarea id="feedback" name="feedback" required maxlength="4000" rows="4"></textarea>'
+            '<button name="action" value="change">Request changes</button></form>'
+        )
+    if data["feedback"]:
+        decision = f'<section><h2>Requested changes</h2><p>{display(data["feedback"])}</p></section>'
+    if data["status"] == "approved":
+        decision = '<section><h2>Approval recorded</h2><p>Return to your Jarvis chat to continue the study.</p></section>'
+    status = escape(data["status"].replace("_", " ").capitalize())
+    error_banner = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
+    return page("Review research brief",
+                f'<h1>Review research brief</h1><p>{status} · Reviewer {escape(reviewer)}</p>'
+                f'<p>Draft <code>{escape(request["draft_id"])}</code></p>{error_banner}'
+                f'<section><h2>Stored brief</h2><dl>{fields}</dl>'
+                f'<p>SHA-256 <code>{escape(request["brief_sha256"])}</code></p>'
+                f'<details><summary>Source and draft details</summary><dl>{provenance}</dl></details>'
+                f'<details><summary>Exact canonical brief</summary><pre>{escape(canonical(brief))}</pre></details></section>'
+                f'{previous}{decision}')
+
+
+def reviewer_handler(load_review, decide, reviewer, check_request, canonical):
+    csrf_key = secrets.token_bytes(32)
+
+    def csrf(draft_id, fingerprint):
+        return hmac.new(csrf_key, f"{draft_id}:{fingerprint}".encode(), hashlib.sha256).hexdigest()
+
+    class ReviewerHandler(LocalHandler):
+        def do_GET(self):
+            self.route(False)
+
+        def do_POST(self):
+            self.route(True)
+
+        def route(self, post):
+            data = None
+            token = None
+            try:
+                self.check_host()
+                if post and self.headers.get_all("Origin") != [f"http://{self.host}"]:
+                    raise PermissionError("Open the review directly on this computer.")
+                if self.path == "/" and not post:
+                    self.send(200, page("Jarvis review", "<h1>Jarvis review</h1><p>Open the review link from your Jarvis chat on this computer.</p>"), "text/html")
+                    return
+                match = REVIEW_PATH.fullmatch(self.path)
+                if not match:
+                    raise LookupError("Review link not found.")
+                draft_id = match[1]
+                data = load_review(draft_id)
+                request = check_request(draft_id, data["request"])
+                if request != data["request"]:
+                    raise ValueError("The review request is for a different draft.")
+                token = csrf(draft_id, request["brief_sha256"])
+                if post:
+                    values = parse_qs(self.body("application/x-www-form-urlencoded", 32 * 1024),
+                                      keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+                    if any(len(value) != 1 for value in values.values()):
+                        raise ValueError("Invalid review form.")
+                    form = {name: value[0] for name, value in values.items()}
+                    if not hmac.compare_digest(form.get("csrf", "").encode(), token.encode()):
+                        raise PermissionError("The reviewed brief changed or the tab expired. Reopen the link.")
+                    if data["status"] != "pending" or request["readiness"] != "review":
+                        raise ReviewConflict("This review is no longer ready for a decision.")
+                    decision = {"brief_sha256": request["brief_sha256"]}
+                    if form.get("action") == "approve" and set(form) == {"action", "csrf"}:
+                        decision["reviewer"] = reviewer
+                    elif form.get("action") == "change" and set(form) == {"action", "csrf", "feedback"}:
+                        decision["feedback"] = form["feedback"]
+                    else:
+                        raise ValueError("Choose a review decision.")
+                    decide(draft_id, decision)
+                    self.send_response(303)
+                    self.send_header("Location", self.path)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    return
+                self.send(200, review_page(data, token, canonical, reviewer), "text/html")
+            except (PermissionError, LookupError, ReviewConflict, ValueError) as exc:
+                status = (403 if isinstance(exc, PermissionError) else 404 if isinstance(exc, LookupError)
+                          else 409 if isinstance(exc, ReviewConflict) else 400)
+                content = page("Review unavailable", f"<h1>Review unavailable</h1><p>{escape(str(exc))}</p>")
+                if data is not None and token and status != 403:
+                    content = review_page(data, token, canonical, reviewer, str(exc))
+                self.send(status, content, "text/html")
+            except Exception:
+                self.send(502, page("Review unavailable", "<h1>Review unavailable</h1><p>Check the local review app and journal.</p>"),
+                          "text/html")
+
+    return ReviewerHandler
+
+
+def serve(port, handler, label):
+    with LocalHTTPServer(("127.0.0.1", port), handler) as server:
+        print(f"{label} running at http://127.0.0.1:{server.server_port}", flush=True)
+        server.serve_forever()

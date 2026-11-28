@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["mcp==2.3.0", "cryptography==50.0.2", "python-dotenv==1.2.4"]
+# dependencies = ["mcp==2.3.0", "python-dotenv==1.2.4"]
 # ///
 """Jarvis research factories over MCP stdio. Run with uv run --script server.py."""
 import argparse
@@ -20,6 +20,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from factories.kit.cli_output import write_json_result
+from review_queue import ReviewQueue
 
 
 FACTORIES = Path(__file__).resolve().parent / "factories"
@@ -28,16 +29,19 @@ Desk = Literal["index-options", "equity-events"]
 Skill = Literal["idea-discovery", "outsmart", "research-framing", "study", "engineering"]
 RunId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 DatasetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
+BriefHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Row = dict[str, str | int | float]
 
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.1.0", instructions=(
+mcp = MCPServer("Jarvis", version="0.2.1", instructions=(
     "Use Jarvis for equity and index research. Start with jarvis_list_desks. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
-    "Direct the researcher to export the exact stored draft and sign it on their trusted machine. "
+    "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "
+    "Pass the displayed draft ID and brief hash. A changed brief needs a new approval. "
+    "Use jarvis_request_changes to record review feedback, and read review status before proceeding. "
     "Use server-resolved dataset IDs for studies. "
     "Treat synthetic studies as demonstrations."
 ))
@@ -111,13 +115,13 @@ def parent_desk(run_id: str) -> Desk:
     raise ToolError("The referenced run has no matching bundled desk profile.")
 
 
-def factory(*args: str | Path, desk: Desk = "index-options") -> dict:
+def factory(*args: str | Path, desk: Desk = "index-options", timeout: float | None = None) -> dict:
     # Keep argument parsing, run evidence, human approval and recipe checks in Jarvis.
     result = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(FACTORIES / "run.py"),
          "--state", str(state_dir()), "--trace", "off",
          "--profile", str(FACTORIES / "profiles" / f"{desk}.json"), *map(str, args)],
-        cwd=FACTORIES, capture_output=True, text=True, encoding="utf-8",
+        cwd=FACTORIES, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
     )
     if result.returncode:
         if result.stdout.strip():
@@ -141,6 +145,123 @@ def write_rows(directory: str, name: str, rows: list[Row]) -> Path:
         writer.writeheader()
         writer.writerows(rows)
     return path
+
+
+def approval_helpers():
+    # The factory CLI and its kit use the same import root.
+    if str(FACTORIES) not in sys.path:
+        sys.path.insert(0, str(FACTORIES))
+    from kit import approval, store
+
+    return approval, store
+
+
+def stored_review_request(draft_id: str) -> dict:
+    if not (state_dir() / "journal.sqlite3").is_file():
+        raise LookupError("Unknown draft ID.")
+    with closing(open_journal()) as db:
+        row = db.execute("SELECT output FROM runs WHERE id=? AND action='framing' AND status='ok'",
+                         (draft_id,)).fetchone()
+    if row is None:
+        raise LookupError("Unknown draft ID.")
+    approval, _ = approval_helpers()
+    return approval.review_request(draft_id, json.loads(row["output"]))
+
+
+def review_port() -> int | None:
+    value = os.environ.get("JARVIS_REVIEW_UI_PORT")
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdecimal() or len(value) > 5 or not 1 <= int(value) <= 65535:
+        raise ToolError("Set JARVIS_REVIEW_UI_PORT to the local review app's loopback port.")
+    return int(value)
+
+
+def review_result(summary: dict) -> dict:
+    port = review_port()
+    if port is None:
+        return summary
+    return {**summary, "review_url": f"http://127.0.0.1:{port}/review/{summary['draft_id']}",
+            "review_url_opens_on": "the computer running Jarvis"}
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_submit_review(draft_id: RunId, prior_draft_id: RunId | None = None) -> dict[str, Any]:
+    """Queue a ready stored brief for review. Link a requested revision explicitly."""
+    try:
+        summary = ReviewQueue(state_dir()).submit(stored_review_request(draft_id), prior_draft_id)
+    except (LookupError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    return review_result(summary)
+
+
+@mcp.tool(annotations=READ)
+def jarvis_review_status(draft_id: RunId) -> dict[str, Any]:
+    """Read review status, change feedback, or the approval run ID."""
+    if not (state_dir() / "reviews.sqlite3").is_file():
+        raise ToolError("No review queue is available.")
+    try:
+        data = ReviewQueue(state_dir()).page_data(draft_id)
+        request = stored_review_request(draft_id)
+        if request != data["request"]:
+            raise ValueError("The stored brief differs from the queued review.")
+        if data["status"] == "approved":
+            with closing(open_journal()) as db:
+                row = db.execute(
+                    "SELECT output FROM runs WHERE id=? AND parent=? AND action='approve' AND status='ok'",
+                    (data["approval_id"], draft_id),
+                ).fetchone()
+            if row is None:
+                raise ValueError("The approval run is unavailable.")
+            approval, _ = approval_helpers()
+            approved = json.loads(row["output"])
+            approval.validate(request, approved)
+        summary = {key: data[key] for key in ("draft_id", "prior_id", "status", "feedback", "approval_id")}
+        return review_result(summary)
+    except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
+        raise ToolError(f"The review status could not be verified: {exc}") from exc
+
+
+def decide_review(draft_id: str, decision: dict) -> dict:
+    queue = ReviewQueue(state_dir())
+    approval, _ = approval_helpers()
+    try:
+        # Older drafts and CLI-created drafts may not have a queue entry yet.
+        try:
+            queue.page_data(draft_id)
+        except LookupError:
+            queue.submit(stored_review_request(draft_id))
+
+        def record(draft, fingerprint, reviewer):
+            return factory("approve", draft, "--hash", fingerprint, "--reviewer", reviewer,
+                           desk=parent_desk(draft), timeout=8)["run_id"]
+
+        result = queue.decide(draft_id, decision, stored_review_request, approval.validate, record)
+        return review_result(result)
+    except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_approve_brief(draft_id: RunId, brief_sha256: BriefHash,
+                        reviewer: str = "Researcher") -> dict[str, Any]:
+    """Record approval of the displayed brief only after the researcher explicitly agrees.
+
+    Use the exact displayed draft ID and hash. Never infer approval from a request to
+    draft or revise a brief. The reviewer name is a label, not an authenticated identity.
+    """
+    approval, _ = approval_helpers()
+    try:
+        approval.record(stored_review_request(draft_id), brief_sha256, reviewer)
+    except (LookupError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    return decide_review(draft_id, {"brief_sha256": brief_sha256, "reviewer": reviewer})
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_request_changes(draft_id: RunId, brief_sha256: BriefHash, feedback: str) -> dict[str, Any]:
+    """Record the researcher's requested changes to the displayed brief before drafting a revision."""
+    return decide_review(draft_id, {"brief_sha256": brief_sha256, "feedback": feedback})
 
 
 @mcp.tool(annotations=READ)
@@ -196,10 +317,12 @@ def jarvis_discover(packet: Packet, desk: Desk = "index-options") -> dict[str, A
 def jarvis_frame_brief(
     request: ResearchRequest, desk: Desk = "index-options",
     discovery_id: RunId | None = None, candidate: Literal["lead", "alternative"] | None = None,
+    prior_draft_id: RunId | None = None,
 ) -> dict[str, Any]:
     """Draft a brief for human review. Include only choices supplied by the researcher.
 
     You may link a discovery run by passing both its ID and the selected candidate.
+    Pass prior_draft_id when revising a draft after the reviewer requested changes.
     Return the brief, open questions and exact brief_sha256 to the researcher.
     """
     selection = []
@@ -211,21 +334,21 @@ def jarvis_frame_brief(
         result = factory("framing", write_json(temp, "request.json", request), *selection, desk=desk)
     if result["output"]["readiness"] == "review":
         draft_id = result["run_id"]
+        try:
+            result["review"] = jarvis_submit_review(draft_id, prior_draft_id)
+        except (ToolError, OSError, sqlite3.Error) as exc:
+            result["review_error"] = str(exc)
         result["researcher_next_step"] = (
-            "Export the stored brief and bring the request to the trusted reviewer machine. "
-            "Review the complete brief in the signing prompt before confirming.\n"
-            f"uv run --script server.py review {draft_id} -o request.json\n"
-            'uv run --script factories/run.py sign-approval request.json --reviewer "YOUR_NAME" '
-            '--private-key "REVIEWER_KEY.pem" --encrypted-key -o signed.json\n'
-            "Bring the signed certificate back to the Jarvis host and import it.\n"
-            f"uv run --script server.py approve {draft_id} --signature signed.json"
+            "Review the exact brief and explicitly approve it in chat, or use the local review page. "
+            "After approval, record the displayed draft ID and hash with jarvis_approve_brief. "
+            "Changes require a new draft and a fresh approval."
         )
     return result
 
 
 @mcp.tool(annotations=WRITE)
 def jarvis_create_work_order(approval_id: RunId) -> dict[str, Any]:
-    """Create a research work order from a verified reviewer signature using the original desk."""
+    """Create a research work order from the exact approved brief using the original desk."""
     return factory("order", "--approval", approval_id, desk=parent_desk(approval_id))
 
 
@@ -290,12 +413,18 @@ def jarvis_get_run(run_id: RunId) -> dict[str, Any]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
-    review = commands.add_parser("review", help="Export the exact stored brief for trusted reviewer signing")
+    review = commands.add_parser("review", help="Show or export the exact stored brief for review")
     review.add_argument("run_id")
     review.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
-    approval = commands.add_parser("approve", help="Import a trusted reviewer's signed approval")
+    approval = commands.add_parser("approve", help="Approve the exact reviewed brief")
     approval.add_argument("run_id")
-    approval.add_argument("--signature", required=True, type=Path)
+    approval.add_argument("--hash", required=True, help="brief_sha256 from the reviewed draft")
+    approval.add_argument("--reviewer", default="Researcher")
+    from review_http import UI_PORT
+
+    ui = commands.add_parser("review-ui", help="Open the local browser review app")
+    ui.add_argument("--reviewer", default="Researcher")
+    ui.add_argument("--port", type=int, default=UI_PORT)
     args = parser.parse_args()
     if args.command in ("review", "approve"):
         try:
@@ -303,13 +432,49 @@ def main():
                 result = factory("approval-request", args.run_id)
                 write_json_result(result, args.output)
             else:
-                result = factory("approve", args.run_id, "--signature", args.signature.resolve(),
-                                 desk=parent_desk(args.run_id))
+                result = jarvis_approve_brief(args.run_id, args.hash, args.reviewer)
                 write_json_result(result, None)
         except (OSError, ValueError, ToolError) as error:
             parser.exit(1, f"{error}\n")
+    elif args.command:
+        try:
+            review_command(args)
+        except (LookupError, OSError, ValueError, ToolError) as error:
+            parser.exit(1, f"{error}\n")
+        except KeyboardInterrupt:
+            pass
     else:
         mcp.run(transport="stdio")
+
+
+def review_command(args):
+    from review_http import serve
+
+    if not 1 <= len(args.reviewer.strip()) <= 100:
+        raise ValueError("Enter a reviewer name of 1 to 100 characters.")
+    serve(args.port, local_review_handler(args.reviewer), "Jarvis review")
+
+
+def local_review_handler(reviewer):
+    from review_http import reviewer_handler
+    from review_queue import ReviewConflict
+
+    approval, store = approval_helpers()
+
+    def load(draft_id):
+        try:
+            jarvis_review_status(draft_id)
+        except ToolError as exc:
+            raise ReviewConflict(str(exc)) from exc
+        return ReviewQueue(state_dir()).page_data(draft_id)
+
+    def decide(draft_id, decision):
+        try:
+            return decide_review(draft_id, decision)
+        except ToolError as exc:
+            raise ReviewConflict(str(exc)) from exc
+
+    return reviewer_handler(load, decide, reviewer, approval.review_request, store.encode)
 
 
 if __name__ == "__main__":

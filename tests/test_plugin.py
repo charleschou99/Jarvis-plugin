@@ -16,7 +16,7 @@ from mcp.client.stdio import StdioServerParameters
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "factories"))
-from demo_factories import FIXTURE_REVIEWER, fixture_reviewer
+from demo_factories import FIXTURE_REVIEWER
 
 
 class PluginTest(unittest.TestCase):
@@ -33,7 +33,6 @@ class PluginTest(unittest.TestCase):
     def test_research_workflow(self):
         with TemporaryDirectory(prefix="Jarvis plugin test ") as temp:
             self.directory = Path(temp)
-            self.private_key, reviewers = fixture_reviewer(self.directory)
             self.snapshot = self.directory / "observations.csv"
             self.snapshot.write_bytes((ROOT / "factories/examples/index-events.csv").read_bytes())
             self.metadata = {"kind": "observations", "source": "Integration test panel", "version": "2026-11-01",
@@ -42,7 +41,7 @@ class PluginTest(unittest.TestCase):
             registry.write_text(json.dumps({"test-index-v1": {**self.metadata, "path": self.snapshot.name}}),
                                 encoding="utf-8")
             self.state = self.directory / "journal"
-            self.settings = {"JARVIS_STATE_DIR": str(self.state), "JARVIS_REVIEWERS_FILE": str(reviewers),
+            self.settings = {"JARVIS_STATE_DIR": str(self.state),
                              "JARVIS_DATASETS_FILE": str(registry)}
             asyncio.run(self.workflow())
 
@@ -51,16 +50,14 @@ class PluginTest(unittest.TestCase):
                               input=reply, env={**os.environ, **self.settings}, cwd=self.directory,
                               capture_output=True, text=True, encoding="utf-8")
 
-    def sign(self, draft, reply, signature):
+    def check_export(self, draft):
         path = self.directory / "to review.json"
         exported = self.cli("server.py", "review", draft["run_id"], "--output", path)
         self.assertEqual(exported.returncode, 0, exported.stderr)
         self.assertFalse(exported.stdout.strip())
-        request = json.loads(path.read_bytes().decode("utf-8"))
+        request = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(request["brief"], draft["output"]["brief"])
         self.assertEqual(request["brief_sha256"], draft["output"]["brief_sha256"])
-        return self.cli("factories/run.py", "sign-approval", path, "--reviewer", FIXTURE_REVIEWER,
-                        "--private-key", self.private_key, "-o", signature, reply=reply)
 
     async def workflow(self):
         params = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "server.py")],
@@ -82,11 +79,10 @@ class PluginTest(unittest.TestCase):
 
             partial = await call("jarvis_frame_brief", request={"question": "What should we measure?"})
             self.assertEqual(partial["output"]["readiness"], "clarify")
-            cert = self.directory / "signed approval.json"
-            refused = self.sign(partial, "", cert)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("open questions", refused.stderr)
-            self.assertFalse(cert.exists())
+            refused = await client.call_tool("jarvis_approve_brief", {
+                "draft_id": partial["run_id"], "brief_sha256": partial["output"]["brief_sha256"]})
+            self.assertTrue(refused.is_error)
+            self.assertIn("open questions", refused.content[0].text)
 
             for desk in desks:
                 example = await call("jarvis_get_example", desk=desk)
@@ -98,20 +94,28 @@ class PluginTest(unittest.TestCase):
                 bypass = await client.call_tool("jarvis_create_work_order", {"approval_id": draft["run_id"]})
                 self.assertTrue(bypass.is_error)
                 self.assertIn("approve", bypass.content[0].text)
-                cert.write_bytes(b"existing output")
-                declined = self.sign(draft, "", cert)
-                self.assertNotEqual(declined.returncode, 0)
-                self.assertFalse(declined.stdout.strip())
-                self.assertIn(draft["output"]["brief_sha256"], declined.stderr)
-                self.assertIn(draft["output"]["brief"]["question"], declined.stderr)
-                self.assertEqual(cert.read_bytes(), b"existing output")
-                signed = self.sign(draft, "approve\n", cert)
-                self.assertEqual(signed.returncode, 0, signed.stderr)
-                self.assertFalse(signed.stdout.strip())
-                self.assertEqual(json.loads(cert.read_bytes().decode("utf-8"))["reviewer"], FIXTURE_REVIEWER)
-                approval = self.cli("server.py", "approve", draft["run_id"], "--signature", cert)
-                self.assertEqual(approval.returncode, 0, approval.stderr)
-                order = await call("jarvis_create_work_order", approval_id=json.loads(approval.stdout)["run_id"])
+                self.check_export(draft)
+                self.assertEqual(draft["review"]["status"], "pending")
+                stale = await client.call_tool("jarvis_approve_brief", {
+                    "draft_id": draft["run_id"], "brief_sha256": "0" * 64})
+                self.assertTrue(stale.is_error)
+                if desk == "index-options":
+                    decision = await call("jarvis_approve_brief", draft_id=draft["run_id"],
+                                          brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
+                    retry = await call("jarvis_approve_brief", draft_id=draft["run_id"],
+                                       brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
+                    self.assertEqual(retry["approval_id"], decision["approval_id"])
+                else:
+                    missing_hash = self.cli("server.py", "approve", draft["run_id"])
+                    self.assertNotEqual(missing_hash.returncode, 0)
+                    approved = self.cli("server.py", "approve", draft["run_id"],
+                                        "--hash", draft["output"]["brief_sha256"], "--reviewer", FIXTURE_REVIEWER)
+                    self.assertEqual(approved.returncode, 0, approved.stderr)
+                    decision = json.loads(approved.stdout)
+                status = await call("jarvis_review_status", draft_id=draft["run_id"])
+                self.assertEqual(status["status"], "approved")
+                self.assertEqual(status["approval_id"], decision["approval_id"])
+                order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
                 report = await call("jarvis_run_study", order_id=order["run_id"], dataset_id=example["dataset_id"],
                                     ledger_dataset_id="synthetic-ledger", marks_dataset_id="synthetic-marks")
                 provenance = report["output"]["input_provenance"]

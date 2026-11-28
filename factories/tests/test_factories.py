@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from demo_factories import FIXTURE_REVIEWER, demo, fixture_reviewer
+from demo_factories import FIXTURE_REVIEWER, demo
 from export import export as export_starter
 from kit import approval, engineering, research
 from kit.model import DeepSeekProvider, ModelProvider, ProviderError, normalize_url
@@ -28,11 +28,10 @@ class FactoryTests(unittest.TestCase):
         self.journal = Journal(self.state)
         self.addCleanup(self.journal.db.close)
         self.ex = ROOT / "examples"
-        self.fixture_key, self.reviewers = fixture_reviewer(self.state)
 
     def cli(self, *args, success=True, allow_unverified=False):
         out, err = io.StringIO(), io.StringIO()
-        env = {**os.environ, "JARVIS_REVIEWERS_FILE": str(self.reviewers)}
+        env = dict(os.environ)
         env.pop("JARVIS_ALLOW_UNVERIFIED_ROWS", None)
         if allow_unverified:
             env["JARVIS_ALLOW_UNVERIFIED_ROWS"] = "1"
@@ -40,13 +39,6 @@ class FactoryTests(unittest.TestCase):
             status = main(["--state", str(self.state), "--trace", "off", *map(str, args)])
         self.assertEqual(status == 0, success, err.getvalue() + out.getvalue())
         return json.loads(out.getvalue()) if out.getvalue().strip() else None
-
-    def signature_for(self, draft):
-        request = self.cli("approval-request", draft["run_id"])
-        signed = approval.sign(request, FIXTURE_REVIEWER, self.fixture_key)
-        path = self.state / (draft["run_id"] + ".signature.json")
-        path.write_text(json.dumps(signed), encoding="utf-8")
-        return path
 
     def test_full_handoffs_and_independent_desk(self):
         indices = demo("index-options", self.state)
@@ -67,11 +59,11 @@ class FactoryTests(unittest.TestCase):
 
     def test_fees_fail_journal_and_verified_correction(self):
         draft = self.cli("framing", self.ex / "index-request.json")
-        certificate = self.signature_for(draft)
-        next_draft = self.cli("framing", self.ex / "index-request.json")
-        stale = self.cli("approve", next_draft["run_id"], "--signature", certificate, success=False)
-        self.assertIn("signature", stale["output"]["error"])
-        approved = self.cli("approve", draft["run_id"], "--signature", certificate)
+        stale = self.cli("approve", draft["run_id"], "--hash", "0" * 64,
+                         "--reviewer", FIXTURE_REVIEWER, success=False)
+        self.assertIn("hash", stale["output"]["error"])
+        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
+                            "--reviewer", FIXTURE_REVIEWER)
         order = self.cli("order", "--approval", approved["run_id"])
         bad = self.state / "bad.csv"
         bad.write_text((self.ex / "ledger.csv").read_text().replace("entry,12,2,0,0,10", "entry,12,-2,0,0,14"))
@@ -91,21 +83,42 @@ class FactoryTests(unittest.TestCase):
                  "--reviewer", "test", "--note", "Verified the historical failure.")
         self.assertEqual(self.cli("show", failed["run_id"])["human_reviews"][0]["decision"], "verify")
 
-    def test_execution_requires_a_current_trusted_signature(self):
+    def test_execution_requires_approval_of_the_exact_draft(self):
         draft = self.cli("framing", self.ex / "index-request.json")
-        legacy = research.approve(draft["output"], draft["output"]["brief_sha256"], "Old reviewer")
-        info = {"status": "off"}
-        old_id = self.journal.start("framing", "approve", draft["run_id"], {}, info)
-        self.journal.finish(old_id, "ok", legacy, info, {"verdict": "provisional_pass"})
-        self.assertEqual(self.cli("show", old_id)["output"], legacy)
-        rejected = self.cli("order", "--approval", old_id, success=False)
-        self.assertIn("signature", rejected["output"]["error"])
-
-        approved = self.cli("approve", draft["run_id"], "--signature", self.signature_for(draft))
+        rejected = self.cli("order", "--approval", draft["run_id"], success=False)
+        self.assertIn("approve", rejected["output"]["error"])
+        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        self.assertNotIn("certificate", approved["output"])
         order = self.cli("order", "--approval", approved["run_id"])
-        self.reviewers.write_text("{}", encoding="utf-8")
-        rejected = self.cli("study", order["run_id"], "--dataset-id", "synthetic-index-events", success=False)
-        self.assertIn("reviewer", rejected["output"]["error"])
+        self.cli("study", order["run_id"], "--dataset-id", "synthetic-index-events")
+
+        # Previously recorded approvals remain usable as ordinary approval records.
+        historical = {**approved["output"], "certificate": {"reviewer": "Old reviewer", "signature": "historical"}}
+        with self.journal.db:
+            self.journal.db.execute("UPDATE runs SET output=? WHERE id=?",
+                                    (json.dumps(historical), approved["run_id"]))
+        self.assertEqual(self.cli("show", approved["run_id"])["output"], historical)
+        self.cli("study", order["run_id"], "--dataset-id", "synthetic-index-events")
+
+        changed = dict(draft["output"])
+        changed["brief"]["question"] += " Include another cohort."
+        changed["brief_sha256"] = digest(changed["brief"])
+        with self.journal.db:
+            self.journal.db.execute("UPDATE runs SET output=? WHERE id=?", (json.dumps(changed), draft["run_id"]))
+        for args in (("order", "--approval", approved["run_id"]),
+                     ("study", order["run_id"], "--dataset-id", "synthetic-index-events")):
+            rejected = self.cli(*args, success=False)
+            self.assertIn("hash", rejected["output"]["error"])
+        fresh = self.cli("approve", draft["run_id"], "--hash", changed["brief_sha256"])
+        self.cli("order", "--approval", fresh["run_id"])
+
+    def test_approval_cannot_be_reused_for_another_draft(self):
+        draft = self.cli("framing", self.ex / "index-request.json")
+        other = self.cli("framing", self.ex / "index-request.json")
+        request = self.cli("approval-request", draft["run_id"])
+        approved = approval.record(request, request["brief_sha256"], FIXTURE_REVIEWER)
+        with self.assertRaisesRegex(ValueError, "exact reviewed draft"):
+            approval.validate(self.cli("approval-request", other["run_id"]), approved)
 
     def assert_failed_input(self, failed, parent, argument, value, trace_start=None):
         self.assertEqual(failed["status"], "failed")
@@ -181,8 +194,8 @@ class FactoryTests(unittest.TestCase):
         inp.write_text('{"question": "What happened?"}')
         draft = self.cli("framing", inp)
         self.assertEqual(draft["output"]["readiness"], "clarify")
-        with self.assertRaisesRegex(ValueError, "open questions"):
-            self.signature_for(draft)
+        failed = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"], success=False)
+        self.assertIn("open questions", failed["output"]["error"])
         packet = read(self.ex / "packet.json")
         packet["as_of"] = "2026-06-01"
         inp.write_text(json.dumps(packet))
@@ -196,7 +209,7 @@ class FactoryTests(unittest.TestCase):
         path = self.state / "request.json"
         path.write_text(json.dumps(request), encoding="utf-8")
         draft = self.cli("framing", path)
-        approval = self.cli("approve", draft["run_id"], "--signature", self.signature_for(draft))
+        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         self.assertEqual(approval["output"]["brief"]["benchmark"], {"kind": "zero"})
         mismatch = self.cli("order", "--approval", approval["run_id"], success=False)
         self.assertIn("approved benchmark", mismatch["output"]["error"])
@@ -209,7 +222,7 @@ class FactoryTests(unittest.TestCase):
         profile = self.state / "profile.json"
         profile.write_text(json.dumps(desk), encoding="utf-8")
         draft = self.cli("--profile", profile, "framing", path)
-        approval = self.cli("--profile", profile, "approve", draft["run_id"], "--signature", self.signature_for(draft))
+        approval = self.cli("--profile", profile, "approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         order = self.cli("--profile", profile, "order", "--approval", approval["run_id"])
         result = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events")
         self.assertEqual(result["output"]["mean_excess_change"], "-0.175")
@@ -220,7 +233,7 @@ class FactoryTests(unittest.TestCase):
             self.journal.db.execute("UPDATE runs SET output=? WHERE id=?", (json.dumps(order_output), order["run_id"]))
         mismatch = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events",
                             success=False)
-        self.assertIn("signed approval", mismatch["output"]["error"])
+        self.assertIn("recorded approval", mismatch["output"]["error"])
 
     def test_unbound_benchmarks_require_new_framing(self):
         desk = read(ROOT / "profiles/index-options.json")

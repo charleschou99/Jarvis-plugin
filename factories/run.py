@@ -1,11 +1,10 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["cryptography==50.0.2"]
+# dependencies = []
 # ///
 """Local Jarvis factories. Run python run.py --help from the factories directory."""
 import argparse
 import csv
-from getpass import getpass
 import json
 import os
 from pathlib import Path
@@ -68,15 +67,10 @@ def parser():
     cmd.add_argument("--live", action="store_true", help="Draft the brief with the configured model")
     cmd = sub.add_parser("approve")
     cmd.add_argument("parent")
-    cmd.add_argument("--signature", required=True, type=Path)
-    cmd = sub.add_parser("approval-request", help="Display the exact stored brief for reviewer signing")
+    cmd.add_argument("--hash", required=True, help="Hash of the reviewed brief")
+    cmd.add_argument("--reviewer", default="Researcher")
+    cmd = sub.add_parser("approval-request", help="Display the exact stored brief for review")
     cmd.add_argument("draft_id")
-    cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
-    cmd = sub.add_parser("sign-approval", help="Sign a displayed request on the trusted reviewer's machine")
-    cmd.add_argument("request", type=Path)
-    cmd.add_argument("--reviewer", required=True)
-    cmd.add_argument("--private-key", required=True, type=Path)
-    cmd.add_argument("--encrypted-key", action="store_true")
     cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
     sub.add_parser("list-datasets", help="List server-resolved study snapshots")
     cmd = sub.add_parser("order")
@@ -134,10 +128,7 @@ def require_approval(db, approval_id):
     if not draft_id:
         raise ValueError("The approval must reference its original draft.")
     request = approval.review_request(draft_id, completed(db, draft_id, "framing"))
-    verified = approval.verify(request, stored.get("certificate"), os.environ.get("JARVIS_REVIEWERS_FILE"))
-    if stored != verified:
-        raise ValueError("The journal approval differs from the verified approval.")
-    return verified
+    return approval.validate(request, stored)
 
 
 def study_inputs(args, *, allow_unverified_rows):
@@ -202,7 +193,7 @@ def execute(args, db, desk, trace, payload):
         return research.frame(payload["request"], desk, trace, selected, args.live)
     if action == "approve":
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
-        return approval.verify(request, read(args.signature), os.environ.get("JARVIS_REVIEWERS_FILE"))
+        return approval.record(request, args.hash, args.reviewer)
     if action == "order":
         if args.legacy_session:
             return legacy_order(args.legacy_session, desk)
@@ -211,10 +202,10 @@ def execute(args, db, desk, trace, payload):
         order = completed(db, args.parent, "order")
         approval_id = db.get(args.parent)["parent"]
         if not approval_id:
-            raise ValueError("The work order requires a signed approval. Frame and approve a new draft.")
+            raise ValueError("The work order requires a recorded approval. Frame and approve a new draft.")
         verified_order = research.work_order(require_approval(db, approval_id), desk)
         if order != verified_order:
-            raise ValueError("The journal order differs from the order derived from the signed approval.")
+            raise ValueError("The journal order differs from the order derived from the recorded approval.")
         result = study.analyze(verified_order, payload["rows"], payload.get("ledger"), payload.get("marks"))
         return {**result, "input_provenance": payload["input_provenance"]}
     if not args.ticket.strip():
@@ -412,18 +403,6 @@ def main(argv=None):
     # Only the inherited launch environment can opt in, even when dotenv is loaded.
     allow_unverified_rows = os.environ.get("JARVIS_ALLOW_UNVERIFIED_ROWS") == "1"
     try:
-        if args.action == "sign-approval":
-            request = read(args.request)
-            checked = approval.review_request(request["draft_id"], request)
-            research.approve(checked, checked["brief_sha256"], args.reviewer)
-            print(json.dumps(checked, ensure_ascii=True, indent=2), file=sys.stderr)
-            print("Type approve to sign this exact brief: ", end="", file=sys.stderr, flush=True)
-            if sys.stdin.readline().strip() != "approve":
-                raise ValueError("Signature cancelled.")
-            password = getpass("Reviewer key password: ").encode() if args.encrypted_key else None
-            signed = approval.sign(checked, args.reviewer, args.private_key, password)
-            write_json_result(signed, args.output)
-            return 0
         if args.action == "list-datasets":
             entries = datasets.registry(ROOT)
             print(json.dumps({"datasets": [datasets.metadata(identifier, entry)

@@ -33,6 +33,8 @@ def build():
         with ZipFile(bundle, "w", compression=ZIP_DEFLATED) as archive:
             archive.write(HERE / "manifest.json", "manifest.json")
             archive.write(server, manifest["server"]["entry_point"])
+            for name in ("review_http.py", "review_queue.py"):
+                archive.write(ROOT / name, name)
             archive.writestr("pyproject.toml", project)
             for path in sorted(factory_copy.rglob("*")):
                 if path.is_file():

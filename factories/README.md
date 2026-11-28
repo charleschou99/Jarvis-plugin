@@ -4,7 +4,7 @@ To try Discovery and Study in Codex, Claude Code, or Cursor, paste the prompt fr
 
 After reviewing a run, you can [test a lesson from your correction](HARNESS-TRIALS.md#try-a-lesson-from-a-real-correction) on fresh material and compare the first answers across harnesses.
 
-From this directory, use uv to run the synthetic research demo with a temporary journal and disposable signing key. The output includes the synthetic study report. Choose `--profile equity-events` to try the equity desk or provide `--state PATH` to retain a dedicated demo journal.
+From this directory, use uv to run the synthetic research demo with a temporary journal and explicit synthetic approval. The output includes the synthetic study report. Choose `--profile equity-events` to try the equity desk or provide `--state PATH` to retain a dedicated demo journal.
 
 ```powershell
 uv run --script demo_factories.py --research-only
@@ -25,7 +25,7 @@ python export.py ../my-desk
 
 ## Customize a desk
 
-Start with one of the JSON profiles in `profiles/`. Set the desk scope, signal units, P&L currency, eligible population and most consequential risk. The profile points to a study recipe. Copy a recipe and specify its measure, benchmark rule, data columns, proposed method and checks. To implement another calculation, add a Python module under `recipes/` exposing `evaluate(order, rows)` and set the recipe's `module` to that name. The shared runner handles approvals, P&L reconciliation, trace delivery and journaling. Choose the profile with `--profile PATH` before the factory command. Use the same profile through framing, work-order creation and study execution. Protect the profile and its recipe code on the verifier host.
+Start with one of the JSON profiles in `profiles/`. Set the desk scope, signal units, P&L currency, eligible population and most consequential risk. The profile points to a study recipe. Copy a recipe and specify its measure, benchmark rule, data columns, proposed method and checks. To implement another calculation, add a Python module under `recipes/` exposing `evaluate(order, rows)` and set the recipe's `module` to that name. The shared runner handles approvals, P&L reconciliation, trace delivery and journaling. Choose the profile with `--profile PATH` before the factory command. Use the same profile through framing, work-order creation and study execution.
 
 Use `{"kind":"zero"}` for a fixed zero or `{"kind":"matched_control","name":"…","column":"…"}` for a named control and its CSV column. Enter the rule explicitly in the research request and review it in the hashed brief. The rule and metric must agree with the recipe at both work-order creation and Study execution. For a zero-benchmark variant of the reference recipe, set its benchmark to zero, remove the control column from its required inputs, and update the method and checks. Historical briefs and work orders with a prose benchmark require a fresh framing and approval.
 
@@ -34,28 +34,27 @@ Five editable skills live in `.agents/skills/`. Jarvis is model-agnostic—you c
 ## Run the four factories
 
 1. **Discovery.** A desk theme and dated packet produce a lead, an Outsmart challenge, citations and a falsification test. Run `python run.py discovery examples/packet.json` for one live lead call and one live challenge call. For an explicit replay, add `--fixture examples/discovery-replay.json`. The replay checks the packet fingerprint.
-2. **Framing.** Run `python run.py framing examples/index-request.json`. To select an idea, add `--from-run DISCOVERY_ID --candidate alternative` or choose `lead`. Selecting both means starting two briefs. A structured request works offline. For model-assisted drafting, add `--live` and provide the `question` and explicit `benchmark` in the request. Give the observation window in the question, the separate `window` field, or a `clarifications` array of researcher statements. A live draft that passes the initial guards goes through one independent rubric review before it can be approved. If it has open questions, revise the request and start a new draft. Use the signed approval procedure below for a ready draft.
+2. **Framing.** Run `python run.py framing examples/index-request.json`. To select an idea, add `--from-run DISCOVERY_ID --candidate alternative` or choose `lead`. Selecting both means starting two briefs. A structured request works offline. For model-assisted drafting, add `--live` and provide the `question` and explicit `benchmark` in the request. Give the observation window in the question, the separate `window` field, or a `clarifications` array of researcher statements. A live draft that passes the initial guards goes through one independent rubric review before it can be approved. If it has open questions, revise the request and start a new draft. Use the approval procedure below for a ready draft.
 3. **Study.** Run `uv run --script run.py order --approval APPROVAL_ID` to obtain the work order and inspect its proposed inputs, risks, and checks. Run the bundled example with `uv run --script run.py study ORDER_ID --dataset-id synthetic-index-events` or choose `synthetic-equity-events` for an equity-events order. The reference recipe checks unique observations and reconciles raw and benchmark-adjusted changes. It reports results by event cohort, concentration sensitivity and limitations. Use `python run.py show STUDY_ID --markdown` to render the report.
 4. **Engineering.** Use the engineering skill to implement a ticket in a Git worktree. Package the selected changes with `python run.py engineering --repo PATH --ticket "DESCRIPTION" --file PATH_TO_CHANGED_FILE --check '["python","-m","unittest"]'`. Repeat `--file` for additional files. The runner applies the captured diff to a temporary checkout of the recorded base, runs the supplied check there, then confirms the selected diff is still current. Use a trusted local check command whose project inputs are available in the base or the selected patch.
 
-## Sign a research brief
+## Approve a research brief
 
-Use a trusted reviewer machine or account outside the agent's control. Install uv and keep a trusted copy of these factories there. The signing command resolves its pinned signing dependency in an isolated uv environment. Generate an encrypted Ed25519 key with OpenSSL and transfer only the public PEM to the verifier operator.
-
-```shell
-openssl genpkey -algorithm ED25519 -aes-256-cbc -out reviewer-private.pem
-openssl pkey -in reviewer-private.pem -pubout -out reviewer-public.pem
-```
-
-On the verifier host, set `JARVIS_REVIEWERS_FILE` to an absolute path outside agent control. The file is a JSON object mapping each reviewer's name to the public PEM text. For example, PowerShell can build it with `@{ 'Research reviewer' = (Get-Content -Raw reviewer-public.pem) } | ConvertTo-Json | Set-Content -Encoding utf8 reviewers.json`. Protect the launch environment, registry, verifier code and desk recipes from agent modification. If an agent can execute arbitrary code under the verifier account, deploy the verifier under an account or host that the agent cannot control.
-
-Export the stored brief on the verifier host with `uv run --script run.py approval-request FRAMING_ID -o request.json`. Transfer the request to the trusted reviewer machine.
+Inspect the stored brief and its hash:
 
 ```shell
-uv run --script run.py sign-approval request.json --reviewer "Research reviewer" --private-key reviewer-private.pem --encrypted-key -o signed.json
+uv run --script run.py approval-request FRAMING_ID
 ```
 
-Read the entire displayed brief. Type `approve` when the exact draft matches your decision and enter the private key password. Return only the signature file to the verifier host. Import it with `uv run --script run.py approve FRAMING_ID --signature signed.json` and record the returned approval ID. Study reconstructs the order from the draft and signature using the trusted current profile. Historical unsigned approvals and work orders can still be read in the journal. To use a historical brief for execution, frame and sign it again.
+After reviewing the full brief, record your decision using the displayed hash:
+
+```shell
+uv run --script run.py approve FRAMING_ID --hash BRIEF_SHA256 --reviewer "Research reviewer"
+```
+
+The returned run ID is the approval ID. The reviewer label defaults to `Researcher`. Work-order creation and Study recheck the recorded approval against the exact draft and reconstruct the order using the current profile. A changed brief or profile requires a fresh approval. Open questions must be resolved before approval.
+
+Approval is a personal workflow checkpoint and does not authenticate reviewer identity. No signing keys or reviewer registry are required. Existing records remain readable; historical certificates are retained as evidence but no longer verified. Previously signed approvals remain usable when their draft and hash match.
 
 ## Resolve study snapshots
 
@@ -81,7 +80,7 @@ All four factories use `var/journal.sqlite3` by default. Set `--state DIR` to is
 python run.py issue RUN_ID --expected "..." --observed "..." --affected "..." --detector "researcher"
 python run.py resolve ISSUE_NUMBER --verified-by-run CORRECTED_RUN_ID --correction "..." --reviewer NAME
 python run.py review RUN_ID --hash EVIDENCE_SHA256 --decision verify --reviewer NAME --note "..."
-uv run --with 'cryptography==50.0.2' python -B -m unittest discover -s tests -v
+python -B -m unittest discover -s tests -v
 ```
 
 Human review and brief approval each have their own record. The original failed eval remains inspectable after a successful rerun. A researcher owns the interpretation of sources, any generalization beyond the studied sample and the decision to pursue a hypothesis.

@@ -26,7 +26,7 @@ from review_queue import ReviewQueue
 FACTORIES = Path(__file__).resolve().parent / "factories"
 EXAMPLES = FACTORIES / "examples"
 Desk = Literal["index-options", "equity-events"]
-Skill = Literal["idea-discovery", "outsmart", "research-framing", "study", "engineering"]
+Skill = Literal["jarvis-start", "idea-discovery", "outsmart", "research-framing", "study", "engineering"]
 RunId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 DatasetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
 BriefHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -36,7 +36,7 @@ READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 mcp = MCPServer("Jarvis", version="0.2.1", instructions=(
-    "Use Jarvis for equity and index research. Start with jarvis_list_desks. "
+    "Use Jarvis for equity and index research. Start with jarvis_list_desks. For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
     "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "

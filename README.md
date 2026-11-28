@@ -1,6 +1,6 @@
 # Jarvis research plugin
 
-Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes the two desk profiles, five workflow guides and synthetic examples from the portable Jarvis factories.
+Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes the two desk profiles, six workflow guides and synthetic examples from the portable Jarvis factories.
 
 ## Run the synthetic demo
 
@@ -25,6 +25,10 @@ The offline demo replays discovery, frames a brief, records an explicit syntheti
 - **Cursor** — Clone this repository, open **Customize → Import from Disk** and select the cloned `Jarvis-plugin` folder. [Cursor setup](docs/cursor.md)
 
 The first launch downloads the Python dependencies. Claude Desktop manages the extension runtime.
+
+## Start a new study
+
+Invoke the `jarvis-start` skill with your research question. Jarvis records a draft and returns the exact brief, draft ID, hash, and readiness before research begins. MCP-only clients can request the same guide with `jarvis_get_skill("jarvis-start")`.
 
 ## Run a study from chat
 
@@ -67,7 +71,7 @@ Fully quit the desktop client, including its background process, then reopen it 
 
 ## Tools
 
-- `jarvis_list_desks` provides the desk mandates and recipe inputs. The plugin includes five native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
+- `jarvis_list_desks` provides the desk mandates and recipe inputs. The plugin includes six native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
 - `jarvis_get_example` returns the selected desk's synthetic request and observation dataset ID. `jarvis_list_datasets` returns registered snapshot metadata. `jarvis_replay_discovery` runs the included, fingerprinted Orion Index discovery replay.
 - `jarvis_discover` sends a dated source packet to the operator's configured model for a lead and a separate challenge. To work with the model in your current chat, ask it to apply the `idea-discovery` and `outsmart` guides.
 - `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` records explicit approval of its ID and hash; `jarvis_request_changes` records feedback. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.

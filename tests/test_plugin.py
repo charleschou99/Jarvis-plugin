@@ -50,6 +50,57 @@ class PluginTest(unittest.TestCase):
                               input=reply, env={**os.environ, **self.settings}, cwd=self.directory,
                               capture_output=True, text=True, encoding="utf-8")
 
+    def test_discovery_and_prior_draft_topics(self):
+        async def check():
+            examples = ROOT / "factories/examples"
+            discovery = self.cli("factories/run.py", "--state", self.state, "--trace", "off",
+                                 "--topic", "equity-events", "discovery", examples / "packet.json",
+                                 "--fixture", examples / "discovery-replay.json")
+            self.assertEqual(discovery.returncode, 0, discovery.stderr)
+            selection = {"discovery_id": json.loads(discovery.stdout)["run_id"], "candidate": "lead"}
+            request = json.loads((examples / "equity-request.json").read_text(encoding="utf-8"))
+            params = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "server.py")],
+                                           cwd=str(self.directory), env=self.settings)
+            async with Client(params) as client:
+                async def call(tool_name, **arguments):
+                    response = await client.call_tool(tool_name, arguments)
+                    self.assertFalse(response.is_error, response.content)
+                    return response.structured_content
+
+                refused = await client.call_tool("jarvis_frame_brief", {
+                    **selection, "desk": "index-options", "request": request})
+                self.assertTrue(refused.is_error)
+                self.assertIn("another topic", refused.content[0].text)
+                self.assertEqual((await call("jarvis_list_profiles"))["total"], 0)
+
+                draft = await call("jarvis_frame_brief", request=request, **selection)
+                brief = draft["output"]["brief"]
+                self.assertEqual(brief["topic_id"], "equity-events")
+                await call("jarvis_request_changes", draft_id=draft["run_id"],
+                           brief_sha256=draft["output"]["brief_sha256"], feedback="Clarify the risk.")
+                revised = {"prior_draft_id": draft["run_id"], "request": {**request, "risk": "Timing uncertainty"}}
+                for mismatch, message in (
+                    ({"topic": "index-options"}, "another topic"),
+                    ({"desk": "index-options"}, "another topic"),
+                    ({"topic": "equity-events", "desk": "index-options"}, "single topic"),
+                    ({**selection, "candidate": "alternative"}, "distinct profile"),
+                ):
+                    refused = await client.call_tool("jarvis_frame_brief", {**revised, **mismatch})
+                    self.assertTrue(refused.is_error)
+                    self.assertIn(message, refused.content[0].text)
+                    latest = await call("jarvis_get_profile", profile_id=brief["profile_id"])
+                    self.assertEqual(latest["revision"], 1)
+
+                draft = await call("jarvis_frame_brief", **revised, **selection)
+                self.assertEqual(draft["output"]["brief"]["revision"], 2)
+                self.assertEqual(draft["review"]["prior_id"], revised["prior_draft_id"])
+
+        with TemporaryDirectory(prefix="Jarvis topic framing test ") as temp:
+            self.directory = Path(temp)
+            self.state = self.directory / "journal"
+            self.settings = {"JARVIS_STATE_DIR": str(self.state)}
+            asyncio.run(check())
+
     def check_export(self, draft):
         path = self.directory / "to review.json"
         exported = self.cli("server.py", "review", draft["run_id"], "--output", path)
@@ -63,8 +114,8 @@ class PluginTest(unittest.TestCase):
         params = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "server.py")],
                                        cwd=str(self.directory), env=self.settings)
         async with Client(params) as client:
-            async def call(name, **arguments):
-                response = await client.call_tool(name, arguments)
+            async def call(tool_name, **arguments):
+                response = await client.call_tool(tool_name, arguments)
                 self.assertFalse(response.is_error, response.content)
                 return response.structured_content
 
@@ -129,6 +180,82 @@ class PluginTest(unittest.TestCase):
                 self.assertEqual((await call("jarvis_list_runs", limit=1))["runs"][0]["id"], report["run_id"])
                 if desk == "index-options":
                     await self.check_study_inputs(client, call, order["run_id"])
+
+            await self.check_custom_topic(client, call)
+
+        async with Client(params) as restarted:
+            topics = await restarted.call_tool("jarvis_list_topics", {})
+            self.assertFalse(topics.is_error, topics.content)
+            self.assertIn("earnings-events", topics.structured_content)
+
+    async def check_custom_topic(self, client, call):
+        guide = await client.call_tool("jarvis_get_skill", {"name": "jarvis-create-topic"})
+        self.assertFalse(guide.is_error, guide.content)
+        built_in = await call("jarvis_list_topics")
+        definition = {
+            "topic_id": "earnings-events", "name": "Earnings events", "base_topic": "equity-events",
+            "scope": "Listed equities around earnings releases", "outside_scope": "Unlisted companies",
+            "population": "Shares eligible on the announcement date", "risk": "Overlapping sector moves",
+        }
+        saved = await call("jarvis_create_topic", **definition)
+        self.assertEqual(saved["defaults"]["analysis_method"], built_in["equity-events"]["defaults"]["analysis_method"])
+        self.assertEqual(await call("jarvis_create_topic", **definition), saved)
+        for changes in ({"scope": "A different mandate"}, {"topic_id": "../outside"},
+                        {"topic_id": "equity-events"}):
+            conflict = await client.call_tool("jarvis_create_topic", {**definition, **changes})
+            self.assertTrue(conflict.is_error)
+        topics = await call("jarvis_list_topics")
+        self.assertEqual(topics["earnings-events"], saved)
+        example = await call("jarvis_get_example", topic="equity-events")
+        self.assertEqual((example["topic"], example["desk"]), ("equity-events", "equity-events"))
+        draft = await call("jarvis_frame_brief", topic="earnings-events", request=example["request"])
+        self.assertEqual(draft["output"]["brief"]["topic_id"], "earnings-events")
+        self.assertNotIn("profile_snapshot", draft["output"]["brief"])
+        profile_id = draft["output"]["profile_id"]
+        profile = await call("jarvis_get_profile", profile_id=profile_id)
+        self.assertEqual(profile["original_question"], example["request"]["question"])
+        self.assertEqual(draft["output"]["brief"]["profile_sha256"], profile["profile_sha256"])
+        # A client that fills every field, or relabels the method, still gets the topic's method as installed.
+        filled = await call("jarvis_create_profile", topic="earnings-events", operation_id="filled-idea", request={
+            **example["request"], "unit": "", "population": "",
+            "analysis_method": {**saved["defaults"]["analysis_method"], "name": "Another calculation"}})
+        self.assertEqual(filled["research"]["unit"], saved["defaults"]["unit"])
+        self.assertEqual(filled["research"]["population"], saved["defaults"]["population"])
+        self.assertEqual(filled["research"]["analysis_method"], profile["research"]["analysis_method"])
+        listed = await call("jarvis_list_profiles", topic="earnings-events", limit=1)
+        self.assertEqual((len(listed["profiles"]), listed["total"]), (1, 2))
+        self.assertNotIn("research", listed["profiles"][0])
+        revised = await call("jarvis_revise_profile", profile_id=profile_id, expected_revision=1,
+                             operation_id="revise-earnings", changes={"risk": "Timing uncertainty"})
+        self.assertEqual(revised["revision"], 2)
+        historical = await call("jarvis_get_profile", profile_id=profile_id, revision=1)
+        self.assertEqual(historical, profile)
+        self.assertIn(profile_id, [item["profile_id"] for item in
+                                   (await call("jarvis_list_profiles", topic="earnings-events"))["profiles"]])
+        decision = await call("jarvis_approve_brief", draft_id=draft["run_id"],
+                              brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
+        order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
+        self.assertEqual(order["output"]["population"], saved["defaults"]["population"])
+        study = await call("jarvis_run_study", order_id=order["run_id"], dataset_id=example["dataset_id"])
+        self.assertEqual(study["output"]["unit"], saved["defaults"]["unit"])
+        fresh = await call("jarvis_frame_brief", topic="earnings-events", request=example["request"], operation_id="fresh-idea")
+        retry = await call("jarvis_frame_brief", topic="earnings-events", request=example["request"], operation_id="fresh-idea")
+        self.assertNotEqual(fresh["output"]["profile_id"], profile_id)
+        self.assertEqual(fresh["run_id"], retry["run_id"])
+        generic = await call("jarvis_create_topic", topic_id="market-structure", name="Market structure",
+                             scope="Liquidity and execution quality")
+        self.assertEqual(generic["defaults"], {})
+        idea = await call("jarvis_create_profile", topic="market-structure",
+                          request={"question": "Does liquidity improve after the open?"}, operation_id="liquidity-idea")
+        resumed = await call("jarvis_frame_brief", profile_id=idea["profile_id"], revision=1,
+                             operation_id="liquidity-draft")
+        self.assertEqual(resumed["output"]["readiness"], "clarify")
+        self.assertEqual(resumed["output"]["execution_readiness"], "Analysis method needs implementation.")
+        stale_revision = await client.call_tool("jarvis_revise_profile", {
+            "profile_id": profile_id, "expected_revision": 1, "operation_id": "stale-api-revision",
+            "changes": {"risk": "Different"}})
+        self.assertTrue(stale_revision.is_error)
+        self.assertIn("newer revision", stale_revision.content[0].text)
 
     async def check_study_inputs(self, client, call, order_id):
         args = {"order_id": order_id, "dataset_id": "test-index-v1"}

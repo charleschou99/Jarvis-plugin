@@ -32,7 +32,7 @@ def case_prompt(factory, case="baseline", lesson=None):
         recipe = read(ROOT / "profiles" / desk["recipe"])
         task = {
             "question": read(request)["question"],
-            "recipe": recipe, "unit": desk["unit"], "risk": desk["risk"], "rows": rows,
+            "analysis_method": recipe, "unit": desk["unit"], "risk": desk["risk"], "rows": rows,
             "instructions": "Report the mean benchmark-adjusted change overall and by cohort, in the stated "
                             "unit. Explain the difference between the cohorts and one limit on inference.",
             "answer_format": {"mean_excess_change": "number", "cohort_means": {"<each cohort>": "number"},

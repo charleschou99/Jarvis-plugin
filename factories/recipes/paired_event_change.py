@@ -1,13 +1,21 @@
+"""Paired event change.
+
+Compute the after-minus-before change for each event, subtract its benchmark change (the matched
+control column, or zero for a fixed-zero benchmark), and report the mean excess change overall
+and by cohort.
+"""
+# The docstring above is the name and description recorded in every profile that uses this module.
 from collections import defaultdict
 from decimal import Decimal
 
 from kit.study import number
+from kit.profiles import analysis_method
 
 
 def evaluate(order, rows):
     if not rows:
-        raise ValueError("The paired-event recipe requires observations.")
-    recipe = order["recipe"]
+        raise ValueError("The paired-event analysis method requires observations.")
+    recipe = analysis_method(order)
     rule = recipe["benchmark"]
     changes, benchmarks, excess = [], [], {}
     cohorts = defaultdict(list)

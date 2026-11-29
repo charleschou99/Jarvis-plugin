@@ -50,7 +50,7 @@ def skill(name):
     return (ROOT / ".agents/skills" / name / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip()
 
 
-def discovery(packet, trace, fixture=None):
+def discovery(packet, trace, fixture=None, topic=None):
     required_text(packet, ("theme", "as_of"))
     cutoff = date.fromisoformat(packet["as_of"])
     sources = set()
@@ -65,9 +65,9 @@ def discovery(packet, trace, fixture=None):
     shape.update(source_ids=["IDs from packet"], consensus_status="documented or inferred")
     if fixture is None:
         model = provider()
-        lead = trace.generate(model, "lead", skill("idea-discovery"), packet, shape)
+        lead = trace.generate(model, "lead", skill("idea-discovery"), {**packet, "topic": topic}, shape)
         challenger = trace.generate(model, "outsmart", skill("outsmart"),
-                                    {"packet": packet, "lead": lead},
+                                    {"packet": packet, "topic": topic, "lead": lead},
                                     {"alternative": shape, "assessment": "explain the challenge, or why no material challenge exists; alternative may be null"})
         mode = "live"
     else:
@@ -110,11 +110,11 @@ def require_compatible_recipe(brief, recipe):
     if not valid_benchmark(rule):
         raise ValueError("Frame and approve an explicit benchmark rule before running a study.")
     if not recipe or brief.get("metric") != recipe.get("measure"):
-        raise ValueError("The approved metric requires a compatible desk recipe.")
+        raise ValueError("Analysis method needs implementation. The approved metric requires a compatible analysis method.")
     if rule != recipe.get("benchmark"):
-        raise ValueError("The desk recipe does not implement the approved benchmark rule.")
+        raise ValueError("The analysis method does not implement the approved benchmark rule.")
     if rule["kind"] == "matched_control" and rule["column"] not in recipe["required_inputs"]:
-        raise ValueError("The desk recipe must require the approved benchmark column.")
+        raise ValueError("The analysis method must require the approved benchmark column.")
 
 
 def questions(value):
@@ -212,12 +212,18 @@ def frame(spec, desk, trace, selected=None, live=False):
     return {**result, "brief_sha256": digest(brief), "readiness": "clarify" if unresolved else "review"}
 
 
-def approve(draft, expected, reviewer):
+def approve(draft, expected, reviewer, profile=None):
+    """Record approval of the exact draft. Pass the saved profile to recheck a profile-bound brief."""
     required_text({"reviewer": reviewer}, ("reviewer",))
     if draft["readiness"] != "review" or draft["brief"]["open_questions"]:
         raise ValueError("Resolve the open questions before approving.")
     if expected != draft["brief_sha256"] or digest(draft["brief"]) != expected:
         raise ValueError("The approval hash differs from the displayed draft.")
+    if "profile_sha256" in draft["brief"]:
+        if profile is not None:
+            from .profiles import bound_profile
+            bound_profile(profile, draft["brief"])
+        return {"brief": draft["brief"], "brief_sha256": expected, "reviewer": reviewer, "decision": "approve"}
     if not valid_benchmark(draft["brief"].get("benchmark")):
         raise ValueError("Frame a new brief with an explicit benchmark rule before approving.")
     return {"brief": draft["brief"], "brief_sha256": expected, "reviewer": reviewer, "decision": "approve"}
@@ -227,8 +233,12 @@ def work_order(approval, desk):
     if approval["decision"] != "approve" or digest(approval["brief"]) != approval["brief_sha256"]:
         raise ValueError("An exact approved brief is required.")
     brief = approval["brief"]
+    if "profile_sha256" in brief:
+        # For a profile-bound brief the context is the saved profile revision it names.
+        from .profiles import work_order as profile_work_order
+        return profile_work_order(approval, desk)
     if brief["desk_sha256"] != digest(desk):
-        raise ValueError("The desk profile changed. Frame and approve the current method.")
+        raise ValueError("The historical configuration changed. Frame and approve the current analysis method.")
     recipe = desk["recipe"]
     require_compatible_recipe(brief, recipe)
     separating_test = [brief["selected"]["idea"]["test"]] if brief.get("selected") else []

@@ -71,6 +71,9 @@ class ReviewTest(unittest.TestCase):
             status, page = http_call(port, path)
             self.assertEqual(status, 200)
             self.assertIn(first["output"]["brief_sha256"], page)
+            # The reviewer sees the module that runs and the columns it reads.
+            self.assertIn("Installed method · Paired event change · module paired_event_change", page)
+            self.assertIn("Before · iv_before", page)
             self.assertNotIn('type="password"', page)
             self.assertEqual(http_call(port, path, headers={"Host": "evil.example"})[0], 403)
             csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page)[1]

@@ -1,0 +1,442 @@
+"""Topic context and immutable profiles for individual research ideas."""
+import ast
+from contextlib import contextmanager
+from copy import deepcopy
+import hashlib
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+import uuid
+
+from .store import digest, encode, read
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILT_INS = ("index-options", "equity-events")
+TEXT_FIELDS = ("question", "hypothesis", "universe", "population", "window", "metric", "test",
+               "risk", "deliverable", "unit", "pnl_currency", "benchmark_description")
+LIST_FIELDS = ("open_questions", "implementation_requirements", "clarifications")
+FIELDS = {*TEXT_FIELDS, *LIST_FIELDS, "benchmark", "analysis_method"}
+NEEDS_IMPLEMENTATION = "Analysis method needs implementation."
+IMPLEMENTATION_CHANGED = ("The analysis method no longer matches its installed implementation. "
+                          "Save a new profile revision to bind the current implementation, then approve its brief.")
+
+
+def identifier(value):
+    if not isinstance(value, str) or len(value) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value):
+        raise ValueError("Use an ID of up to 64 lowercase letters, digits, and hyphen-separated words.")
+    return value
+
+
+def operation(value):
+    if not isinstance(value, str) or not value.strip() or len(value) > 128:
+        raise ValueError("Supply an operation ID of 1 to 128 characters and reuse it on retries.")
+    return value
+
+
+def blank(value):
+    """True for a setting left empty: null, blank text, or an empty list or object."""
+    return value in (None, [], {}) or (isinstance(value, str) and not value.strip())
+
+
+def settings(value):
+    if not isinstance(value, dict) or value.keys() - FIELDS:
+        raise ValueError("Unknown research profile settings.")
+    for key, item in value.items():
+        if key in TEXT_FIELDS and not isinstance(item, str):
+            raise ValueError(f"Supply text for {key}.")
+        if key in LIST_FIELDS and (not isinstance(item, list) or
+                                   any(not isinstance(text, str) or not text.strip() for text in item)):
+            raise ValueError(f"Supply a list of nonblank text for {key}.")
+        if key in ("benchmark", "analysis_method") and item is not None and not isinstance(item, dict):
+            raise ValueError(f"Supply an object or null for {key}.")
+    encode(value)
+    return deepcopy(value)
+
+
+def rule_list(value):
+    if not isinstance(value, list) or any(not isinstance(text, str) or not text.strip() for text in value):
+        raise ValueError("Supply the topic rules as a list of nonblank text.")
+    return list(value)
+
+
+def publish(path, value):
+    """Put a fully written file in place, refusing to replace an existing record."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+        staged = Path(temp) / "record.json"
+        with staged.open("w", encoding="utf-8") as stream:
+            stream.write(encode(value) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            try:
+                os.link(staged, path)
+            except FileExistsError:
+                raise
+            except OSError:
+                # exFAT and some network or synced folders have no hard links. A Windows rename
+                # never replaces a file. Elsewhere two racing writers can both pass this check.
+                if os.name != "nt" and path.exists():
+                    raise FileExistsError(path) from None
+                os.rename(staged, path)
+        except FileExistsError:
+            if read(path) != value:
+                raise ValueError("A different record already exists. Reload before retrying.") from None
+
+
+@contextmanager
+def framing_lock(state):
+    """Serialize retry lookup and framing across CLI and MCP processes."""
+    Path(state).mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(Path(state) / "framing-operations.sqlite3", timeout=30)
+    try:
+        try:
+            db.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            raise ValueError("Another framing request is still running in this state directory. "
+                             "Retry with the same operation ID.") from None
+        yield
+        db.commit()
+    finally:
+        db.close()
+
+
+def legacy_context(path):
+    value = read(path)
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object in {Path(path).name}.")
+    if isinstance(value.get("recipe"), str):
+        value["recipe"] = read(Path(path).parent / value["recipe"])
+    return value
+
+
+def context_topic_id(context):
+    if "topic_id" in context:
+        return context["topic_id"]
+    return next((slug for slug in BUILT_INS
+                 if context["desk"] == legacy_context(ROOT / "profiles" / f"{slug}.json")["desk"]),
+                "imported-topic-" + digest(context)[:12])
+
+
+def discovery_selection(run_id, candidate, inputs, output):
+    if candidate not in output["candidates"]:
+        raise ValueError("This discovery run did not produce that candidate.")
+    context = inputs.get("profile_snapshot") or inputs["desk"]
+    return context_topic_id(context), {
+        "discovery_run": run_id, "candidate": candidate,
+        "idea": output["candidates"][candidate], "packet_sha256": output["packet_sha256"],
+    }
+
+
+def validate_framing_selection(profile, topic_id, discovery=None):
+    if topic_id is not None and topic_id != profile["topic_id"]:
+        raise ValueError("The profile belongs to another topic.")
+    if discovery is not None:
+        discovery_topic, selected = discovery
+        if discovery_topic != profile["topic_id"]:
+            raise ValueError("The discovery run belongs to another topic.")
+        if selected != profile["discovery"]:
+            raise ValueError("Create a distinct profile for the selected research idea.")
+
+
+def topic_from_legacy(topic_id, value):
+    defaults = {key: value[key] for key in ("population", "risk", "unit", "pnl_currency") if key in value}
+    defaults["analysis_method"] = value.get("recipe")
+    return {"schema_version": 2, "topic_id": topic_id, "name": value["desk"],
+            "scope": value.get("scope", ""),
+            "rules": ["Out of scope: " + value["outside_scope"]] if value.get("outside_scope") else [],
+            "defaults": defaults}
+
+
+def saved_topic(topic_id, value):
+    """Check a topic file and fill in its optional rules and defaults."""
+    if value.get("schema_version") != 2:
+        if not isinstance(value.get("desk"), str) or not value["desk"].strip():
+            raise ValueError("The topic file needs schema_version 2 with a name and scope.")
+        return topic_from_legacy(topic_id, value)
+    if value.get("topic_id") != topic_id:
+        raise ValueError("The topic file's topic_id differs from its file name.")
+    if not all(isinstance(value.get(key), str) and value[key].strip() for key in ("name", "scope")):
+        raise ValueError("The topic file needs a name and scope.")
+    return {**value, "rules": rule_list(value.get("rules", [])), "defaults": settings(value.get("defaults", {}))}
+
+
+def get_topic(state, topic_id):
+    identifier(topic_id)
+    path = Path(state) / "topics" / f"topic-{topic_id}.json"
+    if path.is_file():
+        return saved_topic(topic_id, legacy_context(path))
+    if topic_id in BUILT_INS:
+        return topic_from_legacy(topic_id, legacy_context(ROOT / "profiles" / f"{topic_id}.json"))
+    raise ValueError("Unknown topic ID. List the available topics first.")
+
+
+def list_topics(state):
+    """Map each topic ID to its topic. A topic file that cannot be used is listed with its error."""
+    ids = set(BUILT_INS)
+    ids.update(path.stem.removeprefix("topic-") for path in (Path(state) / "topics").glob("topic-*.json"))
+    topics = {}
+    for key in sorted(ids):
+        try:
+            topics[key] = get_topic(state, key)
+        except (ValueError, OSError) as exc:
+            topics[key] = {"topic_id": key, "error": f"The file topic-{key}.json cannot be used. {exc}"}
+    return topics
+
+
+def create_topic(state, topic_id, name, scope, rules=None, defaults=None):
+    identifier(topic_id)
+    if topic_id in BUILT_INS:
+        raise ValueError("Choose an ID distinct from the built-in topics.")
+    if not all(isinstance(text, str) and text.strip() for text in (name, scope)):
+        raise ValueError("Supply a topic name and scope.")
+    rules = rule_list(rules or [])
+    defaults = settings(defaults or {})
+    if {"question", "hypothesis"} & defaults.keys():
+        raise ValueError("Save each research question and hypothesis in its own idea profile.")
+    topic = {"schema_version": 2, "topic_id": topic_id, "name": name.strip(), "scope": scope.strip(),
+             "rules": rules, "defaults": defaults}
+    publish(Path(state) / "topics" / f"topic-{topic_id}.json", topic)
+    return topic
+
+
+def validate_profile(value):
+    if not isinstance(value, dict):
+        raise ValueError("The profile content hash is invalid.")
+    expected = value.get("profile_sha256")
+    if value.get("schema_version") != 2 or expected != digest({k: v for k, v in value.items() if k != "profile_sha256"}):
+        raise ValueError("The profile content hash is invalid.")
+    identifier(value["profile_id"])
+    identifier(value["topic_id"])
+    settings(value["research"])
+    return value
+
+
+def get_profile(state, profile_id, revision=None):
+    directory = Path(state) / "profiles" / identifier(profile_id)
+    if revision is None:
+        versions = [int(path.stem) for path in directory.glob("*.json") if path.stem.isdecimal()]
+        if not versions:
+            raise ValueError("Unknown research profile ID.")
+        revision = max(versions)
+    if type(revision) is not int or revision < 1:
+        raise ValueError("Choose a positive profile revision.")
+    value = validate_profile(read(directory / f"{revision}.json"))
+    if value["profile_id"] != profile_id or value["revision"] != revision:
+        raise ValueError("The profile identity differs from its file.")
+    return value
+
+
+def list_profiles(state, topic_id=None):
+    """Summarize each idea's latest revision, most recently saved first."""
+    if topic_id is not None:
+        get_topic(state, topic_id)
+    found = []
+    for directory in (Path(state) / "profiles").glob("*"):
+        if not (directory / "1.json").is_file():
+            continue
+        try:
+            profile = get_profile(state, directory.name)
+            saved = (directory / f"{profile['revision']}.json").stat().st_mtime
+            summary = {key: profile[key] for key in
+                       ("profile_id", "revision", "topic_id", "original_question", "profile_sha256")}
+            summary["hypothesis"] = profile["research"]["hypothesis"]
+        except (ValueError, OSError, KeyError) as exc:
+            # An unreadable profile has no trustworthy topic, so it appears in the full list only.
+            if topic_id is not None:
+                continue
+            saved = directory.stat().st_mtime
+            summary = {"profile_id": directory.name, "error": f"This profile cannot be read. {exc}"}
+        else:
+            if topic_id is not None and profile["topic_id"] != topic_id:
+                continue
+        found.append((saved, summary))
+    found.sort(key=lambda item: (-item[0], item[1]["profile_id"]))
+    return [summary for _, summary in found]
+
+
+def create_profile(state, topic_id, research, operation_id, selected=None, topic_context=None):
+    operation(operation_id)
+    identifier(topic_id)
+    research = settings(research)
+    if not research.get("question", "").strip():
+        raise ValueError("Supply the original research question.")
+    profile_id = uuid.uuid5(uuid.NAMESPACE_URL, "jarvis-profile:" + operation_id).hex
+    request_hash = digest({"topic_id": topic_id, "research": research, "selected": selected,
+                           "topic_context": topic_context})
+    first = Path(state) / "profiles" / profile_id / "1.json"
+    if first.is_file():
+        existing = get_profile(state, profile_id, 1)
+        if existing["request_sha256"] != request_hash:
+            raise ValueError("This operation ID was used for a different research idea.")
+        return existing
+    topic = topic_context or get_topic(state, topic_id)
+    # Clients often send every optional field. A blank one inherits the topic default.
+    supplied = {key: value for key, value in research.items() if not blank(value)}
+    effective = {**dict.fromkeys(TEXT_FIELDS, ""), **{key: [] for key in LIST_FIELDS},
+                 "benchmark": None, "analysis_method": None, **settings(topic["defaults"]), **supplied}
+    if selected:
+        effective["hypothesis"] = supplied.get("hypothesis", selected["idea"]["thesis"])
+        effective["test"] = supplied.get("test", selected["idea"]["falsifier"])
+    if not effective["population"]:
+        effective["population"] = effective["universe"]
+    effective["analysis_method"] = bind_method(effective["analysis_method"])
+    value = {"schema_version": 2, "profile_id": profile_id, "revision": 1, "topic_id": topic_id,
+             "original_question": research["question"], "topic_snapshot": topic, "research": effective,
+             "discovery": selected, "operation_id": operation_id, "request_sha256": request_hash,
+             "previous_sha256": None}
+    value["profile_sha256"] = digest(value)
+    publish(first, value)
+    return value
+
+
+def revise_profile(state, profile_id, changes, expected_revision, operation_id):
+    operation(operation_id)
+    if type(expected_revision) is not int or expected_revision < 1:
+        raise ValueError("Choose a positive expected revision.")
+    changes = settings(changes)
+    current = get_profile(state, profile_id)
+    request_hash = digest({"changes": changes, "expected_revision": expected_revision})
+    directory = Path(state) / "profiles" / profile_id
+    for path in directory.glob("*.json"):
+        prior = validate_profile(read(path))
+        if prior["operation_id"] == operation_id:
+            if prior["request_sha256"] != request_hash:
+                raise ValueError("This operation ID was used for different changes.")
+            return prior
+    if current["revision"] != expected_revision:
+        raise ValueError("The profile has a newer revision. Reload before applying changes.")
+    research = {**current["research"], **changes}
+    # Every revision needs a fresh approval, so it binds the implementation installed now.
+    research["analysis_method"] = bind_method(research["analysis_method"])
+    if not research["question"].strip():
+        raise ValueError("Supply a research question.")
+    value = {**current, "revision": expected_revision + 1, "research": research,
+             "operation_id": operation_id, "request_sha256": request_hash,
+             "previous_sha256": current["profile_sha256"]}
+    value.pop("profile_sha256")
+    value["profile_sha256"] = digest(value)
+    publish(directory / f"{value['revision']}.json", value)
+    return value
+
+
+def analysis_method(value):
+    """Read the method field from new records or historical study records."""
+    return value.get("analysis_method", value.get("recipe"))
+
+
+def implementation(method):
+    """Read an installed method's name, description and content hash from its own module file."""
+    module = method.get("module") if isinstance(method, dict) else None
+    if not isinstance(module, str) or not module.isidentifier():
+        return None
+    path = ROOT / "recipes" / f"{module}.py"
+    if not path.is_file():
+        return None
+    # Git checkouts and archives deliver the same module with either line ending.
+    source = path.read_bytes().replace(b"\r\n", b"\n")
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    text = ast.get_docstring(tree)
+    if not text or not any(isinstance(node, ast.FunctionDef) and node.name == "evaluate" for node in tree.body):
+        return None
+    name, _, description = text.partition("\n")
+    return {"name": name.strip().rstrip("."), "method": " ".join(description.split()) or name.strip(),
+            "implementation_sha256": hashlib.sha256(source).hexdigest()}
+
+
+def bind_method(method):
+    """Give an installed method its module's own name, description and content hash.
+
+    The words a client supplies describe only a method that is not installed.
+    """
+    installed = implementation(method)
+    if installed:
+        return {**method, **installed}
+    if isinstance(method, dict):
+        return {key: value for key, value in method.items() if key != "implementation_sha256"}
+    return method
+
+
+def execution_readiness(research):
+    from .research import require_compatible_recipe
+    method = research.get("analysis_method")
+    installed = implementation(method)
+    if not installed:
+        return NEEDS_IMPLEMENTATION
+    if any(method.get(key) != value for key, value in installed.items()):
+        return IMPLEMENTATION_CHANGED
+    try:
+        require_compatible_recipe(research, method)
+        for key in ("required_inputs", "checks"):
+            if not isinstance(method.get(key), list) or any(not isinstance(value, str) or not value.strip() for value in method[key]):
+                raise ValueError(NEEDS_IMPLEMENTATION)
+        if method.get("module") == "paired_event_change":
+            for key in ("before", "after"):
+                if not isinstance(method.get(key), str) or method[key] not in method["required_inputs"]:
+                    raise ValueError(NEEDS_IMPLEMENTATION)
+        if not research.get("unit", "").strip():
+            raise ValueError(NEEDS_IMPLEMENTATION)
+    except (ValueError, KeyError, TypeError):
+        return NEEDS_IMPLEMENTATION
+    return "ready"
+
+
+def frame(profile):
+    from . import research
+    validate_profile(profile)
+    spec = profile["research"]
+    # Reuse the established brief completeness checks, then bind the idea's profile revision.
+    context = {"desk": profile["topic_snapshot"]["name"]}
+    draft = research.frame(spec, context, None, profile["discovery"])
+    brief = draft["brief"]
+    if spec.get("benchmark_description", "").strip() and spec["benchmark"] is None:
+        brief["benchmark"] = {"kind": "custom", "description": spec["benchmark_description"]}
+        brief["open_questions"].remove("Choose a structured benchmark rule in the research request.")
+    brief.pop("desk")
+    brief.pop("desk_sha256")
+    # The brief names its profile revision by hash. The run input keeps the full snapshot.
+    brief.update(original_question=profile["original_question"], hypothesis=spec["hypothesis"],
+                 topic_id=profile["topic_id"], profile_id=profile["profile_id"], revision=profile["revision"],
+                 profile_sha256=profile["profile_sha256"],
+                 analysis_method=spec["analysis_method"], population=spec["population"], risk=spec["risk"],
+                 implementation_requirements=spec["implementation_requirements"])
+    if not spec["hypothesis"].strip():
+        brief["open_questions"].append("Specify the hypothesis for this research idea.")
+    return {"brief": brief, "brief_sha256": digest(brief),
+            "readiness": "clarify" if brief["open_questions"] else "review",
+            "execution_readiness": execution_readiness(spec),
+            "profile_id": profile["profile_id"], "revision": profile["revision"],
+            "profile_sha256": profile["profile_sha256"]}
+
+
+def bound_profile(profile, brief):
+    """Require that a brief is exactly what its named profile revision frames."""
+    if (not isinstance(profile, dict) or profile.get("profile_sha256") != brief.get("profile_sha256")
+            or frame(profile)["brief"] != brief):
+        raise ValueError("The brief differs from its research profile snapshot.")
+    return profile
+
+
+def work_order(approval, profile):
+    from .research import require_compatible_recipe
+    brief = approval["brief"]
+    spec = bound_profile(profile, brief)["research"]
+    method = spec["analysis_method"]
+    require_compatible_recipe(brief, method)
+    readiness = execution_readiness(spec)
+    if readiness != "ready":
+        raise ValueError(readiness)
+    return {"question": brief["question"], "approved": brief, "brief_sha256": approval["brief_sha256"],
+            "profile_id": profile["profile_id"], "revision": profile["revision"],
+            "profile_sha256": profile["profile_sha256"], "topic_id": profile["topic_id"],
+            "analysis_method": method, "unit": spec["unit"], "pnl_currency": spec["pnl_currency"],
+            "required_inputs": method["required_inputs"], "proposed_method": method["method"],
+            "risk": spec["risk"], "population": spec["population"],
+            "checks": [brief["test"], *([brief["selected"]["idea"]["test"]] if brief.get("selected") else []), *method["checks"]],
+            "data_decisions": ["Confirm point-in-time eligibility, units, and observation matching before supplying measured rows."],
+            "deliverable": brief["deliverable"]}

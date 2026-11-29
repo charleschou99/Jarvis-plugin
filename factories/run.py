@@ -8,10 +8,12 @@ import csv
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
+import uuid
 
-from kit import approval, datasets, engineering, lessons, research, study, trials
+from kit import approval, datasets, engineering, lessons, profiles, research, study, trials
 from kit.cli_output import write_json_result
 from kit.store import Journal, clean, digest, encode, read
 from kit.telemetry import Trace, readback
@@ -25,7 +27,9 @@ FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing",
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state", type=Path, default=ROOT / "var")
-    p.add_argument("--profile", type=Path, default=ROOT / "profiles/index-options.json")
+    p.add_argument("--profile", help="Research profile ID, revision JSON file, or legacy configuration file")
+    p.add_argument("--topic", help="Topic ID for discovery or a new research idea")
+    p.add_argument("--revision", type=int, help="Research profile revision")
     p.add_argument("--config", type=Path, default=ROOT / "factories.json")
     p.add_argument("--env-file", type=Path)
     p.add_argument("--trace", choices=("auto", "on", "off"), default="auto")
@@ -61,10 +65,24 @@ def parser():
     cmd.add_argument("packet", type=Path)
     cmd.add_argument("--fixture", type=Path, help="Explicit offline replay for this exact packet")
     cmd = sub.add_parser("framing")
-    cmd.add_argument("request", type=Path)
+    cmd.add_argument("request", type=Path, nargs="?")
+    cmd.add_argument("--operation-id", help="Reuse this ID when retrying the same study intake")
     cmd.add_argument("--from-run")
     cmd.add_argument("--candidate", choices=("lead", "alternative"))
-    cmd.add_argument("--live", action="store_true", help="Draft the brief with the configured model")
+    cmd.add_argument("--live", action="store_true",
+                     help="Have the configured model independently review a complete brief before approval")
+    sub.add_parser("list-topics")
+    cmd = sub.add_parser("create-topic")
+    cmd.add_argument("definition", type=Path)
+    sub.add_parser("list-profiles")
+    sub.add_parser("get-profile")
+    cmd = sub.add_parser("create-profile")
+    cmd.add_argument("request", type=Path)
+    cmd.add_argument("--operation-id", required=True)
+    cmd = sub.add_parser("revise-profile")
+    cmd.add_argument("changes", type=Path)
+    cmd.add_argument("--expected-revision", type=int, required=True)
+    cmd.add_argument("--operation-id", required=True)
     cmd = sub.add_parser("approve")
     cmd.add_argument("parent")
     cmd.add_argument("--hash", required=True, help="Hash of the reviewed brief")
@@ -131,6 +149,17 @@ def require_approval(db, approval_id):
     return approval.validate(request, stored)
 
 
+def saved_profile(args, db, request):
+    """Load the profile revision a profile-bound brief names. Older briefs have none."""
+    brief = request["brief"]
+    if "profile_sha256" not in brief:
+        return None
+    stored = db.get(request["draft_id"])["input"].get("profile_snapshot")
+    if isinstance(stored, dict) and stored.get("profile_sha256") == brief["profile_sha256"]:
+        return stored
+    return profiles.get_profile(args.state, brief.get("profile_id"), brief.get("revision"))
+
+
 def study_inputs(args, *, allow_unverified_rows):
     registered_ids = (args.dataset_id, args.ledger_dataset_id, args.marks_dataset_id)
     local_paths = (args.data, args.ledger, args.marks)
@@ -168,10 +197,10 @@ def legacy_order(sid, desk):
     artifact = Workflow(Store(path / "var/sessions")).handoff(sid)
     b = artifact["brief"]
     return {"question": b["restated_question"], "approved": artifact, "brief_sha256": artifact["approval"]["brief_sha256"],
-            "proposed_method": "Select a desk recipe matching the exact approved metrics, window and benchmark.",
+            "proposed_method": "Select an analysis method matching the exact approved metrics, window and benchmark.",
             "required_inputs": b["instruments"], "checks": [m["definition"] for m in b["metrics"]],
             "risk": desk["risk"], "deliverable": b["desired_output"], "approval_evidence": "legacy_planning_only",
-            "data_decisions": ["Researcher must map and approve a compatible executable recipe."]}
+            "data_decisions": ["Researcher must map and approve a compatible executable analysis method."]}
 
 
 def execute(args, db, desk, trace, payload):
@@ -179,31 +208,31 @@ def execute(args, db, desk, trace, payload):
     if action in TRIALS:
         return trials.check_answer(payload["case"], payload["answer"])
     if action == "discovery":
-        return research.discovery(payload["packet"], trace, read(args.fixture) if args.fixture else None)
+        return research.discovery(payload["packet"], trace, read(args.fixture) if args.fixture else None, topic=desk)
     if action == "framing":
-        selected = None
-        if bool(args.from_run) != bool(args.candidate):
-            raise ValueError("Select a discovery run and a specific candidate together.")
-        if args.from_run:
-            result = completed(db, args.from_run, "discovery")
-            if args.candidate not in result["candidates"]:
-                raise ValueError("This discovery run did not produce that candidate.")
-            selected = {"discovery_run": args.from_run, "candidate": args.candidate,
-                        "idea": result["candidates"][args.candidate], "packet_sha256": result["packet_sha256"]}
-        return research.frame(payload["request"], desk, trace, selected, args.live)
+        result = profiles.frame(payload["profile_snapshot"])
+        if args.live and result["readiness"] == "review":
+            review = research.cold_review(research.provider(), trace, payload["profile_snapshot"]["research"],
+                                          payload["profile_snapshot"]["topic_snapshot"], result["brief"])
+            result["cold_review"] = review
+            if review["questions"]:
+                raise ValueError("Revise the research profile before approval: " + " ".join(review["questions"]))
+        return result
     if action == "approve":
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
-        return approval.record(request, args.hash, args.reviewer)
+        return approval.record(request, args.hash, args.reviewer, saved_profile(args, db, request))
     if action == "order":
         if args.legacy_session:
             return legacy_order(args.legacy_session, desk)
-        return research.work_order(require_approval(db, args.parent), desk)
+        approved = require_approval(db, args.parent)
+        return research.work_order(approved, saved_profile(args, db, approved) or desk)
     if action == "study":
         order = completed(db, args.parent, "order")
         approval_id = db.get(args.parent)["parent"]
         if not approval_id:
             raise ValueError("The work order requires a recorded approval. Frame and approve a new draft.")
-        verified_order = research.work_order(require_approval(db, approval_id), desk)
+        approved = require_approval(db, approval_id)
+        verified_order = research.work_order(approved, saved_profile(args, db, approved) or desk)
         if order != verified_order:
             raise ValueError("The journal order differs from the order derived from the recorded approval.")
         result = study.analyze(verified_order, payload["rows"], payload.get("ledger"), payload.get("marks"))
@@ -212,6 +241,71 @@ def execute(args, db, desk, trace, payload):
         raise ValueError("The engineering ticket is empty.")
     change = engineering.collect_change(args.repo, args.file, args.check)
     return {"ticket": args.ticket, **engineering.verify_change(args.repo, change)}
+
+
+def load_context(args, db, parent):
+    if args.profile:
+        path = Path(args.profile)
+        if path.is_file() or path.suffix == ".json":
+            value = profiles.legacy_context(path)
+            if value.get("schema_version") == 2 and "profile_id" in value:
+                return profiles.validate_profile(value)
+            return value
+        return profiles.get_profile(args.state, args.profile, args.revision)
+    if parent and args.action in ("approve", "order", "study"):
+        source = db.get(parent)["input"]
+        if "profile_snapshot" in source:
+            return source["profile_snapshot"]
+        if "desk" in source:
+            return source["desk"]
+    if args.topic:
+        return profiles.get_topic(args.state, args.topic)
+    return profiles.legacy_context(ROOT / "profiles/index-options.json")
+
+
+def prepare_profile(args, db, context, request):
+    discovery = None
+    if bool(args.from_run) != bool(args.candidate):
+        raise ValueError("Select a discovery run and a specific candidate together.")
+    if args.from_run:
+        run = db.get(args.from_run)
+        if run["action"] != "discovery" or run["status"] != "ok":
+            raise ValueError("A successful discovery run is required.")
+        discovery = profiles.discovery_selection(args.from_run, args.candidate, run["input"], run["output"])
+    if "profile_id" in context:
+        profiles.validate_framing_selection(context, args.topic, discovery)
+        # A request sent with a saved profile only confirms it. Blank fields assert nothing.
+        stated = {key: value for key, value in (request or {}).items() if not profiles.blank(value)}
+        if "analysis_method" in stated:
+            stated["analysis_method"] = profiles.bind_method(stated["analysis_method"])
+        if any(context["research"].get(key) != value for key, value in stated.items()):
+            raise ValueError("Revise the profile before framing changed research settings.")
+        return context
+    if request is None:
+        raise ValueError("Supply a research question or select an existing profile.")
+    selected = None
+    if discovery is not None:
+        discovery_topic, selected = discovery
+        if args.topic and args.topic != discovery_topic:
+            raise ValueError("The discovery run belongs to another topic.")
+        if args.profile:
+            if profiles.context_topic_id(context) != discovery_topic:
+                raise ValueError("The discovery run belongs to another topic.")
+        else:
+            discovery_context = run["input"].get("desk")
+            if (discovery_context and discovery_context.get("schema_version") != 2
+                    and discovery_topic not in profiles.BUILT_INS):
+                context = discovery_context
+            else:
+                context = profiles.get_topic(args.state, discovery_topic)
+    if context.get("schema_version") == 2:
+        topic = context
+        source_override = None
+    else:
+        topic = profiles.topic_from_legacy(args.topic or profiles.context_topic_id(context), context)
+        source_override = topic
+    return profiles.create_profile(args.state, topic["topic_id"], request, args.operation_id,
+                                   selected, source_override)
 
 
 def run(args, db, *, allow_unverified_rows):
@@ -226,9 +320,7 @@ def run(args, db, *, allow_unverified_rows):
         research.required_text(config, ("trace_name", "environment", "credentials_prefix"))
         if not isinstance(config["tags"], list) or not all(isinstance(tag, str) for tag in config["tags"]):
             raise ValueError("Trace tags must be a list of strings.")
-        desk = read(args.profile)
-        if isinstance(desk["recipe"], str):
-            desk["recipe"] = read(args.profile.parent / desk["recipe"])
+        desk = load_context(args, db, stored_parent)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         info = {"status": "off", "factory": factory}
         rid = db.start(factory, args.action, stored_parent,
@@ -266,6 +358,15 @@ def run(args, db, *, allow_unverified_rows):
         for field in ("packet", "request"):
             if getattr(args, field, None):
                 payload[field] = read(getattr(args, field))
+        if args.action == "framing":
+            profile = prepare_profile(args, db, desk, payload.get("request"))
+            payload.pop("desk")
+            payload["profile_snapshot"] = profile
+            payload["request"] = profile["research"]
+            desk = profile
+        elif "profile_id" in desk:
+            payload.pop("desk")
+            payload["profile_snapshot"] = desk
         if args.action == "study":
             payload.update(study_inputs(args, allow_unverified_rows=allow_unverified_rows))
         with db.db:
@@ -288,6 +389,31 @@ def run(args, db, *, allow_unverified_rows):
     db.finish(rid, status, output, trace.info, checks)
     return {"run_id":rid, "factory":FACTORY[args.action], "status":status, "trace":trace.info["status"],
             "trace_url":trace.info.get("url"), "output":output}, 0 if status == "ok" else 1
+
+
+def frame_once(args, db, allow_unverified_rows):
+    args.operation_id = args.operation_id or uuid.uuid4().hex
+    profiles.operation(args.operation_id)
+    with profiles.framing_lock(args.state):
+        try:
+            request = read(args.request) if args.request else None
+        except (OSError, ValueError):
+            return run(args, db, allow_unverified_rows=allow_unverified_rows)
+        signature = digest({"request": request, "profile": args.profile, "revision": args.revision,
+                            "topic": args.topic, "discovery": args.from_run, "candidate": args.candidate,
+                            "live": args.live})
+        rows = db.db.execute("SELECT * FROM runs WHERE action='framing' AND "
+                             "json_extract(input, '$.arguments.operation_id')=? ORDER BY created",
+                             (args.operation_id,)).fetchall()
+        for row in rows:
+            recorded = json.loads(row["input"])["arguments"].get("operation_signature")
+            if recorded != signature:
+                raise ValueError("This operation ID was used for different framing settings.")
+            if row["status"] == "ok":
+                return {"run_id": row["id"], "factory": row["factory"], "status": "ok",
+                        "trace": json.loads(row["telemetry"])["status"], "output": json.loads(row["output"])}, 0
+        args.operation_signature = signature
+        return run(args, db, allow_unverified_rows=allow_unverified_rows)
 
 
 def evidence(db, run):
@@ -403,6 +529,21 @@ def main(argv=None):
     # Only the inherited launch environment can opt in, even when dotenv is loaded.
     allow_unverified_rows = os.environ.get("JARVIS_ALLOW_UNVERIFIED_ROWS") == "1"
     try:
+        if args.action in ("list-topics", "create-topic", "list-profiles", "get-profile", "create-profile", "revise-profile"):
+            if args.action == "list-topics":
+                result = profiles.list_topics(args.state)
+            elif args.action == "create-topic":
+                result = profiles.create_topic(args.state, **read(args.definition))
+            elif args.action == "list-profiles":
+                result = {"profiles": profiles.list_profiles(args.state, args.topic)}
+            elif args.action == "get-profile":
+                result = profiles.get_profile(args.state, args.profile, args.revision)
+            elif args.action == "create-profile":
+                result = profiles.create_profile(args.state, args.topic or "index-options", read(args.request), args.operation_id)
+            else:
+                result = profiles.revise_profile(args.state, args.profile, read(args.changes), args.expected_revision, args.operation_id)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.action == "list-datasets":
             entries = datasets.registry(ROOT)
             print(json.dumps({"datasets": [datasets.metadata(identifier, entry)
@@ -436,11 +577,14 @@ def main(argv=None):
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         if args.action in FACTORY:
-            result, code = run(args, db, allow_unverified_rows=allow_unverified_rows)
+            if args.action == "framing":
+                result, code = frame_once(args, db, allow_unverified_rows)
+            else:
+                result, code = run(args, db, allow_unverified_rows=allow_unverified_rows)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return code
         return inspect_run(args, db)
-    except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+    except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, sqlite3.Error) as exc:
         print(clean(str(exc)), file=sys.stderr)
         return 1
     finally:

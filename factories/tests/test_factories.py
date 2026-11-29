@@ -109,15 +109,15 @@ class FactoryTests(unittest.TestCase):
                      ("study", order["run_id"], "--dataset-id", "synthetic-index-events")):
             rejected = self.cli(*args, success=False)
             self.assertIn("hash", rejected["output"]["error"])
-        fresh = self.cli("approve", draft["run_id"], "--hash", changed["brief_sha256"])
-        self.cli("order", "--approval", fresh["run_id"])
+        rejected = self.cli("approve", draft["run_id"], "--hash", changed["brief_sha256"], success=False)
+        self.assertIn("profile snapshot", rejected["output"]["error"])
 
     def test_approval_cannot_be_reused_for_another_draft(self):
         draft = self.cli("framing", self.ex / "index-request.json")
         other = self.cli("framing", self.ex / "index-request.json")
         request = self.cli("approval-request", draft["run_id"])
         approved = approval.record(request, request["brief_sha256"], FIXTURE_REVIEWER)
-        with self.assertRaisesRegex(ValueError, "exact reviewed draft"):
+        with self.assertRaisesRegex(ValueError, "hash|exact reviewed draft"):
             approval.validate(self.cli("approval-request", other["run_id"]), approved)
 
     def assert_failed_input(self, failed, parent, argument, value, trace_start=None):
@@ -228,7 +228,7 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(result["output"]["mean_excess_change"], "-0.175")
         # A historical or inconsistent order must also fail at the Study entry point.
         order_output = order["output"]
-        order_output["recipe"]["benchmark"] = read(ROOT / "recipes/index-options.json")["benchmark"]
+        order_output["analysis_method"]["benchmark"] = read(ROOT / "recipes/index-options.json")["benchmark"]
         with self.journal.db:
             self.journal.db.execute("UPDATE runs SET output=? WHERE id=?", (json.dumps(order_output), order["run_id"]))
         mismatch = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events",
@@ -597,11 +597,11 @@ class FactoryTests(unittest.TestCase):
             redacted = clean({"a": "secret-jarvis-1", "b": ["secret-custom-2", "secret-ds-3"]})
             self.assertEqual(redacted, {"a": "[REDACTED]", "b": ["[REDACTED]", "[REDACTED]"]})
 
-    def test_export_copies_six_skills_and_no_local_state(self):
+    def test_export_copies_eight_skills_and_no_local_state(self):
         dest = self.state / "exported-desk"
         export_starter(dest)
         skills = sorted(p.parent.name for p in (dest / ".agents/skills").glob("*/SKILL.md"))
-        self.assertEqual(skills, ["engineering", "idea-discovery", "jarvis-start", "outsmart", "research-framing", "study"])
+        self.assertEqual(skills, ["engineering", "idea-discovery", "jarvis-create-profile", "jarvis-create-topic", "jarvis-start", "outsmart", "research-framing", "study"])
         self.assertTrue((dest / "export.py").is_file())
         self.assertFalse((dest / "var").exists())
 

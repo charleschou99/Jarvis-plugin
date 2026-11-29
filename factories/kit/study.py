@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from .research import require_compatible_recipe
 from .store import digest
+from .profiles import analysis_method
 
 
 def number(value):
@@ -20,7 +21,7 @@ def number(value):
 
 def pnl_report(ledger, marks, currency):
     if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
-        raise ValueError("Specify the three-letter P&L reporting currency in the desk profile.")
+        raise ValueError("Specify the three-letter P&L reporting currency in the research profile.")
     components = ("price_pnl", "fees", "carry_cost", "dividends")
     by_day = defaultdict(list)
     keys = set()
@@ -93,17 +94,18 @@ def pnl_report(ledger, marks, currency):
 
 
 def analyze(order, rows, ledger=None, marks=None):
-    if not order.get("recipe"):
-        raise ValueError("The work order requires an approved executable recipe.")
+    method = analysis_method(order)
+    if not method:
+        raise ValueError("Analysis method needs implementation.")
     brief = order["approved"]
     if digest(brief) != order["brief_sha256"]:
         raise ValueError("The work order does not match the approved brief.")
-    require_compatible_recipe(brief, order["recipe"])
-    module_name = order["recipe"].get("module")
-    if module_name is None and order["recipe"].get("id") == "paired-event-change":
+    require_compatible_recipe(brief, method)
+    module_name = method.get("module")
+    if module_name is None and method.get("id") == "paired-event-change":
         module_name = "paired_event_change"
     if not isinstance(module_name, str) or not module_name.isidentifier():
-        raise ValueError("Select a local Python module from the recipes directory.")
+        raise ValueError("Select an installed analysis method.")
     recipe = importlib.import_module("recipes." + module_name)
     result = recipe.evaluate(order, rows)
     if (ledger is None) != (marks is None):

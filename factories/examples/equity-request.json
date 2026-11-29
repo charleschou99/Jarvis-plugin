@@ -3,7 +3,12 @@
   "universe": "Equities eligible on each announcement date",
   "window": "From the preceding close through the first post-announcement close",
   "metric": "cumulative equity return",
-  "benchmark": {"kind": "matched_control", "name": "Corresponding same-window sector return change", "column": "sector_change"},
+  "benchmark": {
+    "kind": "matched_control",
+    "name": "Corresponding same-window sector return change",
+    "column": "sector_change"
+  },
   "deliverable": "A paired-event comparison in percentage points with concentration sensitivity",
-  "test": "Use a matched sector window and rerun the estimate after dropping each event."
+  "test": "Use a matched sector window and rerun the estimate after dropping each event.",
+  "hypothesis": "Issuer announcements are associated with equity return changes relative to their sectors."
 }

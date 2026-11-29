@@ -13,11 +13,11 @@ def review_request(draft_id, draft):
             "readiness": draft["readiness"]}
 
 
-def record(request, expected, reviewer):
+def record(request, expected, reviewer, profile=None):
     checked = review_request(request["draft_id"], request)
     if not isinstance(reviewer, str) or not 1 <= len(reviewer.strip()) <= 100:
         raise ValueError("Enter a reviewer name of 1 to 100 characters.")
-    return {**research.approve(checked, expected, reviewer), "draft_id": checked["draft_id"]}
+    return {**research.approve(checked, expected, reviewer, profile), "draft_id": checked["draft_id"]}
 
 
 def validate(request, stored):

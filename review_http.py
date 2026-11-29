@@ -85,6 +85,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     request = data["request"]
     brief = request["brief"]
     labels = {
+        "hypothesis": "Hypothesis", "analysis_method": "Analysis method", "profile_id": "Research idea",
+        "revision": "Profile revision", "topic_id": "Topic", "implementation_requirements": "Method implementation requirements",
         "question": "Research question", "benchmark": "Benchmark", "test": "Test",
         "window": "Observation window", "open_questions": "Unresolved choices",
     }
@@ -95,9 +97,33 @@ def review_page(data, csrf, canonical, reviewer, error=None):
             return escape(value)
         return escape(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
+    def parameter(value):
+        if value == {"kind": "zero"}:
+            return "Fixed zero"
+        if isinstance(value, dict) and value.get("kind") == "matched_control":
+            return f"Matched control · {display(value.get('name'))} · column {display(value.get('column'))}"
+        if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+            # Column names fit on one line. Sentences get a line each.
+            if any(" " in item for item in value):
+                return "".join("<br>– " + escape(item) for item in value)
+            return escape(", ".join(value))
+        return display(value)
+
     def field(key):
         label = escape(labels.get(key, key.replace("_", " ").capitalize()))
         value = brief[key]
+        if key == "analysis_method" and isinstance(value, dict):
+            # Jarvis writes an installed method's name and description from the module that runs.
+            installed = bool(value.get("implementation_sha256"))
+            heading = (f"Installed method · {display(value.get('name'))} · module {display(value.get('module'))}"
+                       if installed else f"Needs implementation · {display(value.get('name') or value.get('method'))}")
+            lines = [heading]
+            if value.get("method") and (installed or value.get("name")):
+                lines.append(display(value["method"]))
+            for name, setting in value.items():
+                if name not in ("name", "method", "module", "implementation_sha256"):
+                    lines.append(f"{escape(name.replace('_', ' ').capitalize())} · {parameter(setting)}")
+            return f"<dt>{label}</dt><dd>{'<br>'.join(lines)}</dd>"
         if key == "benchmark" and isinstance(value, dict):
             if value.get("kind") == "zero":
                 return f"<dt>{label}</dt><dd>Fixed zero</dd>"
@@ -105,7 +131,9 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                 return f"<dt>{label}</dt><dd>Matched control · {display(value.get('name'))}<br>Column · {display(value.get('column'))}</dd>"
         return f"<dt>{label}</dt><dd>{display(value)}</dd>"
 
-    primary = ("question", "universe", "window", "metric", "benchmark", "test", "deliverable", "open_questions")
+    primary = ("topic_id", "profile_id", "revision", "question", "hypothesis", "population", "universe",
+               "window", "metric", "benchmark", "analysis_method", "test", "risk", "deliverable",
+               "implementation_requirements", "open_questions")
     fields = "".join(field(key) for key in primary if key in brief)
     provenance = "".join(field(key) for key in brief if key not in primary)
     previous = ""

@@ -9,7 +9,7 @@ codex plugin marketplace add charleschou99/Jarvis-plugin
 codex plugin add jarvis@jarvis-local
 ```
 
-Restart the ChatGPT desktop app. In a **local Work or Codex thread**, type `@`, select **Jarvis**, and ask “Use Jarvis to list my research desks.” The `jarvis_list_desks` tool returns `index-options` and `equity-events` with their mandates. The plugin starts the bundled server on your PC. [OpenAI’s local plugin guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
+Restart the ChatGPT desktop app. In a **local Work or Codex thread**, type `@`, select **Jarvis**, and ask “Use Jarvis to list my research topics.” The `jarvis_list_topics` tool includes `index-options` and `equity-events` with their mandates. The plugin starts the bundled server on your PC. [OpenAI’s local plugin guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
 
 If you use only the desktop UI, clone `https://github.com/charleschou99/Jarvis-plugin.git` and open the cloned `Jarvis-plugin` folder as a local project. Restart the app, open the Plugins directory for that project, select **Jarvis local plugins** and install **Jarvis**. [Repo marketplaces](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list)
 
@@ -39,4 +39,4 @@ OpenAI’s Secure MCP Tunnel connects ChatGPT to the same server over an outboun
    tunnel-client run --profile jarvis
    ```
 
-5. In **ChatGPT Plugins**, select **+ → Add custom MCP server**. Name it **Jarvis**, choose **Tunnel**, pick your tunnel ID and select **No authentication** for the Jarvis server. The tunnel client uses the restricted key to authenticate to OpenAI. Review the requested access, create the plugin and install it. In a new chat, select `@Jarvis` and ask for the list of research desks. Your workspace must permit custom MCP servers. [ChatGPT Plugins](https://chatgpt.com/plugins) · [OpenAI connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+5. In **ChatGPT Plugins**, select **+ → Add custom MCP server**. Name it **Jarvis**, choose **Tunnel**, pick your tunnel ID and select **No authentication** for the Jarvis server. The tunnel client uses the restricted key to authenticate to OpenAI. Review the requested access, create the plugin and install it. In a new chat, select `@Jarvis` and ask for the list of research topics. Your workspace must permit custom MCP servers. [ChatGPT Plugins](https://chatgpt.com/plugins) · [OpenAI connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)

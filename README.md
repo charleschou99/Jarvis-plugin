@@ -1,6 +1,6 @@
 # Jarvis research plugin
 
-Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes the two desk profiles, six workflow guides and synthetic examples from the portable Jarvis factories.
+Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes two built-in research topics, eight workflow guides and synthetic examples from the portable Jarvis factories.
 
 ## Run the synthetic demo
 
@@ -32,7 +32,7 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 
 ## Run a study from chat
 
-1. In a connected chat, ask **“Use Jarvis to load the synthetic index-options example and draft its research brief. Show me the exact brief and its hash.”** You can also choose the `equity-events` desk.
+1. In a connected chat, ask **“Use Jarvis to load the synthetic index-options example and draft its research brief. Show me the exact brief and its hash.”** You can also choose the `equity-events` topic.
 2. Read the exact brief and explicitly approve it in chat. Jarvis records your decision against that draft ID and hash. You can also request changes; a revised draft needs a fresh approval.
 3. Ask **“Create the work order for this approval. Run the study on the example dataset ID and show the result by cohort, with its limitations.”**
 
@@ -71,8 +71,12 @@ Fully quit the desktop client, including its background process, then reopen it 
 
 ## Tools
 
-- `jarvis_list_desks` provides the desk mandates and recipe inputs. The plugin includes six native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
-- `jarvis_get_example` returns the selected desk's synthetic request and observation dataset ID. `jarvis_list_datasets` returns registered snapshot metadata. `jarvis_replay_discovery` runs the included, fingerprinted Orion Index discovery replay.
+- `jarvis_list_topics` lists topic scope, general rules, and optional defaults. The plugin includes eight native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
+- `jarvis-create-topic` creates a topic file with shared context and defaults. `jarvis-create-profile` saves a distinct profile for one research idea. Each profile records its hypothesis, test design, and analysis method. A stated idea setting overrides the topic default, and a setting left out or blank inherits it. To clear an inherited setting, revise the profile with that setting blank.
+- `jarvis_list_profiles` returns a short summary of each idea, most recently saved first, and `jarvis_get_profile` returns the full profile. `jarvis_revise_profile` creates immutable numbered revisions. Starting a new study through `jarvis_frame_brief` creates its profile automatically. Pass an existing profile ID and revision to resume, and reuse the same operation ID when retrying an interrupted request.
+- A brief names the exact profile revision by ID, revision and hash, and its approval binds that revision. An unsupported calculation is saved with its implementation requirements and the message **Analysis method needs implementation.**
+- An installed analysis method takes its name and description from the module that runs it, so the brief and the review page show what will be calculated along with the idea's own measure, columns and benchmark. If that module changes after a profile is saved, for example in a Jarvis update, the work order reports that the method no longer matches its installed implementation. Save a new profile revision to bind the current implementation and approve its brief.
+- `jarvis_get_example` returns a built-in topic's synthetic request and observation dataset ID. `jarvis_list_datasets` returns registered snapshot metadata. `jarvis_replay_discovery` runs the included, fingerprinted Orion Index discovery replay.
 - `jarvis_discover` sends a dated source packet to the operator's configured model for a lead and a separate challenge. To work with the model in your current chat, ask it to apply the `idea-discovery` and `outsmart` guides.
 - `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` records explicit approval of its ID and hash; `jarvis_request_changes` records feedback. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.
 - `jarvis_list_runs` and `jarvis_get_run` retrieve recent work, evaluations and evidence fingerprints from the shared journal.
@@ -80,6 +84,8 @@ Fully quit the desktop client, including its background process, then reopen it 
 ## Data and model configuration
 
 The plugin bundles [adapted Jarvis factories](factories/README.md) based on revision `4dc0a3f54001817247bb29fe6a05943ce9d85aed`. It starts with a fresh journal in `~/.jarvis-plugin/journal.sqlite3`. To choose another directory, set `JARVIS_STATE_DIR` to the same absolute path for the MCP server and the approval CLI. All clients pointed at that directory share its research records.
+
+ChatGPT, Claude and Cursor can each run their own installed copy against one state directory. A topic, profile, brief or approval saved from one client can be continued in another, whether the copy came from a Git checkout or the Claude Desktop bundle. Keep the copies on the same Jarvis version, since a profile is bound to the analysis method code that was installed when it was saved.
 
 Only live discovery needs a model provider. Supply `JARVIS_MODEL` and `JARVIS_API_KEY` through the server process environment or a protected `factories/.env` alongside the running factory code. Process variables take precedence. Set `JARVIS_API_BASE_URL` for an OpenAI-compatible endpoint. A loopback endpoint can run without a key. Jarvis sends the supplied packet to that provider and records the resulting research run. The other tools work locally with tracing disabled. Returned tool results are visible to the chat client that requested them.
 
@@ -113,7 +119,7 @@ Jarvis requires registered snapshots by default. For a legacy workflow, the oper
 
 ## Verify the installation
 
-Ask **“Use Jarvis to list my research desks.”** A successful tool call returns `index-options` and `equity-events`. To exercise framing, approval and both study recipes from the terminal, run the integration test from this folder. It uses a disposable journal.
+Ask **“Use Jarvis to list my research topics.”** A successful tool call includes `index-options` and `equity-events`. To exercise framing, approval and both study analysis methods from the terminal, run the integration test from this folder. It uses a disposable journal.
 
 ```powershell
 uv run --with 'mcp==2.3.0' --with 'python-dotenv==1.2.4' --python '>=3.11' python -B tests/test_plugin.py

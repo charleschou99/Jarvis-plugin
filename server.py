@@ -20,13 +20,17 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from factories.kit.cli_output import write_json_result
+from factories.kit import profiles
 from review_queue import ReviewQueue
 
 
 FACTORIES = Path(__file__).resolve().parent / "factories"
 EXAMPLES = FACTORIES / "examples"
-Desk = Literal["index-options", "equity-events"]
-Skill = Literal["jarvis-start", "idea-discovery", "outsmart", "research-framing", "study", "engineering"]
+BuiltInTopic = Literal["index-options", "equity-events"]
+Skill = Literal["jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery", "outsmart", "research-framing", "study", "engineering"]
+TOPIC_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+TopicId = Annotated[str, Field(pattern=TOPIC_ID_PATTERN, max_length=64)]
+TopicText = Annotated[str, Field(min_length=1, max_length=500)]
 RunId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 DatasetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
 BriefHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -35,8 +39,12 @@ Row = dict[str, str | int | float]
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.2.1", instructions=(
-    "Use Jarvis for equity and index research. Start with jarvis_list_desks. For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
+mcp = MCPServer("Jarvis", version="0.3.0", instructions=(
+    "Use Jarvis for equity and index research. Start with jarvis_list_topics. "
+    "To create a research topic, follow the jarvis-create-topic guide. "
+    "Each research idea has its own versioned profile. Follow jarvis-create-profile to set it up. "
+    "Use analysis method for the way an idea is tested and its results calculated. "
+    "For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
     "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "
@@ -62,6 +70,17 @@ class MatchedBenchmark(BaseModel):
 class ResearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=1)
+    hypothesis: str = ""
+    population: str = ""
+    risk: str = ""
+    unit: str = ""
+    pnl_currency: str = ""
+    benchmark_description: str = ""
+    analysis_method: dict[str, Any] | None = Field(default=None, description=(
+        "For an installed method, give its module and parameters. Jarvis records the module's own name "
+        "and description. For a method that is not installed, give a name and description without a module."))
+    implementation_requirements: list[str] = Field(default_factory=list)
+    clarifications: list[str] = Field(default_factory=list)
     universe: str = ""
     window: str = ""
     metric: str = ""
@@ -101,26 +120,32 @@ def open_journal():
     return db
 
 
-def parent_desk(run_id: str) -> Desk:
-    if not (state_dir() / "journal.sqlite3").is_file():
-        raise ToolError("Unknown run ID.")
-    with closing(open_journal()) as db:
-        row = db.execute("SELECT json_extract(input, '$.desk.desk') FROM runs WHERE id = ?",
-                         (run_id,)).fetchone()
-    if row is None:
-        raise ToolError("Unknown run ID.")
-    for slug in get_args(Desk):
-        if row[0] == read_json(FACTORIES / "profiles" / f"{slug}.json")["desk"]:
-            return slug
-    raise ToolError("The referenced run has no matching bundled desk profile.")
+def selected_topic(topic: str | None, desk: str | None) -> str:
+    if topic is not None and desk is not None and topic != desk:
+        raise ToolError("Supply a single topic ID.")
+    return topic or desk or "index-options"
 
 
-def factory(*args: str | Path, desk: Desk = "index-options", timeout: float | None = None) -> dict:
-    # Keep argument parsing, run evidence, human approval and recipe checks in Jarvis.
+def profile_result(action, *args, **kwargs):
+    try:
+        return action(state_dir(), *args, **kwargs)
+    except (ValueError, OSError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def factory(*args: str | Path, topic: str | None = None, profile_id: str | None = None,
+            revision: int | None = None, timeout: float | None = None) -> dict:
+    selection = []
+    if topic is not None:
+        selection += ["--topic", topic]
+    if profile_id is not None:
+        selection += ["--profile", profile_id]
+    if revision is not None:
+        selection += ["--revision", str(revision)]
     result = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(FACTORIES / "run.py"),
          "--state", str(state_dir()), "--trace", "off",
-         "--profile", str(FACTORIES / "profiles" / f"{desk}.json"), *map(str, args)],
+         *selection, *map(str, args)],
         cwd=FACTORIES, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
     )
     if result.returncode:
@@ -133,7 +158,7 @@ def factory(*args: str | Path, desk: Desk = "index-options", timeout: float | No
 
 def write_json(directory: str, name: str, value: BaseModel) -> Path:
     path = Path(directory) / name
-    path.write_text(value.model_dump_json(exclude_none=True), encoding="utf-8")
+    path.write_text(value.model_dump_json(exclude_unset=True), encoding="utf-8")
     return path
 
 
@@ -166,6 +191,15 @@ def stored_review_request(draft_id: str) -> dict:
         raise LookupError("Unknown draft ID.")
     approval, _ = approval_helpers()
     return approval.review_request(draft_id, json.loads(row["output"]))
+
+
+def stored_discovery_selection(run_id: str, candidate: str) -> tuple[str, dict]:
+    with closing(open_journal()) as db:
+        row = db.execute("SELECT input, output FROM runs WHERE id=? AND action='discovery' AND status='ok'",
+                         (run_id,)).fetchone()
+    if row is None:
+        raise ValueError("A successful discovery run is required.")
+    return profiles.discovery_selection(run_id, candidate, json.loads(row["input"]), json.loads(row["output"]))
 
 
 def review_port() -> int | None:
@@ -234,7 +268,7 @@ def decide_review(draft_id: str, decision: dict) -> dict:
 
         def record(draft, fingerprint, reviewer):
             return factory("approve", draft, "--hash", fingerprint, "--reviewer", reviewer,
-                           desk=parent_desk(draft), timeout=8)["run_id"]
+                           timeout=8)["run_id"]
 
         result = queue.decide(draft_id, decision, stored_review_request, approval.validate, record)
         return review_result(result)
@@ -266,26 +300,87 @@ def jarvis_request_changes(draft_id: RunId, brief_sha256: BriefHash, feedback: s
 
 @mcp.tool(annotations=READ)
 def jarvis_list_desks() -> dict[str, Any]:
-    """List the research desks, executable measures, benchmark rules and data columns."""
-    desks = {}
-    for slug in get_args(Desk):
-        profile = read_json(FACTORIES / "profiles" / f"{slug}.json")
-        profile["recipe"] = read_json(FACTORIES / "profiles" / profile["recipe"])
-        desks[slug] = profile
-    return desks
+    """List bundled profiles in the legacy desk format. Use jarvis_list_topics for all topics."""
+    return {slug: profiles.legacy_context(FACTORIES / "profiles" / f"{slug}.json") for slug in get_args(BuiltInTopic)}
+
+
+@mcp.tool(annotations=READ)
+def jarvis_list_topics() -> dict[str, Any]:
+    """List research topics, their scope, general rules, and optional defaults."""
+    return profile_result(profiles.list_topics)
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_create_topic(topic_id: TopicId, name: TopicText, scope: TopicText,
+                        rules: list[str] | None = None, defaults: dict[str, Any] | None = None,
+                        base_topic: BuiltInTopic | None = None, outside_scope: str = "",
+                        population: str | None = None, risk: str | None = None) -> dict[str, Any]:
+    """Save a topic file with shared context and optional defaults for individual research ideas."""
+    inherited = profile_result(profiles.get_topic, base_topic)["defaults"] if base_topic else {}
+    inherited = {**inherited, **(defaults or {})}
+    if population is not None:
+        inherited["population"] = population
+    if risk is not None:
+        inherited["risk"] = risk
+    return profile_result(profiles.create_topic, topic_id, name, scope,
+                                 [*(rules or []), *(["Out of scope: " + outside_scope] if outside_scope.strip() else [])],
+                                 inherited)
+
+
+@mcp.tool(annotations=READ)
+def jarvis_list_profiles(topic: TopicId | None = None,
+                         limit: Annotated[int, Field(ge=1, le=100)] = 20) -> dict[str, Any]:
+    """Summarize the latest revision of each research idea, most recently saved first.
+
+    Each summary gives the profile ID, revision, topic, question and hypothesis. Read the full
+    settings with jarvis_get_profile. The total counts every matching idea.
+    """
+    found = profile_result(profiles.list_profiles, topic)
+    return {"profiles": found[:limit], "total": len(found)}
+
+
+@mcp.tool(annotations=READ)
+def jarvis_get_profile(profile_id: TopicId, revision: Annotated[int, Field(ge=1)] | None = None) -> dict[str, Any]:
+    """Read an idea's profile and content hash at its latest or a specified revision."""
+    return profile_result(profiles.get_profile, profile_id, revision)
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_create_profile(topic: TopicId, request: ResearchRequest, operation_id: str) -> dict[str, Any]:
+    """Create a distinct profile for one research idea. Reuse the operation ID when retrying.
+
+    A setting left out or blank inherits the topic default. To clear an inherited setting,
+    revise the saved profile.
+    """
+    return profile_result(profiles.create_profile, topic, request.model_dump(exclude_unset=True), operation_id)
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_revise_profile(profile_id: TopicId, changes: dict[str, Any],
+                          expected_revision: Annotated[int, Field(ge=1)], operation_id: str) -> dict[str, Any]:
+    """Save a new immutable revision of an idea's settings. Frame and approve it before study execution.
+
+    Each change is applied as given, so a blank value clears that setting. A revision with no
+    changes binds the analysis method to the implementation installed now.
+    """
+    return profile_result(profiles.revise_profile, profile_id, changes, expected_revision, operation_id)
 
 
 @mcp.tool(annotations=READ)
 def jarvis_get_skill(name: Skill) -> str:
-    """Read Jarvis's workflow for discovering, challenging, framing, studying or engineering."""
+    """Read a Jarvis workflow guide, including how to create a topic or start a study."""
     return (FACTORIES / ".agents" / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
 
 
 @mcp.tool(annotations=READ)
-def jarvis_get_example(desk: Desk = "index-options") -> dict[str, Any]:
-    """Load a synthetic brief request and its server-resolved observation dataset ID."""
-    prefix = "index" if desk == "index-options" else "equity"
-    return {"evidence": "synthetic", "desk": desk,
+def jarvis_get_example(desk: BuiltInTopic | None = None, *, topic: BuiltInTopic | None = None) -> dict[str, Any]:
+    """Load a built-in topic's synthetic brief request and its server-resolved observation dataset ID.
+
+    Pass the topic ID. The desk argument and result field are the same ID under its older name.
+    """
+    chosen = selected_topic(topic, desk)
+    prefix = "index" if chosen == "index-options" else "equity"
+    return {"evidence": "synthetic", "topic": chosen, "desk": chosen,
             "request": read_json(EXAMPLES / f"{prefix}-request.json"),
             "dataset_id": f"synthetic-{prefix}-events"}
 
@@ -303,25 +398,31 @@ def jarvis_replay_discovery() -> dict[str, Any]:
 
 
 @mcp.tool(annotations=LIVE)
-def jarvis_discover(packet: Packet, desk: Desk = "index-options") -> dict[str, Any]:
+def jarvis_discover(packet: Packet, desk: BuiltInTopic | None = None, *, topic: TopicId | None = None) -> dict[str, Any]:
     """Send a dated packet to the operator-configured model for a lead and independent challenge.
 
     This makes two provider calls using the server's Jarvis credentials. For discovery with
     the current chat model use jarvis_get_skill with idea-discovery and outsmart.
     """
     with tempfile.TemporaryDirectory(prefix="jarvis-discovery-") as temp:
-        return factory("discovery", write_json(temp, "packet.json", packet), desk=desk)
+        return factory("discovery", write_json(temp, "packet.json", packet), topic=selected_topic(topic, desk))
 
 
 @mcp.tool(annotations=WRITE)
 def jarvis_frame_brief(
-    request: ResearchRequest, desk: Desk = "index-options",
+    request: ResearchRequest | None = None, desk: BuiltInTopic | None = None,
     discovery_id: RunId | None = None, candidate: Literal["lead", "alternative"] | None = None,
-    prior_draft_id: RunId | None = None,
+    prior_draft_id: RunId | None = None, *, topic: TopicId | None = None,
+    profile_id: TopicId | None = None, revision: Annotated[int, Field(ge=1)] | None = None,
+    operation_id: str | None = None,
 ) -> dict[str, Any]:
     """Draft a brief for human review. Include only choices supplied by the researcher.
 
     You may link a discovery run by passing both its ID and the selected candidate.
+    The selected idea uses the discovery run's topic.
+    A new question creates its own profile, where a blank setting inherits the topic default.
+    To resume, supply profile_id and revision.
+    Reuse operation_id on retries. Edit settings through jarvis_revise_profile first.
     Pass prior_draft_id when revising a draft after the reviewer requested changes.
     Return the brief, open questions and exact brief_sha256 to the researcher.
     """
@@ -330,8 +431,36 @@ def jarvis_frame_brief(
         raise ToolError("Supply discovery_id and candidate together.")
     if discovery_id:
         selection = ["--from-run", discovery_id, "--candidate", candidate]
+    chosen_topic = selected_topic(topic, desk) if topic is not None or desk is not None else None
+    if prior_draft_id:
+        old_brief = stored_review_request(prior_draft_id)["brief"]
+        if "profile_id" in old_brief:
+            prior_profile_id = old_brief["profile_id"]
+            if profile_id is not None and profile_id != prior_profile_id:
+                raise ToolError("The revised profile must match the prior draft's profile.")
+            prior_profile = profile_result(profiles.get_profile, prior_profile_id, old_brief["revision"])
+            try:
+                discovery = stored_discovery_selection(discovery_id, candidate) if discovery_id else None
+                profiles.validate_framing_selection(prior_profile, chosen_topic, discovery)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                raise ToolError(str(exc)) from exc
+            if profile_id is None:
+                if request is None:
+                    raise ToolError("Supply revised research settings or a revised profile.")
+                # A resent request states what changed. Its blank fields leave the saved settings alone.
+                changes = {key: value for key, value in request.model_dump(exclude_unset=True).items()
+                           if not profiles.blank(value)}
+                updated = profile_result(profiles.revise_profile, prior_profile_id, changes, old_brief["revision"],
+                                         operation_id or "revise-" + prior_draft_id + "-" + profiles.digest(changes)[:16])
+                profile_id, revision = updated["profile_id"], updated["revision"]
+    if chosen_topic is None and profile_id is None and discovery_id is None:
+        chosen_topic = selected_topic(None, None)
+    if operation_id:
+        selection += ["--operation-id", operation_id]
     with tempfile.TemporaryDirectory(prefix="jarvis-brief-") as temp:
-        result = factory("framing", write_json(temp, "request.json", request), *selection, desk=desk)
+        request_path = [write_json(temp, "request.json", request)] if request is not None else []
+        result = factory("framing", *request_path, *selection, topic=chosen_topic,
+                         profile_id=profile_id, revision=revision)
     if result["output"]["readiness"] == "review":
         draft_id = result["run_id"]
         try:
@@ -348,8 +477,8 @@ def jarvis_frame_brief(
 
 @mcp.tool(annotations=WRITE)
 def jarvis_create_work_order(approval_id: RunId) -> dict[str, Any]:
-    """Create a research work order from the exact approved brief using the original desk."""
-    return factory("order", "--approval", approval_id, desk=parent_desk(approval_id))
+    """Create a study work order from the approved research profile revision."""
+    return factory("order", "--approval", approval_id)
 
 
 @mcp.tool(annotations=WRITE)
@@ -360,7 +489,7 @@ def jarvis_run_study(
     ledger: list[Row] | None = None, marks: list[Row] | None = None,
     allow_unverified_rows: bool = False,
 ) -> dict[str, Any]:
-    """Run the approved recipe using server-resolved study snapshots.
+    """Run the approved analysis method using server-resolved study snapshots.
 
     Use jarvis_list_datasets to find IDs. For P&L, provide both ledger_dataset_id and
     marks_dataset_id. Legacy inline rows require both operator opt-in and explicit
@@ -376,7 +505,7 @@ def jarvis_run_study(
         args = ["study", order_id, "--dataset-id", dataset_id]
         if ledger_dataset_id is not None:
             args += ["--ledger-dataset-id", ledger_dataset_id, "--marks-dataset-id", marks_dataset_id]
-        return factory(*args, desk=parent_desk(order_id))
+        return factory(*args)
     if rows is None or not allow_unverified_rows:
         raise ToolError("Provide a registered dataset_id. Legacy inline rows require allow_unverified_rows=true.")
     if (ledger is None) != (marks is None):
@@ -387,7 +516,7 @@ def jarvis_run_study(
         if ledger is not None:
             args += ["--ledger", write_rows(temp, "ledger.csv", ledger),
                      "--marks", write_rows(temp, "marks.csv", marks)]
-        return factory(*args, desk=parent_desk(order_id))
+        return factory(*args)
 
 
 @mcp.tool(annotations=READ)

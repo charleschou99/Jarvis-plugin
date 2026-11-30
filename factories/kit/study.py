@@ -93,7 +93,7 @@ def pnl_report(ledger, marks, currency):
             "reconciliation": "Dated trade contributions reconcile to independent daily marks. Unallocated net denotes costs embedded in a net mark."}
 
 
-def analyze(order, rows, ledger=None, marks=None):
+def analyze(order, rows, ledger=None, marks=None, *, prior_session_reference=None, partition="training", fitted_parameters=None):
     method = analysis_method(order)
     if not method:
         raise ValueError("Analysis method needs implementation.")
@@ -107,7 +107,20 @@ def analyze(order, rows, ledger=None, marks=None):
     if not isinstance(module_name, str) or not module_name.isidentifier():
         raise ValueError("Select an installed analysis method.")
     recipe = importlib.import_module("recipes." + module_name)
-    result = recipe.evaluate(order, rows)
+    missing = sorted({name for row in rows for name in method["required_inputs"] if name not in row})
+    if missing:
+        raise ValueError("Missing required observation columns: " + ", ".join(missing))
+    if prior_session_reference is not None:
+        order = {**order, "prior_session_reference": prior_session_reference}
+    if hasattr(recipe, "fit"):
+        if partition == "training":
+            fitted_parameters = recipe.fit(order, rows)
+        if not isinstance(fitted_parameters, dict):
+            raise ValueError("The recipe requires a fitted parameter object from its training run.")
+        result = recipe.evaluate(order, rows, fitted_parameters)
+        result["fitted_parameters"] = fitted_parameters
+    else:
+        result = recipe.evaluate(order, rows)
     if (ledger is None) != (marks is None):
         raise ValueError("P&L requires both the trade ledger and independent daily marks.")
     if ledger is not None:

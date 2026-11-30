@@ -5,7 +5,8 @@
 """Jarvis research factories over MCP stdio. Run with uv run --script server.py."""
 import argparse
 from contextlib import closing
-import csv
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,14 @@ import subprocess
 import sys
 import tempfile
 from typing import Annotated, Any, Literal, get_args
+import webbrowser
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from factories.kit.cli_output import write_json_result
+from factories.kit.datasets import DEMO_CUTOFF
 from factories.kit import profiles
 from review_queue import ReviewQueue
 
@@ -27,7 +30,7 @@ from review_queue import ReviewQueue
 FACTORIES = Path(__file__).resolve().parent / "factories"
 EXAMPLES = FACTORIES / "examples"
 BuiltInTopic = Literal["index-options", "equity-events"]
-Skill = Literal["jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery", "outsmart", "research-framing", "study", "engineering"]
+Skill = Literal["jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery", "outsmart", "research-framing", "study", "engineering", "analysis-recipe"]
 TOPIC_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 TopicId = Annotated[str, Field(pattern=TOPIC_ID_PATTERN, max_length=64)]
 TopicText = Annotated[str, Field(min_length=1, max_length=500)]
@@ -39,7 +42,7 @@ Row = dict[str, str | int | float]
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.3.1", instructions=(
+mcp = MCPServer("Jarvis", version="0.4.0", instructions=(
     "Use Jarvis for equity and index research. Start with jarvis_list_topics. "
     "To create a research topic, follow the jarvis-create-topic guide. "
     "Each research idea has its own versioned profile. Follow jarvis-create-profile to set it up. "
@@ -162,16 +165,6 @@ def write_json(directory: str, name: str, value: BaseModel) -> Path:
     return path
 
 
-def write_rows(directory: str, name: str, rows: list[Row]) -> Path:
-    path = Path(directory) / name
-    columns = dict.fromkeys(column for row in rows for column in row)
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(columns))
-        writer.writeheader()
-        writer.writerows(rows)
-    return path
-
-
 def approval_helpers():
     # The factory CLI and its kit use the same import root.
     if str(FACTORIES) not in sys.path:
@@ -211,22 +204,92 @@ def review_port() -> int | None:
     return int(value)
 
 
-def review_result(summary: dict) -> dict:
-    port = review_port()
-    if port is None:
-        return summary
-    return {**summary, "review_url": f"http://127.0.0.1:{port}/review/{summary['draft_id']}",
-            "review_url_opens_on": "the computer running Jarvis"}
-
-
-@mcp.tool(annotations=WRITE)
-def jarvis_submit_review(draft_id: RunId, prior_draft_id: RunId | None = None) -> dict[str, Any]:
-    """Queue a ready stored brief for review. Link a requested revision explicitly."""
+def open_review(path, fingerprint, fallback, *, auto_open):
     try:
-        summary = ReviewQueue(state_dir()).submit(stored_review_request(draft_id), prior_draft_id)
-    except (LookupError, ValueError) as exc:
+        port = review_port()
+    except ToolError as exc:
+        return {"open_status": "unavailable", "open_error": str(exc), "open_action": fallback}
+    if port is None:
+        if auto_open:
+            return {"open_status": "unavailable", "open_error": "The local review app is not configured.",
+                    "open_action": fallback}
+        return {}
+    url = f"http://127.0.0.1:{port}{path}"
+    result = {"review_url": url, "review_url_opens_on": "the computer running Jarvis"}
+    if not auto_open:
+        return result
+
+    try:
+        with closing(HTTPConnection("127.0.0.1", port, timeout=1.5)) as connection:
+            connection.request("GET", path)
+            with connection.getresponse() as response:
+                if response.status != 200 or response.getheader("X-Jarvis-Artifact-SHA256") != fingerprint:
+                    raise ValueError("The local review app did not return the expected artifact.")
+        if not webbrowser.open(url, new=2):
+            raise ValueError("The system browser could not open the review.")
+    except (OSError, ValueError, HTTPException, webbrowser.Error) as exc:
+        return {**result, "open_status": "failed", "open_error": str(exc), "open_action": fallback}
+    return {**result, "open_status": "opened"}
+
+
+def review_result(summary, request, *, auto_open=False):
+    draft_id = request["draft_id"]
+    brief = request["brief"]
+    path = f"/review/{draft_id}"
+    result = {**summary, "brief_sha256": request["brief_sha256"],
+              **{key: brief[key] for key in ("profile_id", "revision", "profile_sha256") if key in brief},
+              **open_review(path, request["brief_sha256"],
+                            f"uv run --script server.py review {draft_id}", auto_open=auto_open)}
+    if "review_url" in result:
+        result["brief_url"] = result["review_url"] + "/brief.json"
+        if "successor_id" in summary:
+            result["successor_url"] = result["review_url"].removesuffix(draft_id) + summary["successor_id"]
+    return result
+
+
+@mcp.tool(annotations=LIVE)
+def jarvis_submit_review(draft_id: RunId, prior_draft_id: RunId | None = None) -> dict[str, Any]:
+    """Queue a ready stored brief and open it when the local review app is configured."""
+    try:
+        request = stored_review_request(draft_id)
+        summary = ReviewQueue(state_dir()).submit(request, prior_draft_id, report_created=True)
+    except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
         raise ToolError(str(exc)) from exc
-    return review_result(summary)
+    created = summary.pop("newly_pending", False)
+    return review_result(summary, request, auto_open=created)
+
+
+def stored_recipe_review(run_id):
+    if not (state_dir() / "journal.sqlite3").is_file():
+        raise LookupError("Unknown recipe verification run.")
+    with closing(open_journal()) as db:
+        row = db.execute("SELECT output FROM runs WHERE id=? AND action='recipe-review' AND status='ok'",
+                         (run_id,)).fetchone()
+    if row is None:
+        raise LookupError("Unknown recipe verification run.")
+    recipe = json.loads(row["output"])
+    _, store = approval_helpers()
+    if (sha256(recipe["configuration_text"].encode()).hexdigest() != recipe["configuration_sha256"]
+            or json.loads(recipe["configuration_text"].lstrip("\ufeff")) != recipe["configuration"]
+            or sha256(recipe["implementation"].encode()).hexdigest() != recipe["implementation_sha256"]
+            or sha256(recipe["patch"].encode()).hexdigest() != recipe["patch_sha256"]):
+        raise ValueError("The stored recipe artifacts do not match their verification hashes.")
+    return recipe
+
+
+@mcp.tool(annotations=LIVE)
+def jarvis_review_recipe(run_id: RunId) -> dict[str, Any]:
+    """Open the exact stored configuration, implementation, and diff from a verified recipe run."""
+    try:
+        recipe = stored_recipe_review(run_id)
+    except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
+        raise ToolError(str(exc)) from exc
+    result = open_review(f"/recipe-review/{run_id}", recipe["configuration_sha256"],
+                         f"Retrieve exact artifacts with jarvis_get_run for {run_id}.", auto_open=True)
+    if "review_url" in result:
+        result["artifact_urls"] = {name: f"{result['review_url']}/{name}"
+                                   for name in ("configuration.json", "implementation.py", "change.diff")}
+    return {**recipe, **result, "run_id": run_id}
 
 
 @mcp.tool(annotations=READ)
@@ -250,8 +313,8 @@ def jarvis_review_status(draft_id: RunId) -> dict[str, Any]:
             approval, _ = approval_helpers()
             approved = json.loads(row["output"])
             approval.validate(request, approved)
-        summary = {key: data[key] for key in ("draft_id", "prior_id", "status", "feedback", "approval_id")}
-        return review_result(summary)
+        summary = {key: data[key] for key in ("draft_id", "prior_id", "status", "feedback", "approval_id", "successor_id") if key in data}
+        return review_result(summary, request)
     except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
         raise ToolError(f"The review status could not be verified: {exc}") from exc
 
@@ -271,7 +334,7 @@ def decide_review(draft_id: str, decision: dict) -> dict:
                            timeout=8)["run_id"]
 
         result = queue.decide(draft_id, decision, stored_review_request, approval.validate, record)
-        return review_result(result)
+        return review_result(result, stored_review_request(draft_id))
     except (LookupError, ValueError, OSError, sqlite3.Error) as exc:
         raise ToolError(str(exc)) from exc
 
@@ -382,7 +445,8 @@ def jarvis_get_example(desk: BuiltInTopic | None = None, *, topic: BuiltInTopic 
     prefix = "index" if chosen == "index-options" else "equity"
     return {"evidence": "synthetic", "topic": chosen, "desk": chosen,
             "request": read_json(EXAMPLES / f"{prefix}-request.json"),
-            "dataset_id": f"synthetic-{prefix}-events"}
+            "dataset_id": f"synthetic-{prefix}-events",
+            "split": {"date_column": "date", "training_through": DEMO_CUTOFF}}
 
 
 @mcp.tool(annotations=READ)
@@ -408,7 +472,7 @@ def jarvis_discover(packet: Packet, desk: BuiltInTopic | None = None, *, topic: 
         return factory("discovery", write_json(temp, "packet.json", packet), topic=selected_topic(topic, desk))
 
 
-@mcp.tool(annotations=WRITE)
+@mcp.tool(annotations=LIVE)
 def jarvis_frame_brief(
     request: ResearchRequest | None = None, desk: BuiltInTopic | None = None,
     discovery_id: RunId | None = None, candidate: Literal["lead", "alternative"] | None = None,
@@ -482,41 +546,39 @@ def jarvis_create_work_order(approval_id: RunId) -> dict[str, Any]:
 
 
 @mcp.tool(annotations=WRITE)
+def jarvis_split_dataset(dataset_id: DatasetId, training_through: str, date_column: str = "date") -> dict[str, Any]:
+    """Record an immutable chronological split before inspecting analytical results."""
+    return factory("split-dataset", dataset_id, "--training-through", training_through, "--date-column", date_column)
+
+
+@mcp.tool(annotations=WRITE)
+def jarvis_freeze_training(training_run_id: RunId) -> dict[str, Any]:
+    """After the researcher freezes their training choices, pin the exact successful training run for holdout."""
+    return factory("freeze-training", training_run_id)
+
+
+@mcp.tool(annotations=WRITE)
 def jarvis_run_study(
     order_id: RunId, dataset_id: DatasetId | None = None,
     ledger_dataset_id: DatasetId | None = None, marks_dataset_id: DatasetId | None = None,
     rows: list[Row] | None = None,
     ledger: list[Row] | None = None, marks: list[Row] | None = None,
     allow_unverified_rows: bool = False,
+    partition: Literal["training", "holdout"] = "training",
 ) -> dict[str, Any]:
-    """Run the approved analysis method using server-resolved study snapshots.
+    """Analyze the recorded training partition or evaluate a holdout after choices are frozen.
 
-    Use jarvis_list_datasets to find IDs. For P&L, provide both ledger_dataset_id and
-    marks_dataset_id. Legacy inline rows require both operator opt-in and explicit
-    allow_unverified_rows=true and produce unverified provenance.
+    Split registered snapshots before analytical work. P&L requires both a ledger
+    and independent marks split at the same cutoff.
     """
-    registered = (dataset_id, ledger_dataset_id, marks_dataset_id)
-    inline = (rows, ledger, marks)
-    if any(item is not None for item in registered):
-        if any(item is not None for item in inline) or allow_unverified_rows:
-            raise ToolError("Choose registered snapshots or unverified inline rows for the entire study.")
-        if dataset_id is None or (ledger_dataset_id is None) != (marks_dataset_id is None):
-            raise ToolError("Provide dataset_id and, for P&L, both ledger_dataset_id and marks_dataset_id.")
-        args = ["study", order_id, "--dataset-id", dataset_id]
-        if ledger_dataset_id is not None:
-            args += ["--ledger-dataset-id", ledger_dataset_id, "--marks-dataset-id", marks_dataset_id]
-        return factory(*args)
-    if rows is None or not allow_unverified_rows:
-        raise ToolError("Provide a registered dataset_id. Legacy inline rows require allow_unverified_rows=true.")
-    if (ledger is None) != (marks is None):
-        raise ToolError("P&L requires both ledger and marks.")
-    with tempfile.TemporaryDirectory(prefix="jarvis-study-") as temp:
-        args = ["study", order_id, write_rows(temp, "rows.csv", rows),
-                "--unverified-source", "inline_mcp_rows"]
-        if ledger is not None:
-            args += ["--ledger", write_rows(temp, "ledger.csv", ledger),
-                     "--marks", write_rows(temp, "marks.csv", marks)]
-        return factory(*args)
+    if allow_unverified_rows or any(data is not None for data in (rows, ledger, marks)):
+        raise ToolError("Inline rows cannot bypass splitting. Register the snapshots and record their splits.")
+    if dataset_id is None or (ledger_dataset_id is None) != (marks_dataset_id is None):
+        raise ToolError("Provide dataset_id and, for P&L, both ledger_dataset_id and marks_dataset_id.")
+    args = ["study", order_id, "--dataset-id", dataset_id, "--partition", partition]
+    if ledger_dataset_id is not None:
+        args += ["--ledger-dataset-id", ledger_dataset_id, "--marks-dataset-id", marks_dataset_id]
+    return factory(*args)
 
 
 @mcp.tool(annotations=READ)
@@ -545,6 +607,13 @@ def main():
     review = commands.add_parser("review", help="Show or export the exact stored brief for review")
     review.add_argument("run_id")
     review.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
+    recipe = commands.add_parser("prepare-recipe", help="Verify, journal and open a candidate recipe")
+    recipe.add_argument("--profile", required=True)
+    recipe.add_argument("--revision", required=True, type=int)
+    recipe.add_argument("--recipe", required=True)
+    recipe.add_argument("--dataset-id", required=True)
+    recipe.add_argument("--file", action="append", default=[])
+    recipe.add_argument("--check", required=True, help="Trusted verification command as a JSON argument array")
     approval = commands.add_parser("approve", help="Approve the exact reviewed brief")
     approval.add_argument("run_id")
     approval.add_argument("--hash", required=True, help="brief_sha256 from the reviewed draft")
@@ -555,11 +624,16 @@ def main():
     ui.add_argument("--reviewer", default="Researcher")
     ui.add_argument("--port", type=int, default=UI_PORT)
     args = parser.parse_args()
-    if args.command in ("review", "approve"):
+    if args.command in ("review", "approve", "prepare-recipe"):
         try:
             if args.command == "review":
                 result = factory("approval-request", args.run_id)
                 write_json_result(result, args.output)
+            elif args.command == "prepare-recipe":
+                files = [argument for filename in args.file for argument in ("--file", filename)]
+                result = factory("recipe-review", "--recipe", args.recipe, "--dataset-id", args.dataset_id,
+                                 "--check", args.check, *files, profile_id=args.profile, revision=args.revision)
+                write_json_result(jarvis_review_recipe(result["run_id"]), None)
             else:
                 result = jarvis_approve_brief(args.run_id, args.hash, args.reviewer)
                 write_json_result(result, None)
@@ -603,7 +677,7 @@ def local_review_handler(reviewer):
         except ToolError as exc:
             raise ReviewConflict(str(exc)) from exc
 
-    return reviewer_handler(load, decide, reviewer, approval.review_request, store.encode)
+    return reviewer_handler(load, decide, reviewer, approval.review_request, store.encode, stored_recipe_review)
 
 
 if __name__ == "__main__":

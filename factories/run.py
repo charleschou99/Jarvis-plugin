@@ -13,7 +13,7 @@ import subprocess
 import sys
 import uuid
 
-from kit import approval, datasets, engineering, lessons, profiles, research, study, trials
+from kit import approval, datasets, engineering, lessons, profiles, recipe_review, research, study, trials
 from kit.cli_output import write_json_result
 from kit.store import Journal, clean, digest, encode, read
 from kit.telemetry import Trace, readback
@@ -21,7 +21,7 @@ from kit.telemetry import Trace, readback
 ROOT = Path(__file__).resolve().parent
 TRIALS = {"trial-discovery": "discovery", "trial-study": "study"}
 FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing", "order": "study",
-           "study": "study", "engineering": "engineering", **TRIALS}
+           "study": "study", "engineering": "engineering", "recipe-review": "engineering", **TRIALS}
 
 
 def parser():
@@ -91,6 +91,12 @@ def parser():
     cmd.add_argument("draft_id")
     cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
     sub.add_parser("list-datasets", help="List server-resolved study snapshots")
+    cmd = sub.add_parser("split-dataset", help="Record an immutable chronological split before analysis")
+    cmd.add_argument("dataset_id")
+    cmd.add_argument("--date-column", default="date")
+    cmd.add_argument("--training-through", required=True)
+    cmd = sub.add_parser("freeze-training", help="Freeze the approved choices and inputs of a successful training run")
+    cmd.add_argument("run")
     cmd = sub.add_parser("order")
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--approval", dest="parent")
@@ -103,12 +109,18 @@ def parser():
     cmd.add_argument("--marks-dataset-id")
     cmd.add_argument("--ledger", type=Path)
     cmd.add_argument("--marks", type=Path)
-    cmd.add_argument("--unverified-source", choices=("local_csv", "inline_mcp_rows"), default="local_csv")
+    cmd.add_argument("--partition", choices=("training", "holdout"), default="training")
+    cmd.add_argument("--unverified-source", choices=("local_csv", "inline_mcp_rows"), help=argparse.SUPPRESS)
     cmd = sub.add_parser("engineering")
     cmd.add_argument("--repo", type=Path, required=True)
     cmd.add_argument("--ticket", required=True)
     cmd.add_argument("--file", action="append", required=True)
     cmd.add_argument("--check", required=True, type=json.loads, help="Trusted command as a JSON argument array")
+    cmd = sub.add_parser("recipe-review", help="Verify and journal a generated recipe candidate for human review")
+    cmd.add_argument("--recipe", required=True, help="Filename in factories/recipes")
+    cmd.add_argument("--dataset-id", required=True, help="Registered synthetic observation snapshot")
+    cmd.add_argument("--file", action="append", default=[], help="Additional verification file in this patch")
+    cmd.add_argument("--check", required=True, type=json.loads, help="Trusted verification command as a JSON array")
     cmd = sub.add_parser("show")
     cmd.add_argument("run")
     cmd.add_argument("--markdown", action="store_true")
@@ -160,29 +172,66 @@ def saved_profile(args, db, request):
     return profiles.get_profile(args.state, brief.get("profile_id"), brief.get("revision"))
 
 
-def study_inputs(args, *, allow_unverified_rows):
-    registered_ids = (args.dataset_id, args.ledger_dataset_id, args.marks_dataset_id)
-    local_paths = (args.data, args.ledger, args.marks)
-    registered = any(item is not None for item in registered_ids)
-    if registered and any(path is not None for path in local_paths):
-        raise ValueError("Choose registered snapshots or unverified CSVs for the entire study.")
-    inputs = registered_ids if registered else local_paths
-    if inputs[0] is None or (inputs[1] is None) != (inputs[2] is None):
+def study_inputs(args, db, order):
+    if any(path is not None for path in (args.data, args.ledger, args.marks)):
+        raise ValueError("Unverified CSV inputs cannot bypass splitting. Register the snapshots and record their splits.")
+    if args.dataset_id is None or (args.ledger_dataset_id is None) != (args.marks_dataset_id is None):
         raise ValueError("Provide observations and, for P&L, both ledger and marks.")
-    if not registered and not allow_unverified_rows:
-        raise ValueError("Unverified study inputs are disabled. Supply a registered dataset ID.")
-    catalog = datasets.registry(ROOT) if registered else None
+    identifiers = dict(zip(datasets.KINDS, (args.dataset_id, args.ledger_dataset_id, args.marks_dataset_id)))
+    catalog = datasets.registry(ROOT)
+    records = {kind: datasets.require_split(db, catalog, identifier, kind)
+               for kind, identifier in identifiers.items() if identifier is not None}
+    cutoffs = {record["rule"]["training_through"] for record in records.values()}
+    if len(cutoffs) != 1:
+        raise ValueError("Study inputs must share the same training cutoff.")
+
+    if any(record["rule"]["date_column"] != "date" for kind, record in records.items() if kind != "observations"):
+        raise ValueError("Split P&L inputs on their accounting date column.")
+    method = profiles.analysis_method(order)
+    if method.get("session_column") and method["session_column"] != records["observations"]["rule"]["date_column"]:
+        raise ValueError("Split the observations on the approved recipe's session column.")
+
+    training_ids = {kind: record["partitions"]["training"]["partition_id"] for kind, record in records.items()}
+    freezes = [datasets.frozen_training(db, identifiers[kind]) for kind in records]
+    matches = [receipt is not None and receipt["order_id"] == args.parent
+               and receipt["training_partitions"] == training_ids for receipt in freezes]
+    if args.partition == "holdout" and not all(matches):
+        raise ValueError("Freeze a successful training run for this work order and these exact inputs before holdout.")
+    if any(receipt and not matches[index] for index, receipt in enumerate(freezes)):
+        raise ValueError("Training choices for these datasets have already been frozen.")
+
     payload = {}
+    if args.partition == "holdout":
+        receipt = freezes[0]
+        training = completed(db, receipt["training_run_id"], "study")
+        if digest(training) != receipt["training_output_sha256"]:
+            raise ValueError("The frozen training run no longer matches its recorded output.")
+        payload["training_run_id"] = receipt["training_run_id"]
+        if "fitted_parameters" in training:
+            payload["fitted_parameters"] = training["fitted_parameters"]
     provenance = {}
-    for field, kind, value in zip(("rows", "ledger", "marks"), datasets.KINDS, inputs):
-        if value is not None:
-            if registered:
-                rows, data = datasets.snapshot(catalog, value, kind)
-            else:
-                rows, data = datasets.unregistered(value, kind, args.unverified_source)
-            payload[field] = rows
-            provenance[kind] = data
+    for kind, record in records.items():
+        partition = record["partitions"][args.partition]
+        payload["rows" if kind == "observations" else kind] = datasets.partition_rows(db, partition)
+        provenance[kind] = {**datasets.input_provenance(record["source"], partition), "role": args.partition,
+                            "training_through": record["rule"]["training_through"]}
+    if args.partition == "holdout" and method.get("prior_session_reference") is True:
+        selected = datasets.partition_rows(db, records["observations"]["partitions"]["training"])
+        anchor = selected[-1]
+        payload["prior_session_reference"] = {name: anchor[name] for name in method["required_inputs"]}
     return {**payload, "input_provenance": provenance}
+
+
+def verified_order(args, db, desk):
+    order = completed(db, args.parent, "order")
+    approval_id = db.get(args.parent)["parent"]
+    if not approval_id:
+        raise ValueError("The work order requires a recorded approval. Frame and approve a new draft.")
+    approved = require_approval(db, approval_id)
+    verified = research.work_order(approved, saved_profile(args, db, approved) or desk)
+    if order != verified:
+        raise ValueError("The journal order differs from the order derived from the recorded approval.")
+    return verified
 
 
 def legacy_order(sid, desk):
@@ -219,6 +268,7 @@ def execute(args, db, desk, trace, payload):
                 raise ValueError("Revise the research profile before approval: " + " ".join(review["questions"]))
         return result
     if action == "approve":
+        approval.require_current_review(args.state, args.parent)
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
         return approval.record(request, args.hash, args.reviewer, saved_profile(args, db, request))
     if action == "order":
@@ -227,16 +277,15 @@ def execute(args, db, desk, trace, payload):
         approved = require_approval(db, args.parent)
         return research.work_order(approved, saved_profile(args, db, approved) or desk)
     if action == "study":
-        order = completed(db, args.parent, "order")
-        approval_id = db.get(args.parent)["parent"]
-        if not approval_id:
-            raise ValueError("The work order requires a recorded approval. Frame and approve a new draft.")
-        approved = require_approval(db, approval_id)
-        verified_order = research.work_order(approved, saved_profile(args, db, approved) or desk)
-        if order != verified_order:
-            raise ValueError("The journal order differs from the order derived from the recorded approval.")
-        result = study.analyze(verified_order, payload["rows"], payload.get("ledger"), payload.get("marks"))
-        return {**result, "input_provenance": payload["input_provenance"]}
+        order = verified_order(args, db, desk)
+        result = study.analyze(order, payload["rows"], payload.get("ledger"), payload.get("marks"),
+                               prior_session_reference=payload.get("prior_session_reference"),
+                               partition=args.partition, fitted_parameters=payload.get("fitted_parameters"))
+        return {**result, **{key: payload[key] for key in ("input_provenance", "training_run_id") if key in payload}}
+    if action == "recipe-review":
+        if not args.profile or args.revision is None:
+            raise ValueError("Select a saved idea with --profile and --revision before recipe verification.")
+        return recipe_review.prepare(ROOT, db, desk, args.recipe, args.dataset_id, args.file, args.check)
     if not args.ticket.strip():
         raise ValueError("The engineering ticket is empty.")
     change = engineering.collect_change(args.repo, args.file, args.check)
@@ -308,7 +357,7 @@ def prepare_profile(args, db, context, request):
                                    selected, source_override)
 
 
-def run(args, db, *, allow_unverified_rows):
+def run(args, db):
     factory = FACTORY[args.action]
     parent = getattr(args, "parent", None) or getattr(args, "from_run", None)
     stored_parent = parent if parent and db.db.execute("SELECT 1 FROM runs WHERE id=?", (parent,)).fetchone() else None
@@ -338,7 +387,7 @@ def run(args, db, *, allow_unverified_rows):
     try:
         if parent and stored_parent is None:
             raise ValueError("Unknown run ID.")
-        if args.action == "engineering":
+        if args.action in ("engineering", "recipe-review"):
             payload["arguments"]["check"] = args.check
         if args.action in TRIALS:
             try:
@@ -368,10 +417,10 @@ def run(args, db, *, allow_unverified_rows):
             payload.pop("desk")
             payload["profile_snapshot"] = desk
         if args.action == "study":
-            payload.update(study_inputs(args, allow_unverified_rows=allow_unverified_rows))
+            payload.update(study_inputs(args, db, verified_order(args, db, desk)))
         with db.db:
             db.db.execute("UPDATE runs SET input=? WHERE id=?", (encode(clean(payload)), rid))
-    except (OSError, ValueError, TypeError, csv.Error) as exc:
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
         input_error = exc
         payload = identifiers
     trace.start(rid, payload, stored_parent)
@@ -391,14 +440,14 @@ def run(args, db, *, allow_unverified_rows):
             "trace_url":trace.info.get("url"), "output":output}, 0 if status == "ok" else 1
 
 
-def frame_once(args, db, allow_unverified_rows):
+def frame_once(args, db):
     args.operation_id = args.operation_id or uuid.uuid4().hex
     profiles.operation(args.operation_id)
     with profiles.framing_lock(args.state):
         try:
             request = read(args.request) if args.request else None
         except (OSError, ValueError):
-            return run(args, db, allow_unverified_rows=allow_unverified_rows)
+            return run(args, db)
         signature = digest({"request": request, "profile": args.profile, "revision": args.revision,
                             "topic": args.topic, "discovery": args.from_run, "candidate": args.candidate,
                             "live": args.live})
@@ -413,7 +462,7 @@ def frame_once(args, db, allow_unverified_rows):
                 return {"run_id": row["id"], "factory": row["factory"], "status": "ok",
                         "trace": json.loads(row["telemetry"])["status"], "output": json.loads(row["output"])}, 0
         args.operation_signature = signature
-        return run(args, db, allow_unverified_rows=allow_unverified_rows)
+        return run(args, db)
 
 
 def evidence(db, run):
@@ -526,8 +575,6 @@ def inspect_run(args, db):
 def main(argv=None):
     args = parser().parse_args(argv)
     db = None
-    # Only the inherited launch environment can opt in, even when dotenv is loaded.
-    allow_unverified_rows = os.environ.get("JARVIS_ALLOW_UNVERIFIED_ROWS") == "1"
     try:
         if args.action in ("list-topics", "create-topic", "list-profiles", "get-profile", "create-profile", "revise-profile"):
             if args.action == "list-topics":
@@ -561,6 +608,13 @@ def main(argv=None):
                 raise ValueError("Environment file unavailable.")
             load_dotenv(path, override=False, interpolate=False)
         db = Journal(args.state)
+        if args.action in ("split-dataset", "freeze-training"):
+            if args.action == "split-dataset":
+                result = datasets.split(db, datasets.registry(ROOT), args.dataset_id, args.date_column, args.training_through)
+            else:
+                result = datasets.freeze_training(db, db.get(args.run))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
         if args.action == "approval-request":
             request = approval.review_request(args.draft_id, completed(db, args.draft_id, "framing"))
             write_json_result(request, args.output)
@@ -578,13 +632,13 @@ def main(argv=None):
             return 0
         if args.action in FACTORY:
             if args.action == "framing":
-                result, code = frame_once(args, db, allow_unverified_rows)
+                result, code = frame_once(args, db)
             else:
-                result, code = run(args, db, allow_unverified_rows=allow_unverified_rows)
+                result, code = run(args, db)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return code
         return inspect_run(args, db)
-    except (ImportError, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, sqlite3.Error) as exc:
+    except (ImportError, OSError, ValueError, KeyError, TypeError, csv.Error, subprocess.TimeoutExpired, sqlite3.Error) as exc:
         print(clean(str(exc)), file=sys.stderr)
         return 1
     finally:

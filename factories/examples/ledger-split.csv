@@ -1,0 +1,8 @@
+date,trade_id,lifecycle,price_pnl,fees,carry_cost,dividends,net_pnl
+2026-06-01,A,entry,12,2,0,0,10
+2026-06-02,A,hold,-18,0,1,0,-19
+2026-06-02,B,entry,-2,1,0,0,-3
+2026-06-03,A,exit,8,1,0,0,7
+2026-06-03,B,hold,4,0,0,1,5
+2026-06-04,B,exit,13,1,0,0,12
+2026-06-05,C,entry,3,1,0,0,2

@@ -1,6 +1,6 @@
 # Jarvis research plugin
 
-Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes two built-in research topics, eight workflow guides and synthetic examples from the portable Jarvis factories.
+Use the same equity and index research tools in ChatGPT, Claude and Cursor. Jarvis can challenge a research idea, draft a brief, run an approved paired-event study and retrieve the recorded evidence. The plugin includes two built-in research topics, nine workflow guides and synthetic examples from the portable Jarvis factories.
 
 ## Run the synthetic demo
 
@@ -34,7 +34,7 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 
 1. In a connected chat, ask **“Use Jarvis to load the synthetic index-options example and draft its research brief. Show me the exact brief and its hash.”** You can also choose the `equity-events` topic.
 2. Read the exact brief and explicitly approve it in chat. Jarvis records your decision against that draft ID and hash. You can also request changes; a revised draft needs a fresh approval.
-3. Ask **“Create the work order for this approval. Run the study on the example dataset ID and show the result by cohort, with its limitations.”**
+3. Ask **“Record the example dataset's suggested split, create the work order for this approval, and show the training result by cohort with its limitations.”**
 
 ## Approve a research brief
 
@@ -71,7 +71,7 @@ Fully quit the desktop client, including its background process, then reopen it 
 
 ## Tools
 
-- `jarvis_list_topics` lists topic scope, general rules, and optional defaults. The plugin includes eight native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
+- `jarvis_list_topics` lists topic scope, general rules, and optional defaults. The plugin includes nine native workflow skills under `skills/`. Clients connected only through MCP can read the same guides with `jarvis_get_skill`.
 - `jarvis-create-topic` creates a topic file with shared context and defaults. `jarvis-create-profile` saves a distinct profile for one research idea. Each profile records its hypothesis, test design, and analysis method. A stated idea setting overrides the topic default, and a setting left out or blank inherits it. To clear an inherited setting, revise the profile with that setting blank.
 - `jarvis_list_profiles` returns a short summary of each idea, most recently saved first, and `jarvis_get_profile` returns the full profile. `jarvis_revise_profile` creates immutable numbered revisions. Starting a new study through `jarvis_frame_brief` creates its profile automatically. Pass an existing profile ID and revision to resume, and reuse the same operation ID when retrying an interrupted request.
 - A brief names the exact profile revision by ID, revision and hash, and its approval binds that revision. An unsupported calculation is saved with its implementation requirements and the message **Analysis method needs implementation.**
@@ -79,6 +79,7 @@ Fully quit the desktop client, including its background process, then reopen it 
 - `jarvis_get_example` returns a built-in topic's synthetic request and observation dataset ID. `jarvis_list_datasets` returns registered snapshot metadata. `jarvis_replay_discovery` runs the included, fingerprinted Orion Index discovery replay.
 - `jarvis_discover` sends a dated source packet to the operator's configured model for a lead and a separate challenge. To work with the model in your current chat, ask it to apply the `idea-discovery` and `outsmart` guides.
 - `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` records explicit approval of its ID and hash; `jarvis_request_changes` records feedback. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.
+- `analysis-recipe` turns an idea profile's implementation requirements into a verified candidate. It records the configuration, module, diff, and synthetic verification in the journal. The built-in daily range-gap recipe shows the workflow.
 - `jarvis_list_runs` and `jarvis_get_run` retrieve recent work, evaluations and evidence fingerprints from the shared journal.
 
 ## Data and model configuration
@@ -91,7 +92,7 @@ Only live discovery needs a model provider. Supply `JARVIS_MODEL` and `JARVIS_AP
 
 ### Register study snapshots
 
-Put a prepared UTF-8 observation CSV on the Jarvis server with the work order's required columns. Use a distinct dataset ID for each version and retain the CSV to rerun that version. Create or extend a JSON registry under the server operator's control. This PowerShell example creates a registry for one snapshot in the current directory.
+Put a UTF-8 observation CSV on the Jarvis server with the work order's required columns and a YYYY-MM-DD session key. For a precomputed observation, use the last session contributing data to that row as its split key. Use a distinct dataset ID for each version and retain the CSV to rerun that version. Create or extend a JSON registry under the server operator's control. This PowerShell example creates a registry for one snapshot in the current directory.
 
 ```powershell
 $jarvisCsv = (Resolve-Path .\event-observations.csv).Path
@@ -113,9 +114,11 @@ For a personal Windows desktop installation, also save the dataset registry path
 [Environment]::SetEnvironmentVariable('JARVIS_DATASETS_FILE', $env:JARVIS_DATASETS_FILE, 'User')
 ```
 
-Set `JARVIS_DATASETS_FILE` in the trusted MCP launch environment and protect the registry from agent writes. Ask Jarvis to list datasets, then run the approved work order with `dataset_id: "index-events-2026-11-25-v1"`. To reconcile P&L, register both a `ledger` and a `marks` entry and pass their IDs as `ledger_dataset_id` and `marks_dataset_id`. Rerun with the same work order and IDs. Jarvis checks the SHA-256 of the bytes consumed for every registered input and records source, version and hash in `output.input_provenance`. Bundled examples hash CSV content with LF newlines and identify their provenance as synthetic.
+Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registry from agent writes. A verification fixture registered by the operator can use the optional `evidence: "synthetic"` field.
 
-Jarvis requires registered snapshots by default. For a legacy workflow, the operator can set `JARVIS_ALLOW_UNVERIFIED_ROWS=1` in the trusted process launch environment. The MCP caller must also supply `allow_unverified_rows: true` with inline `rows` and include both `ledger` and `marks` for P&L. Direct factory studies using CSV paths require the same operator setting. The journal and report label these inputs as unverified. Each study uses either registered IDs throughout or unverified inputs throughout.
+1. Before exploring or calculating features, use `jarvis_split_dataset` with the dataset ID, the date column, and the inclusive `training_through` cutoff. Jarvis verifies the source hash and records the rule, counts and hashes of both partitions. Ledger and marks require their own splits at the same cutoff. For bundled paired-event examples, use the cutoff returned by `jarvis_get_example`.
+2. Run the approved work order on the registered dataset ID. The default `training` run reads the stored training partition and reports both source and partition fingerprints in `output.input_provenance`. Existing inline or local CSV inputs need registration and a split before they can be used again.
+3. Once the researcher freezes the choices, call `jarvis_freeze_training` with the successful training run ID. Use the same work order and dataset IDs with `partition: "holdout"`. The freeze binds the input set in that journal to the selected training run and method.
 
 ## Verify the installation
 

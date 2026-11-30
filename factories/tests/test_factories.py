@@ -1,5 +1,7 @@
 import contextlib
 import csv
+from datetime import date, timedelta
+from hashlib import sha256
 import io
 import json
 import os
@@ -13,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from demo_factories import FIXTURE_REVIEWER, demo
 from export import export as export_starter
-from kit import approval, engineering, research
+from kit import approval, datasets, engineering, research, study
+from recipes.daily_range_gap import evaluate as evaluate_range_gap
 from kit.model import DeepSeekProvider, ModelProvider, ProviderError, normalize_url
 from kit.store import Journal, clean, digest, read
 from kit.telemetry import credentials, matches
@@ -66,14 +69,22 @@ class FactoryTests(unittest.TestCase):
                             "--reviewer", FIXTURE_REVIEWER)
         order = self.cli("order", "--approval", approved["run_id"])
         bad = self.state / "bad.csv"
-        bad.write_text((self.ex / "ledger.csv").read_text().replace("entry,12,2,0,0,10", "entry,12,-2,0,0,14"))
-        args = ["study", order["run_id"], self.ex / "index-events.csv", "--marks", self.ex / "marks.csv", "--ledger"]
-        denied = self.cli(*args, bad, success=False)
+        bad.write_text((self.ex / "ledger-split.csv").read_text().replace("entry,12,2,0,0,10", "entry,12,-2,0,0,14"))
+        denied = self.cli("study", order["run_id"], bad, success=False, allow_unverified=True)
         self.assertIn("unverified", denied["output"]["error"].lower())
-        failed = self.cli(*args, bad, success=False, allow_unverified=True)
+        registry = self.state / "datasets.json"
+        registry.write_text(json.dumps({"bad-ledger": {"kind": "ledger", "source": "Synthetic bad-fee test",
+            "version": "1", "path": bad.name, "sha256": sha256(bad.read_bytes()).hexdigest()}}), encoding="utf-8")
+        args = ("study", order["run_id"], "--dataset-id", "synthetic-index-events",
+                "--marks-dataset-id", "synthetic-marks", "--ledger-dataset-id")
+        with patch.object(os, "environ", {**os.environ, "JARVIS_DATASETS_FILE": str(registry)}):
+            for identifier in ("bad-ledger", "synthetic-index-events", "synthetic-marks"):
+                self.cli("split-dataset", identifier, "--training-through", datasets.DEMO_CUTOFF)
+            failed = self.cli(*args, "bad-ledger", success=False)
         info = self.cli("show", failed["run_id"])
         self.assertIn("reconciliation", info["open_issues"][0]["details"]["observed"])
-        fixed = self.cli(*args, self.ex / "ledger.csv", allow_unverified=True)
+        self.cli("split-dataset", "synthetic-ledger", "--training-through", datasets.DEMO_CUTOFF)
+        fixed = self.cli(*args, "synthetic-ledger")
         self.cli("resolve", info["open_issues"][0]["seq"], "--verified-by-run", fixed["run_id"],
                  "--correction", "Restored the positive fee convention.", "--reviewer", "test")
         updated = self.cli("show", failed["run_id"])
@@ -83,6 +94,76 @@ class FactoryTests(unittest.TestCase):
                  "--reviewer", "test", "--note", "Verified the historical failure.")
         self.assertEqual(self.cli("show", failed["run_id"])["human_reviews"][0]["decision"], "verify")
 
+    def test_range_gap_study_keeps_follow_up_inside_each_partition(self):
+        draft = self.cli("framing", self.ex / "range-gap-request.json")
+        preliminary = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        order = self.cli("order", "--approval", preliminary["run_id"], success=False)
+        self.assertIn("needs implementation", order["output"]["error"].lower())
+        profile_id = draft["output"]["profile_id"]
+        config = read(ROOT / "recipes/daily-range-gap.json")
+        changes = self.state / "range-gap-method.json"
+        changes.write_text(json.dumps({"analysis_method": config}), encoding="utf-8")
+        self.cli("--profile", profile_id, "revise-profile", changes, "--operation-id", "install-range-gap",
+                 "--expected-revision", 1)
+        draft = self.cli("--profile", profile_id, "--revision", 2, "framing")
+        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        order = self.cli("order", "--approval", approval["run_id"])
+        args = ("study", order["run_id"], "--dataset-id", "synthetic-range-gap")
+        blocked = self.cli(*args, success=False)
+        self.assertIn("Record a dataset split", blocked["output"]["error"])
+        self.assertNotIn("rows", self.journal.get(blocked["run_id"])["input"])
+        split = self.cli("split-dataset", "synthetic-range-gap", "--training-through", "2026-06-04")
+        self.assertEqual(split["partitions"]["training"]["session_count"], 4)
+        self.assertEqual(split["partitions"]["holdout"]["session_count"], 2)
+        with patch("kit.datasets.snapshot", side_effect=AssertionError("study reopened the raw snapshot")):
+            training = self.cli(*args)
+            early = self.cli(*args, "--partition", "holdout", success=False)
+            self.assertIn("Freeze", early["output"]["error"])
+            receipt = self.cli("freeze-training", training["run_id"])
+            self.assertEqual(receipt, self.cli("freeze-training", training["run_id"]))
+            holdout = self.cli(*args, "--partition", "holdout")
+        train_event, = training["output"]["events"]
+        self.assertEqual((train_event["session"], train_event["boundary"]), ("2026-06-03", "102"))
+        self.assertEqual(train_event["observed_sessions"], 2)
+        self.assertIsNone(train_event["fill_session"])
+        self.assertIsNone(training["output"]["fill_rates"]["5"]["rate"])
+        self.assertIsNone(training["output"]["fill_rates"]["20"]["rate"])
+        self.assertEqual(holdout["output"]["reference_session"], "2026-06-04")
+        first, second = holdout["output"]["events"]
+        self.assertEqual((first["session"], first["prior_session"], first["boundary"], first["fill_session"]),
+                         ("2026-06-05", "2026-06-04", "105", 1))
+        self.assertEqual(second["session"], "2026-06-08")
+        self.assertEqual(holdout["output"]["training_run_id"], training["run_id"])
+
+    def test_range_gap_full_follow_up_and_strict_down_threshold(self):
+        def rows(bars):
+            return [{"date": str(date(2026, 1, 1) + timedelta(days=i)), "open": opening, "high": high, "low": low}
+                    for i, (opening, high, low) in enumerate(bars)]
+
+        order = {"analysis_method": {"session_column": "date"}, "question": "Fill rates?", "unit": "fraction"}
+        strict = rows([(101, 102, 100), ("99.70", 100, 98)])
+        self.assertEqual(evaluate_range_gap(order, strict)["events"], [])
+        sample = rows([(99, 100, 98)] + [(104, 105, 103)] * 4 + [(104, 105, 100)] + [(104, 105, 103)] * 15)
+        result = evaluate_range_gap(order, sample)
+        event, = result["events"]
+        self.assertEqual(event["fill_session"], 5)
+        self.assertEqual({key: metric["rate"] for key, metric in result["fill_rates"].items()},
+                         {"1": "0", "5": "1", "20": "1"})
+
+    def test_fit_is_called_only_on_training_and_holdout_reuses_parameters(self):
+        brief = {"benchmark": {"kind": "zero"}, "metric": "Example"}
+        method = {"module": "example", "benchmark": brief["benchmark"], "measure": "Example", "required_inputs": ["x"]}
+        order = {"approved": brief, "brief_sha256": digest(brief), "analysis_method": method}
+        recipe = Mock()
+        recipe.fit.return_value = {"center": 10}
+        recipe.evaluate.side_effect = lambda order, rows, params: {"center": params["center"], "x": rows[0]["x"]}
+        with patch("kit.study.importlib.import_module", return_value=recipe):
+            training = study.analyze(order, [{"x": 10}])
+            holdout = study.analyze(order, [{"x": 50}], partition="holdout",
+                                    fitted_parameters=training["fitted_parameters"])
+        recipe.fit.assert_called_once_with(order, [{"x": 10}])
+        self.assertEqual((holdout["center"], holdout["x"]), (10, 50))
+
     def test_execution_requires_approval_of_the_exact_draft(self):
         draft = self.cli("framing", self.ex / "index-request.json")
         rejected = self.cli("order", "--approval", draft["run_id"], success=False)
@@ -90,6 +171,7 @@ class FactoryTests(unittest.TestCase):
         approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         self.assertNotIn("certificate", approved["output"])
         order = self.cli("order", "--approval", approved["run_id"])
+        self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
         self.cli("study", order["run_id"], "--dataset-id", "synthetic-index-events")
 
         # Previously recorded approvals remain usable as ordinary approval records.
@@ -133,32 +215,14 @@ class FactoryTests(unittest.TestCase):
         if trace_start is not None:
             trace_start.assert_called_once_with(run_id, stored["input"], parent)
 
-    def test_ragged_csv_rows_fail_and_keep_the_study_parent(self):
-        parent = self.journal.start("study", "order", None, {}, {"status": "off"})
-        path = self.state / "ragged.csv"
-        for argument in ("data", "ledger", "marks"):
-            for row in ("x,y,z,", "x,y"):
-                with self.subTest(argument=argument, row=row):
-                    path.write_text(f"a,b,c\n{row}\n", encoding="utf-8")
-                    command = ["study", parent, path if argument == "data" else self.ex / "index-events.csv"]
-                    if argument != "data":
-                        command.extend(["--ledger", path if argument == "ledger" else self.ex / "ledger.csv",
-                                        "--marks", path if argument == "marks" else self.ex / "marks.csv"])
-                    with patch("run.Trace.start") as start:
-                        failed = self.cli(*command, success=False, allow_unverified=True)
-                    self.assertIn("line 2", failed["output"]["error"])
-                    self.assertIn("column count", failed["output"]["error"])
-                    self.assert_failed_input(failed, parent, argument, path, start)
-
-        path.write_text("a,b,c\nx,y,\n", encoding="utf-8")
-        failed = self.cli("study", parent, path, success=False, allow_unverified=True)
-        stored = self.journal.get(failed["run_id"])
-        self.assertEqual(stored["input"]["rows"], [{"a": "x", "b": "y", "c": ""}])
-
-        path.write_text("a\n" + "x" * (csv.field_size_limit() + 1), encoding="utf-8")
-        failed = self.cli("study", parent, path, success=False, allow_unverified=True)
-        self.assertIn("field larger than field limit", failed["output"]["error"])
-        self.assert_failed_input(failed, parent, "data", path)
+    def test_pre_split_csv_schema_validation(self):
+        for row in ("x,y,z,", "x,y"):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "line 2.*column count"):
+                datasets.read_csv(f"a,b,c\n{row}\n".encode(), "candidate")
+        self.assertEqual(datasets.read_csv(b"a,b,c\nx,y,\n", "candidate"),
+                         (["a", "b", "c"], [{"a": "x", "b": "y", "c": ""}]))
+        with self.assertRaisesRegex(csv.Error, "field larger than field limit"):
+            datasets.read_csv(("a\n" + "x" * (csv.field_size_limit() + 1)).encode(), "candidate")
 
     def test_nonfinite_json_is_rejected_in_cli_input_and_configuration(self):
         parent = self.cli("discovery", self.ex / "packet.json", "--fixture",
@@ -224,6 +288,7 @@ class FactoryTests(unittest.TestCase):
         draft = self.cli("--profile", profile, "framing", path)
         approval = self.cli("--profile", profile, "approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         order = self.cli("--profile", profile, "order", "--approval", approval["run_id"])
+        self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
         result = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events")
         self.assertEqual(result["output"]["mean_excess_change"], "-0.175")
         # A historical or inconsistent order must also fail at the Study entry point.
@@ -597,11 +662,11 @@ class FactoryTests(unittest.TestCase):
             redacted = clean({"a": "secret-jarvis-1", "b": ["secret-custom-2", "secret-ds-3"]})
             self.assertEqual(redacted, {"a": "[REDACTED]", "b": ["[REDACTED]", "[REDACTED]"]})
 
-    def test_export_copies_eight_skills_and_no_local_state(self):
+    def test_export_copies_skills_and_no_local_state(self):
         dest = self.state / "exported-desk"
         export_starter(dest)
         skills = sorted(p.parent.name for p in (dest / ".agents/skills").glob("*/SKILL.md"))
-        self.assertEqual(skills, ["engineering", "idea-discovery", "jarvis-create-profile", "jarvis-create-topic", "jarvis-start", "outsmart", "research-framing", "study"])
+        self.assertEqual(skills, ["analysis-recipe", "engineering", "idea-discovery", "jarvis-create-profile", "jarvis-create-topic", "jarvis-start", "outsmart", "research-framing", "study"])
         self.assertTrue((dest / "export.py").is_file())
         self.assertFalse((dest / "var").exists())
 

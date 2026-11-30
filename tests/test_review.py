@@ -1,6 +1,7 @@
 """Exercise local browser and chat review with disposable synthetic research."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import os
@@ -17,7 +18,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from review_http import LocalHTTPServer
 from review_queue import ReviewQueue
 from server import (ResearchRequest, approval_helpers, jarvis_approve_brief, jarvis_frame_brief,
-                    jarvis_get_example, jarvis_list_runs, jarvis_request_changes, jarvis_review_status,
+                    jarvis_get_example, jarvis_list_runs, jarvis_request_changes, jarvis_review_recipe, jarvis_review_status,
+                    jarvis_revise_profile,
                     jarvis_submit_review, local_review_handler)
 
 
@@ -61,13 +63,24 @@ class ReviewTest(unittest.TestCase):
     def test_browser_review_revision_and_retry(self):
         reviewer = "Research reviewer"
         queue = ReviewQueue(self.state)
-        with running(local_review_handler(reviewer)) as port, patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)}):
+        with (running(local_review_handler(reviewer)) as port,
+              patch("server.webbrowser.open", return_value=True) as launch,
+              patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)})):
             origin = f"http://127.0.0.1:{port}"
             first = self.frame()
             draft = first["run_id"]
             path = f"/review/{draft}"
             self.assertEqual(first["review"]["review_url"], origin + path)
-            self.assertEqual(first["review"], jarvis_submit_review(draft))
+            self.assertEqual(first["review"]["open_status"], "opened")
+            launch.assert_called_once_with(origin + path, new=2)
+            self.assertEqual(first["review"]["brief_sha256"], first["output"]["brief_sha256"])
+            self.assertEqual(first["review"]["revision"], 1)
+            self.assertEqual(jarvis_submit_review(draft)["review_url"], origin + path)
+            self.assertEqual(launch.call_count, 1)
+            status, content = http_call(port, path + "/brief.json")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(content), first["output"]["brief"])
+            self.assertEqual(sha256(content.encode()).hexdigest(), first["output"]["brief_sha256"])
             status, page = http_call(port, path)
             self.assertEqual(status, 200)
             self.assertIn(first["output"]["brief_sha256"], page)
@@ -94,6 +107,19 @@ class ReviewTest(unittest.TestCase):
             revised = {**self.original, "test": self.original["test"] + " Report each cohort."}
             second = self.frame(revised, prior_draft_id=draft)
             revision = second["run_id"]
+            self.assertEqual(second["review"]["revision"], 2)
+            self.assertEqual(second["review"]["open_status"], "opened")
+            launch.assert_called_with(f"{origin}/review/{revision}", new=2)
+            self.assertEqual(launch.call_count, 2)
+            stale = jarvis_review_status(draft)
+            self.assertEqual((stale["status"], stale["successor_id"]), ("superseded", revision))
+            self.assertEqual(stale["successor_url"], f"{origin}/review/{revision}")
+            old_page = http_call(port, path)[1]
+            self.assertIn("Superseded draft", old_page)
+            self.assertIn(f'href="/review/{revision}"', old_page)
+            self.assertEqual(http_call(port, path, body=urlencode({"action": "approve", "csrf": csrf}), headers=headers)[0], 409)
+            with self.assertRaisesRegex(ToolError, "superseded"):
+                jarvis_approve_brief(draft, first["output"]["brief_sha256"], reviewer)
             path = f"/review/{revision}"
             status, page = http_call(port, path)
             self.assertEqual(status, 200)
@@ -144,6 +170,8 @@ class ReviewTest(unittest.TestCase):
     def test_chat_review_without_browser_configuration(self):
         draft = self.frame()
         self.assertNotIn("review_url", draft["review"])
+        self.assertEqual(draft["review"]["open_status"], "unavailable")
+        self.assertIn(draft["run_id"], draft["review"]["open_action"])
         fingerprint = draft["output"]["brief_sha256"]
         with self.assertRaisesRegex(ToolError, "different draft"):
             jarvis_request_changes(draft["run_id"], "0" * 64, "Change the window.")
@@ -163,6 +191,52 @@ class ReviewTest(unittest.TestCase):
         partial = self.frame({"question": "Which measure should we use?"})
         with self.assertRaisesRegex(ToolError, "open questions"):
             jarvis_submit_review(partial["run_id"])
+
+    def test_new_profile_revision_supersedes_pending_review_and_reports_open_failure(self):
+        first = self.frame()
+        profile_id = first["output"]["profile_id"]
+        revision = jarvis_revise_profile(profile_id, {"risk": "Revised assumptions"}, 1, "test-new-revision")
+        with (running(local_review_handler("Researcher")) as port,
+              patch("server.webbrowser.open", return_value=False),
+              patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)})):
+            second = jarvis_frame_brief(profile_id=profile_id, revision=revision["revision"])
+            self.assertEqual(second["review"]["prior_id"], first["run_id"])
+            self.assertEqual(second["review"]["open_status"], "failed")
+            self.assertIn("could not open", second["review"]["open_error"])
+            self.assertTrue(second["review"]["brief_url"].endswith(f'/{second["run_id"]}/brief.json'))
+            self.assertEqual(jarvis_review_status(first["run_id"])["status"], "superseded")
+
+    def test_recipe_review_opens_stored_artifacts(self):
+        self.frame()
+        run_id = "a" * 32
+        configuration = '{"module": "daily_range_gap"}\n'
+        implementation = "# recipe source\n"
+        diff = "+# recipe source\n"
+        output = {"profile_id": "test-profile", "revision": 2, "profile_sha256": "1" * 64,
+                  "configuration": json.loads(configuration), "configuration_text": configuration,
+                  "configuration_sha256": sha256(configuration.encode()).hexdigest(),
+                  "configuration_file": "factories/recipes/config.json",
+                  "implementation": implementation, "implementation_sha256": sha256(implementation.encode()).hexdigest(),
+                  "implementation_file": "factories/recipes/daily_range_gap.py",
+                  "patch": diff, "patch_sha256": sha256(diff.encode()).hexdigest(), "synthetic_result": {"events": []}}
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db, db:
+            db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?)",
+                       (run_id, "engineering", "recipe-review", "", None, "ok", "{}", json.dumps(output), "{}"))
+
+        with (running(local_review_handler("Researcher")) as port,
+              patch("server.webbrowser.open", return_value=True) as launch,
+              patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)})):
+            review = jarvis_review_recipe(run_id)
+            path = f"/recipe-review/{run_id}"
+            launch.assert_called_once_with(f"http://127.0.0.1:{port}{path}", new=2)
+            self.assertEqual(review["open_status"], "opened")
+            status, page = http_call(port, path)
+            self.assertEqual(status, 200)
+            for field in ("profile_sha256", "configuration_sha256", "implementation_sha256", "patch_sha256"):
+                self.assertIn(output[field], page)
+            self.assertNotIn("<form", page)
+            for name, content in (("configuration.json", configuration), ("implementation.py", implementation), ("change.diff", diff)):
+                self.assertEqual(http_call(port, f"{path}/{name}"), (200, content))
 
 
 if __name__ == "__main__":

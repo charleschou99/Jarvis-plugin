@@ -62,6 +62,9 @@ class Journal:
                 kind TEXT NOT NULL, details TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS trial_prompts (
                 hash TEXT PRIMARY KEY, factory TEXT NOT NULL, task TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS dataset_splits (dataset_id TEXT PRIMARY KEY, record TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS dataset_partitions (id TEXT PRIMARY KEY, rows TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS dataset_freezes (dataset_id TEXT PRIMARY KEY, receipt TEXT NOT NULL);
         """)
         self.db.execute("PRAGMA foreign_keys=ON")
 

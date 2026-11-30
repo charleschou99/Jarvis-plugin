@@ -1,0 +1,26 @@
+{
+  "id": "daily-range-gap",
+  "module": "daily_range_gap",
+  "measure": "daily cash-index range-gap fill rate",
+  "benchmark": {
+    "kind": "zero"
+  },
+  "session_column": "date",
+  "prior_session_reference": true,
+  "required_inputs": [
+    "date",
+    "open",
+    "high",
+    "low"
+  ],
+  "checks": [
+    "Apply a strict 0.30% threshold relative to the prior session's high or low.",
+    "A touch of that boundary counts as a fill. Count the event session as session one.",
+    "Include an event in a 1-, 5-, or 20-session rate only when that many sessions are available.",
+    "Use the final training bar solely as the prior-session reference for the first holdout bar."
+  ],
+  "outputs": [
+    "Qualifying event sessions, direction, prior-session boundary and first fill session",
+    "Eligible counts, filled counts and fill rates at 1, 5 and 20 sessions"
+  ]
+}

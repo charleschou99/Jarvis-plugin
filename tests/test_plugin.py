@@ -34,7 +34,7 @@ class PluginTest(unittest.TestCase):
         with TemporaryDirectory(prefix="Jarvis plugin test ") as temp:
             self.directory = Path(temp)
             self.snapshot = self.directory / "observations.csv"
-            self.snapshot.write_bytes((ROOT / "factories/examples/index-events.csv").read_bytes())
+            self.snapshot.write_bytes((ROOT / "factories/examples/index-events-split.csv").read_bytes())
             self.metadata = {"kind": "observations", "source": "Integration test panel", "version": "2026-11-01",
                              "sha256": hashlib.sha256(self.snapshot.read_bytes()).hexdigest()}
             registry = self.directory / "datasets.json"
@@ -167,6 +167,8 @@ class PluginTest(unittest.TestCase):
                 self.assertEqual(status["status"], "approved")
                 self.assertEqual(status["approval_id"], decision["approval_id"])
                 order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
+                for identifier in (example["dataset_id"], "synthetic-ledger", "synthetic-marks"):
+                    await call("jarvis_split_dataset", dataset_id=identifier, **example["split"])
                 report = await call("jarvis_run_study", order_id=order["run_id"], dataset_id=example["dataset_id"],
                                     ledger_dataset_id="synthetic-ledger", marks_dataset_id="synthetic-marks")
                 provenance = report["output"]["input_provenance"]
@@ -236,6 +238,7 @@ class PluginTest(unittest.TestCase):
                               brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
         order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
         self.assertEqual(order["output"]["population"], saved["defaults"]["population"])
+        await call("jarvis_split_dataset", dataset_id=example["dataset_id"], **example["split"])
         study = await call("jarvis_run_study", order_id=order["run_id"], dataset_id=example["dataset_id"])
         self.assertEqual(study["output"]["unit"], saved["defaults"]["unit"])
         fresh = await call("jarvis_frame_brief", topic="earnings-events", request=example["request"], operation_id="fresh-idea")
@@ -259,33 +262,48 @@ class PluginTest(unittest.TestCase):
 
     async def check_study_inputs(self, client, call, order_id):
         args = {"order_id": order_id, "dataset_id": "test-index-v1"}
-        for _ in range(2):
-            report = await call("jarvis_run_study", **args)
-            self.assertEqual(report["output"]["mean_excess_change"], "-0.275")
-            self.assertEqual(report["output"]["input_provenance"]["observations"], {
-                **self.metadata, "dataset_id": "test-index-v1", "evidence": "operator_registered"})
-        with self.snapshot.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
-        for arguments in ({"order_id": order_id, "rows": rows}, {**args, "rows": rows}):
-            self.assertTrue((await client.call_tool("jarvis_run_study", arguments)).is_error)
-        inline_args = {"order_id": order_id, "rows": rows, "allow_unverified_rows": True}
-        denied = await client.call_tool("jarvis_run_study", inline_args)
-        self.assertTrue(denied.is_error)
-        self.assertIn("unverified", denied.content[0].text.lower())
-        legacy_settings = {**self.settings, "JARVIS_ALLOW_UNVERIFIED_ROWS": "1"}
-        params = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "server.py")],
-                                       cwd=str(self.directory), env=legacy_settings)
-        async with Client(params) as legacy_client:
-            without_opt_in = await legacy_client.call_tool("jarvis_run_study", {"order_id": order_id, "rows": rows})
-            self.assertTrue(without_opt_in.is_error)
-            inline = await legacy_client.call_tool("jarvis_run_study", inline_args)
-            self.assertFalse(inline.is_error, inline.content)
-            self.assertEqual(inline.structured_content["output"]["input_provenance"]["observations"]["evidence"],
-                             "unverified")
-        self.snapshot.write_bytes(self.snapshot.read_bytes() + b"\n")
-        mismatch = await client.call_tool("jarvis_run_study", args)
+        blocked = await client.call_tool("jarvis_run_study", args)
+        self.assertTrue(blocked.is_error)
+        self.assertIn("Record a dataset split", blocked.content[0].text)
+
+        cutoff = {"dataset_id": args["dataset_id"], "training_through": "2026-06-04"}
+        original = self.snapshot.read_bytes()
+        self.snapshot.write_bytes(original + b"\n")
+        mismatch = await client.call_tool("jarvis_split_dataset", cutoff)
         self.assertTrue(mismatch.is_error)
         self.assertIn("hash mismatch", mismatch.content[0].text)
+        self.snapshot.write_bytes(original)
+
+        split = await call("jarvis_split_dataset", **cutoff)
+        self.assertEqual(split, await call("jarvis_split_dataset", **cutoff))
+        self.assertEqual(split["source"], {**self.metadata, "dataset_id": "test-index-v1",
+                                            "evidence": "operator_registered"})
+        self.assertEqual(split["partitions"]["training"]["row_count"], 4)
+        self.assertEqual(split["partitions"]["holdout"]["session_count"], 1)
+        moved = await client.call_tool("jarvis_split_dataset", {**cutoff, "training_through": "2026-06-03"})
+        self.assertTrue(moved.is_error)
+
+        denied = await client.call_tool("jarvis_run_study", {**args, "partition": "holdout"})
+        self.assertTrue(denied.is_error)
+        self.assertIn("Freeze", denied.content[0].text)
+        with self.snapshot.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.snapshot.unlink()
+        report = await call("jarvis_run_study", **args)
+        self.assertEqual(report["output"]["mean_excess_change"], "-0.275")
+        provenance = report["output"]["input_provenance"]["observations"]
+        self.assertEqual(provenance["sha256"], self.metadata["sha256"])
+        self.assertEqual(provenance["partition_sha256"], split["partitions"]["training"]["sha256"])
+        self.assertNotIn("weight-holdout", report["output"]["by_event"])
+
+        await call("jarvis_freeze_training", training_run_id=report["run_id"])
+        holdout = await call("jarvis_run_study", **args, partition="holdout")
+        self.assertEqual(holdout["output"]["training_run_id"], report["run_id"])
+        self.assertEqual(list(holdout["output"]["by_event"]), ["weight-holdout"])
+        for arguments in ({"order_id": order_id, "rows": rows}, {**args, "rows": rows, "allow_unverified_rows": True}):
+            denied = await client.call_tool("jarvis_run_study", arguments)
+            self.assertTrue(denied.is_error)
+            self.assertIn("splitting", denied.content[0].text)
 
 
 if __name__ == "__main__":

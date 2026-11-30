@@ -1,0 +1,63 @@
+"""Prepare a verified recipe candidate against a saved idea and synthetic partition."""
+from hashlib import sha256
+import re
+
+from . import datasets, engineering, profiles, study
+from .store import digest, read
+
+
+def prepare(root, db, profile, recipe_path, dataset_id, files, check):
+    if "profile_id" not in profile:
+        raise ValueError("Select an exact saved idea profile and revision.")
+    draft = profiles.frame(profile)
+    if draft["readiness"] != "review":
+        raise ValueError("Resolve the research choices before generating a recipe: "
+                         + " ".join(draft["brief"]["open_questions"]))
+
+    recipe_dir = root / "recipes"
+    path = (recipe_dir / recipe_path).resolve()
+    if path.parent != recipe_dir or path.suffix != ".json":
+        raise ValueError("Select a recipe JSON file under factories/recipes.")
+    configuration_text = path.read_text(encoding="utf-8")
+    config = read(path)
+    if not isinstance(config, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]*", str(config.get("id", ""))):
+        raise ValueError("Supply a recipe configuration with a stable ID.")
+    outputs = config.get("outputs")
+    if not isinstance(outputs, list) or not outputs or not all(isinstance(item, str) and item.strip() for item in outputs):
+        raise ValueError("Record the recipe outputs in its configuration.")
+    method = profiles.bind_method(config)
+    spec = {**profile["research"], "analysis_method": method}
+    readiness = profiles.execution_readiness(spec)
+    if readiness != "ready":
+        raise ValueError("The candidate must bind to an installed module and implement the profile's measure and benchmark. "
+                         + readiness)
+    module = recipe_dir / (method["module"] + ".py")
+    source = module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
+    catalog = datasets.registry(root)
+    if catalog.get(dataset_id, {}).get("evidence") != "synthetic":
+        raise ValueError("Verify a candidate using a registered synthetic observation dataset.")
+    record = datasets.require_split(db, catalog, dataset_id, "observations")
+    if method.get("session_column") and method["session_column"] != record["rule"]["date_column"]:
+        raise ValueError("Use the candidate's session column for the verification split.")
+    partition = record["partitions"]["training"]
+    rows = datasets.partition_rows(db, partition)
+    brief = {**draft["brief"], "analysis_method": method}
+    synthetic_order = {"approved": brief, "brief_sha256": digest(brief), "analysis_method": method,
+                       "question": brief["question"], "unit": spec["unit"], "risk": spec["risk"],
+                       "data_decisions": ["Synthetic training verification"]}
+    result = study.analyze(synthetic_order, rows)
+
+    repo = root.parent
+    selected = [path.relative_to(repo).as_posix(), module.relative_to(repo).as_posix(), *files]
+    change = engineering.collect_change(repo, selected, check)
+    verified = engineering.verify_change(repo, change)
+    if path.read_text(encoding="utf-8") != configuration_text or module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8") != source:
+        raise ValueError("The recipe changed during verification. Review the current recipe.")
+    return {**verified, "profile_id": profile["profile_id"], "revision": profile["revision"],
+            "profile_sha256": profile["profile_sha256"], "implementation_requirements": spec["implementation_requirements"],
+            "configuration": config, "configuration_text": configuration_text,
+            "configuration_sha256": sha256(configuration_text.encode()).hexdigest(), "configuration_file": selected[0],
+            "implementation": source, "implementation_sha256": method["implementation_sha256"],
+            "implementation_file": selected[1], "patch_sha256": sha256(verified["patch"].encode()).hexdigest(),
+            "analysis_method": method, "synthetic_input": datasets.input_provenance(record["source"], partition),
+            "synthetic_result": result}

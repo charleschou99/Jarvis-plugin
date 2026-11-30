@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from kit.datasets import DEMO_CUTOFF
 from kit.engineering import CheckoutDirectory
 
 ROOT = Path(__file__).resolve().parent
@@ -36,6 +37,8 @@ def demo(profile, state, trace=False, env_file=None, *, research_only=False):
     approved = call("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
                     "--reviewer", FIXTURE_REVIEWER, env=env)
     order = call("order", "--approval", approved["run_id"], env=env)
+    for identifier in (f"synthetic-{case}-events", "synthetic-ledger", "synthetic-marks"):
+        call("split-dataset", identifier, "--training-through", DEMO_CUTOFF, env=env)
     report = call("study", order["run_id"], "--dataset-id", f"synthetic-{case}-events",
                   "--ledger-dataset-id", "synthetic-ledger", "--marks-dataset-id", "synthetic-marks", env=env)
     runs = {"discovery": discovery, "framing": draft, "approval": approved, "order": order, "study": report}

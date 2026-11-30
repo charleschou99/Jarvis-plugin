@@ -1,5 +1,8 @@
 """Approval records tied to the exact reviewed draft and brief hash."""
+from contextlib import closing
+from pathlib import Path
 import re
+import sqlite3
 
 from kit import research
 from kit.store import digest
@@ -29,3 +32,16 @@ def validate(request, stored):
     if fields != expected:
         raise ValueError("The stored approval differs from the exact reviewed draft.")
     return expected
+
+
+def require_current_review(state, draft_id):
+    path = Path(state).resolve() / "reviews.sqlite3"
+    if not path.is_file():
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)) as db:
+        stale = db.execute(
+            "SELECT 1 FROM reviews WHERE prior_id=? OR (draft_id=? AND status='changes_requested')",
+            (draft_id, draft_id),
+        ).fetchone()
+    if stale:
+        raise ValueError("This draft has requested changes or was superseded. Use the current revision.")

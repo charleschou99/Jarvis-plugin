@@ -295,6 +295,7 @@ class ProfileTests(unittest.TestCase):
         approval_id = journal.start("framing", "approve", draft_id, {"desk": context}, info)
         journal.finish(approval_id, "ok", {**approved, "draft_id": draft_id}, info, {"criteria": "approve/v1"})
         order = self.cli("order", "--approval", approval_id)
+        self.cli("split-dataset", "synthetic-equity-events", "--training-through", "2026-06-04")
         report = self.cli("study", order["run_id"], "--dataset-id", "synthetic-equity-events")
         self.assertEqual(report["status"], "ok")
         self.assertEqual(journal.get(draft_id)["output"], legacy)

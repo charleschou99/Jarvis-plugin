@@ -13,7 +13,8 @@ from review_queue import ReviewConflict
 
 UI_PORT = 8772
 TIMEOUT = 10
-REVIEW_PATH = re.compile(r"/review/([a-f0-9]{32})")
+REVIEW_PATH = re.compile(r"/review/([a-f0-9]{32})(/brief\.json)?")
+RECIPE_PATH = re.compile(r"/recipe-review/([a-f0-9]{32})(?:/(configuration\.json|implementation\.py|change\.diff))?")
 STYLE = """
 body{font:16px system-ui,sans-serif;color:#172327;background:#edf1ee;margin:0}
 main{max-width:760px;margin:auto;padding:32px 20px}
@@ -42,12 +43,14 @@ class LocalHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    def send(self, status, content, media_type):
+    def send(self, status, content, media_type, fingerprint=None):
         body = content.encode()
         self.send_response(status)
         self.send_header("Content-Type", media_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if fingerprint:
+            self.send_header("X-Jarvis-Artifact-SHA256", fingerprint)
         self.send_header("X-Content-Type-Options", "nosniff")
         # Keep native same-origin form POSTs from sending an opaque Origin.
         self.send_header("Referrer-Policy", "same-origin")
@@ -159,6 +162,10 @@ def review_page(data, csrf, canonical, reviewer, error=None):
         )
     if data["feedback"]:
         decision = f'<section><h2>Requested changes</h2><p>{display(data["feedback"])}</p></section>'
+    if data["status"] == "superseded":
+        successor = escape(data["successor_id"])
+        decision += (f'<section><h2>Superseded draft</h2><p><a href="/review/{successor}">'
+                     f'Open the current revision <code>{successor}</code></a></p></section>')
     if data["status"] == "approved":
         decision = '<section><h2>Approval recorded</h2><p>Return to your Jarvis chat to continue the study.</p></section>'
     status = escape(data["status"].replace("_", " ").capitalize())
@@ -168,12 +175,36 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                 f'<p>Draft <code>{escape(request["draft_id"])}</code></p>{error_banner}'
                 f'<section><h2>Stored brief</h2><dl>{fields}</dl>'
                 f'<p>SHA-256 <code>{escape(request["brief_sha256"])}</code></p>'
+                f'<p><a href="/review/{escape(request["draft_id"])}/brief.json">Open exact brief JSON</a></p>'
                 f'<details><summary>Source and draft details</summary><dl>{provenance}</dl></details>'
                 f'<details><summary>Exact canonical brief</summary><pre>{escape(canonical(brief))}</pre></details></section>'
                 f'{previous}{decision}')
 
 
-def reviewer_handler(load_review, decide, reviewer, check_request, canonical):
+def recipe_review_page(run_id, recipe, canonical):
+    prefix = f"/recipe-review/{run_id}"
+    configuration = escape(recipe["configuration_text"])
+    implementation = escape(recipe["implementation"])
+    change = escape(recipe["patch"])
+    result = escape(canonical(recipe["synthetic_result"]))
+    return page("Review analysis recipe",
+                f'<h1>Review analysis recipe</h1><p>Verification run <code>{run_id}</code></p>'
+                f'<p>Research idea <code>{escape(recipe["profile_id"])}</code> · revision {recipe["revision"]} '
+                f'· SHA-256 <code>{escape(recipe["profile_sha256"])}</code></p>'
+                f'<section><h2>Recipe configuration</h2><p><a href="{prefix}/configuration.json">'
+                f'{escape(recipe["configuration_file"])}</a></p>'
+                f'<p>SHA-256 <code>{escape(recipe["configuration_sha256"])}</code></p><pre>{configuration}</pre></section>'
+                f'<section><h2>Implementation</h2><p><a href="{prefix}/implementation.py">'
+                f'{escape(recipe["implementation_file"])}</a></p>'
+                f'<p>SHA-256 <code>{escape(recipe["implementation_sha256"])}</code></p>'
+                f'<details><summary>View source</summary><pre>{implementation}</pre></details></section>'
+                f'<section><h2>Verified change</h2><p><a href="{prefix}/change.diff">Open exact diff</a></p>'
+                f'<p>SHA-256 <code>{escape(recipe["patch_sha256"])}</code></p>'
+                f'<details><summary>View diff</summary><pre>{change}</pre></details></section>'
+                f'<section><h2>Synthetic training result</h2><pre>{result}</pre></section>')
+
+
+def reviewer_handler(load_review, decide, reviewer, check_request, canonical, load_recipe):
     csrf_key = secrets.token_bytes(32)
 
     def csrf(draft_id, fingerprint):
@@ -196,14 +227,31 @@ def reviewer_handler(load_review, decide, reviewer, check_request, canonical):
                 if self.path == "/" and not post:
                     self.send(200, page("Jarvis review", "<h1>Jarvis review</h1><p>Open the review link from your Jarvis chat on this computer.</p>"), "text/html")
                     return
+                recipe_match = RECIPE_PATH.fullmatch(self.path)
+                if recipe_match and not post:
+                    run_id, filename = recipe_match.groups()
+                    recipe = load_recipe(run_id)
+                    if filename == "configuration.json":
+                        self.send(200, recipe["configuration_text"], "application/json", recipe["configuration_sha256"])
+                    elif filename == "implementation.py":
+                        self.send(200, recipe["implementation"], "text/plain", recipe["implementation_sha256"])
+                    elif filename == "change.diff":
+                        self.send(200, recipe["patch"], "text/plain", recipe["patch_sha256"])
+                    else:
+                        self.send(200, recipe_review_page(run_id, recipe, canonical), "text/html",
+                                  recipe["configuration_sha256"])
+                    return
                 match = REVIEW_PATH.fullmatch(self.path)
-                if not match:
+                if not match or (post and match[2]):
                     raise LookupError("Review link not found.")
                 draft_id = match[1]
                 data = load_review(draft_id)
                 request = check_request(draft_id, data["request"])
                 if request != data["request"]:
                     raise ValueError("The review request is for a different draft.")
+                if match[2]:
+                    self.send(200, canonical(request["brief"]), "application/json", request["brief_sha256"])
+                    return
                 token = csrf(draft_id, request["brief_sha256"])
                 if post:
                     values = parse_qs(self.body("application/x-www-form-urlencoded", 32 * 1024),
@@ -228,7 +276,7 @@ def reviewer_handler(load_review, decide, reviewer, check_request, canonical):
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     return
-                self.send(200, review_page(data, token, canonical, reviewer), "text/html")
+                self.send(200, review_page(data, token, canonical, reviewer), "text/html", request["brief_sha256"])
             except (PermissionError, LookupError, ReviewConflict, ValueError) as exc:
                 status = (403 if isinstance(exc, PermissionError) else 404 if isinstance(exc, LookupError)
                           else 409 if isinstance(exc, ReviewConflict) else 400)

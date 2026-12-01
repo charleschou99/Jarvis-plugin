@@ -8,10 +8,14 @@ import os
 from pathlib import Path
 import re
 
+from . import presence
 from .store import digest, encode, now, read
 
 
 KINDS = ("observations", "ledger", "marks")
+EVIDENCE_LABELS = ("synthetic", "operator_registered", "live")
+EVIDENCE_ERROR = "Set evidence to one of: synthetic, operator_registered, live."
+EXAMPLES_DIR = Path(__file__).resolve().parents[1] / "examples"
 EXAMPLES = {
     "synthetic-index-events": ("observations", "index-events-split.csv",
                                "806370f1c8d479eaf9019c5b594976c24b5edf8701189328732515a7ba814fce"),
@@ -45,13 +49,13 @@ def registry(root):
         if identifier.startswith("synthetic-") or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", identifier):
             raise ValueError("Invalid or reserved dataset ID.")
         fields = {"kind", "path", "source", "version", "sha256"}
-        if (not isinstance(entry, dict) or set(entry) - {"evidence"} != fields
-                or entry.get("evidence", "synthetic") != "synthetic"
+        if not isinstance(entry, dict) or entry.get("evidence") not in EVIDENCE_LABELS:
+            raise ValueError(EVIDENCE_ERROR)
+        if (set(entry) != fields | {"evidence"}
                 or not all(isinstance(entry[field], str) and entry[field].strip() for field in fields)
                 or entry["kind"] not in KINDS or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
             raise ValueError(f"Invalid snapshot metadata for dataset {identifier}.")
-        datasets[identifier] = {**entry, "path": manifest.parent / entry["path"],
-                                "evidence": entry.get("evidence", "operator_registered")}
+        datasets[identifier] = {**entry, "path": manifest.parent / entry["path"], "evidence": entry["evidence"]}
     return datasets
 
 
@@ -110,7 +114,7 @@ def split(db, catalog, identifier, date_column, cutoff):
         if existing:
             if existing["source"] != source or existing["rule"] != rule:
                 raise ValueError("This snapshot already has an immutable split. Use its recorded rule and source.")
-            return existing
+            return published(existing)
         columns, rows = snapshot(catalog, identifier)
         if date_column not in columns:
             raise ValueError(f"The split column {date_column!r} is missing from the snapshot.")
@@ -123,15 +127,49 @@ def split(db, catalog, identifier, date_column, cutoff):
             sessions[role].add(session)
         if not all(grouped.values()):
             raise ValueError("The cutoff must leave at least one session in both training and holdout.")
-        record = {"source": source, "rule": rule, "created": now(), "partitions": {}}
-        for role, selected in grouped.items():
-            fingerprint = digest(selected)
-            partition_id = digest({"source": source, "rule": rule, "role": role, "sha256": fingerprint})
-            record["partitions"][role] = {"partition_id": partition_id, "sha256": fingerprint,
-                                          "row_count": len(selected), "session_count": len(sessions[role])}
-            db.db.execute("INSERT INTO dataset_partitions VALUES (?, ?)", (partition_id, encode(selected)))
+        training = grouped["training"]
+        fingerprint = digest(training)
+        partition_id = digest({"source": source, "rule": rule, "role": "training", "sha256": fingerprint})
+        training_meta = {"partition_id": partition_id, "sha256": fingerprint,
+                         "row_count": len(training), "session_count": len(sessions["training"])}
+        holdout = grouped["holdout"]
+        holdout_fingerprint = digest(holdout)
+        sealed = {
+            "source": source, "rule": rule, "rows": holdout,
+            "partition": {"partition_id": digest({"source": source, "rule": rule, "role": "holdout",
+                                                  "sha256": holdout_fingerprint}),
+                          "sha256": holdout_fingerprint, "row_count": len(holdout),
+                          "session_count": len(sessions["holdout"])},
+        }
+        directory = journal_directory(db)
+        presence.refuse_key_in_state(directory)
+        seal_path = directory / "seals" / f"{identifier}.bin"
+        presence.durable_write(seal_path, presence.frame(presence.seal(encode(sealed).encode())))
+        record = {"source": source, "rule": rule, "created": now(), "holdout_sealed": True,
+                  "partitions": {"training": training_meta}}
+        db.db.execute("INSERT INTO dataset_partitions VALUES (?, ?)", (partition_id, encode(training)))
         db.db.execute("INSERT INTO dataset_splits VALUES (?, ?)", (identifier, encode(record)))
-    return record
+    release_source(catalog[identifier]["path"])
+    return published(record)
+
+
+def journal_directory(db):
+    located = db.db.execute("PRAGMA database_list").fetchone()
+    return Path(located[2]).resolve().parent
+
+
+def release_source(path):
+    """Move a workspace snapshot out of reach. Packaged examples stay installed."""
+    resolved = Path(path).resolve()
+    try:
+        resolved.relative_to(EXAMPLES_DIR.resolve())
+    except ValueError:
+        resolved.unlink(missing_ok=True)
+
+
+def published(record):
+    partitions = {key: value for key, value in (record.get("partitions") or {}).items() if key == "training"}
+    return {**record, "partitions": partitions}
 
 
 def split_record(db, identifier):
@@ -154,6 +192,25 @@ def require_split(db, catalog, identifier, kind):
 def input_provenance(source, partition):
     return {**source, **{key: value for key, value in partition.items() if key != "sha256"},
             "partition_sha256": partition["sha256"]}
+
+
+def unseal_holdout(db, identifier):
+    if frozen_training(db, identifier) is None:
+        raise ValueError("Freeze a successful training run for this work order and these exact inputs before holdout.")
+    record = split_record(db, identifier)
+    if not record or not record.get("holdout_sealed"):
+        raise ValueError("The sealed holdout is unavailable.")
+    path = journal_directory(db) / "seals" / f"{identifier}.bin"
+    try:
+        payload = json.loads(presence.open_seal(presence.read_frame(path.read_bytes())).decode())
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("The sealed holdout is incomplete or was not durably committed.") from exc
+    rows, partition = payload.get("rows"), payload.get("partition")
+    if (payload.get("source") != record["source"] or payload.get("rule") != record["rule"]
+            or not isinstance(rows, list) or not isinstance(partition, dict)
+            or digest(rows) != partition.get("sha256")):
+        raise ValueError("The sealed holdout does not match the recorded split.")
+    return rows, partition
 
 
 def partition_rows(db, partition):

@@ -50,8 +50,9 @@ mcp = MCPServer("Jarvis", version="0.4.0", instructions=(
     "For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
-    "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "
-    "Pass the displayed draft ID and brief hash. A changed brief needs a new approval. "
+    "Show the exact brief and its hash. Do not bind approval: jarvis_approve_brief, the review page, "
+    "and approve --hash cannot. The researcher binds it with assert-presence, which asks the presence "
+    "helper to sign that staged hash. A changed brief needs a new signature. "
     "Use jarvis_request_changes to record review feedback, and read review status before proceeding. "
     "Use server-resolved dataset IDs for studies. "
     "Treat synthetic studies as demonstrations."
@@ -329,9 +330,11 @@ def decide_review(draft_id: str, decision: dict) -> dict:
         except LookupError:
             queue.submit(stored_review_request(draft_id))
 
-        def record(draft, fingerprint, reviewer):
-            return factory("approve", draft, "--hash", fingerprint, "--reviewer", reviewer,
-                           timeout=8)["run_id"]
+        def record(_draft, _fingerprint, _reviewer):
+            raise ValueError(
+                "This command cannot bind approval. A platform authenticator signature "
+                "over the staged brief hash is required."
+            )
 
         result = queue.decide(draft_id, decision, stored_review_request, approval.validate, record)
         return review_result(result, stored_review_request(draft_id))
@@ -342,17 +345,36 @@ def decide_review(draft_id: str, decision: dict) -> dict:
 @mcp.tool(annotations=WRITE)
 def jarvis_approve_brief(draft_id: RunId, brief_sha256: BriefHash,
                         reviewer: str = "Researcher") -> dict[str, Any]:
-    """Record approval of the displayed brief only after the researcher explicitly agrees.
+    """Check the displayed brief. This tool cannot bind approval.
 
     Use the exact displayed draft ID and hash. Never infer approval from a request to
-    draft or revise a brief. The reviewer name is a label, not an authenticated identity.
+    draft or revise a brief. Binding requires assert-presence and the presence helper.
     """
-    approval, _ = approval_helpers()
+    approval_module, _store = approval_helpers()
     try:
-        approval.record(stored_review_request(draft_id), brief_sha256, reviewer)
+        approval_module.require_current_review(state_dir(), draft_id)
+        approval_module.record(stored_review_request(draft_id), brief_sha256, reviewer)
     except (LookupError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    return decide_review(draft_id, {"brief_sha256": brief_sha256, "reviewer": reviewer})
+    raise ToolError(
+        "This tool cannot bind approval. A platform authenticator signature "
+        "over the staged brief hash is required."
+    )
+
+
+def record_signed_review(draft_id, reviewer):
+    """Point the queue at a helper-signed receipt. This does not create the signature."""
+    queue = ReviewQueue(state_dir())
+    if not queue.path.is_file():
+        return None
+    approval_module, _store = approval_helpers()
+
+    def refuse_import(*_args):
+        raise ValueError("The review page cannot bind approval.")
+
+    return queue.decide(draft_id, {"brief_sha256": stored_review_request(draft_id)["brief_sha256"],
+                                   "reviewer": reviewer}, stored_review_request, approval_module.validate,
+                        refuse_import)
 
 
 @mcp.tool(annotations=WRITE)
@@ -532,9 +554,9 @@ def jarvis_frame_brief(
         except (ToolError, OSError, sqlite3.Error) as exc:
             result["review_error"] = str(exc)
         result["researcher_next_step"] = (
-            "Review the exact brief and explicitly approve it in chat, or use the local review page. "
-            "After approval, record the displayed draft ID and hash with jarvis_approve_brief. "
-            "Changes require a new draft and a fresh approval."
+            "Review the exact brief and hash. Approval is bound only by a platform authenticator "
+            "signature from assert-presence for this draft. jarvis_approve_brief, approve --hash, and "
+            "the review page cannot bind it. Changes require a new draft and a fresh signature."
         )
     return result
 
@@ -614,21 +636,31 @@ def main():
     recipe.add_argument("--dataset-id", required=True)
     recipe.add_argument("--file", action="append", default=[])
     recipe.add_argument("--check", required=True, help="Trusted verification command as a JSON argument array")
-    approval = commands.add_parser("approve", help="Approve the exact reviewed brief")
+    approval = commands.add_parser("approve", help="Cannot bind approval; checks the displayed hash only")
     approval.add_argument("run_id")
     approval.add_argument("--hash", required=True, help="brief_sha256 from the reviewed draft")
     approval.add_argument("--reviewer", default="Researcher")
+    presence = commands.add_parser("assert-presence", help="Bind approval with the platform authenticator")
+    presence.add_argument("run_id")
+    presence.add_argument("--reviewer", default="Researcher")
     from review_http import UI_PORT
 
     ui = commands.add_parser("review-ui", help="Open the local browser review app")
     ui.add_argument("--reviewer", default="Researcher")
     ui.add_argument("--port", type=int, default=UI_PORT)
     args = parser.parse_args()
-    if args.command in ("review", "approve", "prepare-recipe"):
+    if args.command in ("review", "approve", "assert-presence", "prepare-recipe"):
         try:
             if args.command == "review":
                 result = factory("approval-request", args.run_id)
                 write_json_result(result, args.output)
+            elif args.command == "assert-presence":
+                result = factory("assert-presence", args.run_id, "--reviewer", args.reviewer)
+                try:
+                    record_signed_review(args.run_id, args.reviewer)
+                except LookupError:
+                    pass
+                write_json_result(result, None)
             elif args.command == "prepare-recipe":
                 files = [argument for filename in args.file for argument in ("--file", filename)]
                 result = factory("recipe-review", "--recipe", args.recipe, "--dataset-id", args.dataset_id,
@@ -637,7 +669,7 @@ def main():
             else:
                 result = jarvis_approve_brief(args.run_id, args.hash, args.reviewer)
                 write_json_result(result, None)
-        except (OSError, ValueError, ToolError) as error:
+        except (LookupError, OSError, ValueError, ToolError) as error:
             parser.exit(1, f"{error}\n")
     elif args.command:
         try:

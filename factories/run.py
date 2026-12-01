@@ -13,14 +13,15 @@ import subprocess
 import sys
 import uuid
 
-from kit import approval, datasets, engineering, lessons, profiles, recipe_review, research, study, trials
+from kit import approval, datasets, engineering, lessons, presence, profiles, recipe_review, research, study, trials
 from kit.cli_output import write_json_result
 from kit.store import Journal, clean, digest, encode, read
 from kit.telemetry import Trace, readback
 
 ROOT = Path(__file__).resolve().parent
 TRIALS = {"trial-discovery": "discovery", "trial-study": "study"}
-FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing", "order": "study",
+FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing",
+           "assert-presence": "framing", "order": "study",
            "study": "study", "engineering": "engineering", "recipe-review": "engineering", **TRIALS}
 
 
@@ -86,6 +87,9 @@ def parser():
     cmd = sub.add_parser("approve")
     cmd.add_argument("parent")
     cmd.add_argument("--hash", required=True, help="Hash of the reviewed brief")
+    cmd.add_argument("--reviewer", default="Researcher")
+    cmd = sub.add_parser("assert-presence", help="Bind approval with the platform authenticator")
+    cmd.add_argument("parent")
     cmd.add_argument("--reviewer", default="Researcher")
     cmd = sub.add_parser("approval-request", help="Display the exact stored brief for review")
     cmd.add_argument("draft_id")
@@ -211,8 +215,12 @@ def study_inputs(args, db, order):
             payload["fitted_parameters"] = training["fitted_parameters"]
     provenance = {}
     for kind, record in records.items():
-        partition = record["partitions"][args.partition]
-        payload["rows" if kind == "observations" else kind] = datasets.partition_rows(db, partition)
+        if args.partition == "holdout":
+            rows, partition = datasets.unseal_holdout(db, identifiers[kind])
+        else:
+            partition = record["partitions"]["training"]
+            rows = datasets.partition_rows(db, partition)
+        payload["rows" if kind == "observations" else kind] = rows
         provenance[kind] = {**datasets.input_provenance(record["source"], partition), "role": args.partition,
                             "training_through": record["rule"]["training_through"]}
     if args.partition == "holdout" and method.get("prior_session_reference") is True:
@@ -270,7 +278,11 @@ def execute(args, db, desk, trace, payload):
     if action == "approve":
         approval.require_current_review(args.state, args.parent)
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
-        return approval.record(request, args.hash, args.reviewer, saved_profile(args, db, request))
+        profile = saved_profile(args, db, request)
+        if not getattr(args, "presence_bind", False):
+            approval.stage(request, args.hash, args.reviewer, profile)
+            raise ValueError(presence.CANNOT_BIND)
+        return approval.bind(args.state, request, args.reviewer, profile)
     if action == "order":
         if args.legacy_session:
             return legacy_order(args.legacy_session, desk)
@@ -630,6 +642,13 @@ def main(argv=None):
             result = lessons.get_lesson(db, args.lesson_id) if args.action == "show-lesson" else lessons.decide(db, args)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+        if args.action == "assert-presence":
+            args.presence_bind = True
+            prior = approval.find_valid(db, args.parent, args.reviewer)
+            if prior:
+                print(json.dumps(prior, ensure_ascii=False, indent=2))
+                return 0
+            args.action = "approve"
         if args.action in FACTORY:
             if args.action == "framing":
                 result, code = frame_once(args, db)

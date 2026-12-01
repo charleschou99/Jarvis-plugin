@@ -152,9 +152,10 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     if data["status"] == "pending" and request["readiness"] == "review":
         hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
         decision = (
-            f'<form method="post" autocomplete="off">{hidden}<h2>Approve this brief</h2>'
-            '<p>Approve the exact brief shown above.</p>'
-            '<button class="primary" name="action" value="approve">Approve</button></form>'
+            f'<section><h2>Approval is not bound here</h2>'
+            '<p>This page cannot bind approval. Run <code>assert-presence</code> for this draft on this computer. '
+            'The signature is this user on this machine. A same-user program can still invoke the authenticator '
+            'or replace the helper.</p></section>'
             f'<form method="post">{hidden}<h2>Request changes</h2>'
             '<label for="feedback">What needs to change?</label>'
             '<textarea id="feedback" name="feedback" required maxlength="4000" rows="4"></textarea>'
@@ -264,9 +265,11 @@ def reviewer_handler(load_review, decide, reviewer, check_request, canonical, lo
                     if data["status"] != "pending" or request["readiness"] != "review":
                         raise ReviewConflict("This review is no longer ready for a decision.")
                     decision = {"brief_sha256": request["brief_sha256"]}
-                    if form.get("action") == "approve" and set(form) == {"action", "csrf"}:
-                        decision["reviewer"] = reviewer
-                    elif form.get("action") == "change" and set(form) == {"action", "csrf", "feedback"}:
+                    if form.get("action") == "approve":
+                        raise ReviewConflict(
+                            "This page cannot bind approval. A platform authenticator signature is required."
+                        )
+                    if form.get("action") == "change" and set(form) == {"action", "csrf", "feedback"}:
                         decision["feedback"] = form["feedback"]
                     else:
                         raise ValueError("Choose a review decision.")

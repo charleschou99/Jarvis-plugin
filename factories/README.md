@@ -54,21 +54,23 @@ Inspect the stored brief and its hash:
 uv run --script run.py approval-request FRAMING_ID
 ```
 
-After reviewing the full brief, record your decision using the displayed hash:
+`approve --hash` does not bind a receipt. Bind the staged hash with the presence helper:
 
 ```shell
-uv run --script run.py approve FRAMING_ID --hash BRIEF_SHA256 --reviewer "Research reviewer"
+uv run --script run.py assert-presence FRAMING_ID --reviewer "Research reviewer"
 ```
 
-The returned run ID is the approval ID. The reviewer label defaults to `Researcher`. Work-order creation and Study recheck the recorded approval against the exact draft and reconstruct the order using the approved profile snapshot. A changed brief or profile requires a fresh approval. Open questions must be resolved before approval.
+The returned run ID is the approval ID. The reviewer label defaults to `Researcher` and names this user on this machine, not a different person. Work-order creation and Study accept only a helper signature for that exact draft and hash. A changed brief or profile requires a fresh signature. Open questions must be resolved before signing.
 
-Approval is a personal workflow checkpoint and does not authenticate reviewer identity. No signing keys or reviewer registry are required. Existing records remain readable; historical certificates are retained as evidence but no longer verified. Previously signed approvals remain usable when their draft and hash match.
+The private key stays in the presence helper, outside the journal directory. Set `JARVIS_PRESENCE_HOME` to choose that directory. Set `JARVIS_AUTHENTICATOR=windows-hello` on Windows to use Windows Hello for this same user. A same-user program can still invoke the helper or replace it. An in-process signature, a terminal prompt, or a raw journal insert fails the signature check. Historical certificates can remain beside a valid signature; they are not themselves approval.
 
 ## Resolve study snapshots
 
-Set `JARVIS_DATASETS_FILE` to the absolute path of an operator-controlled JSON object that maps dataset IDs to snapshots. Each entry contains `kind` (`observations`, `ledger`, or `marks`), `source`, `version`, `path`, and lowercase `sha256`. Use an absolute CSV path or a path relative to the registry file. Compute the hash with `Get-FileHash -Algorithm SHA256 -LiteralPath snapshot.csv` in PowerShell or `sha256sum snapshot.csv` in a POSIX shell. Store the digest in lowercase and use a new ID for a new version. Retain the old CSV and registry entry so the same order and dataset IDs can be rerun.
+Set `JARVIS_DATASETS_FILE` to the absolute path of an operator-controlled JSON object that maps dataset IDs to snapshots. Each entry contains `kind` (`observations`, `ledger`, or `marks`), `source`, `version`, `path`, lowercase `sha256`, and `evidence`. `evidence` is required and must be `synthetic`, `operator_registered`, or `live`. Jarvis does not default or rename it, and study provenance reports that same label. Use an absolute CSV path or a path relative to the registry file. Compute the hash with `Get-FileHash -Algorithm SHA256 -LiteralPath snapshot.csv` in PowerShell or `sha256sum snapshot.csv` in a POSIX shell. Store the digest in lowercase and use a new ID for a new version.
 
-Run `python run.py list-datasets` to display source metadata. Use `python run.py split-dataset DATASET_ID --training-through YYYY-MM-DD` before examining results. The split key defaults to `date` and can be set with `--date-column`. Run Study with `--dataset-id OBSERVATIONS_ID` and, if needed, both `--ledger-dataset-id LEDGER_ID` and `--marks-dataset-id MARKS_ID`. The report records the source and partition hashes in `output.input_provenance`. Use `python run.py freeze-training TRAINING_RUN_ID` once training choices are final. Run the same order and input IDs with `--partition holdout`. The bundled demo command records its predefined splits before running the study. Bundled CSV hashes use LF newlines and operator snapshots use the hash of the file's exact bytes.
+Run `python run.py list-datasets` to display source metadata. Use `python run.py split-dataset DATASET_ID --training-through YYYY-MM-DD` before examining results. The split key defaults to `date` and can be set with `--date-column`. The journal and the returned record keep the training partition only. Holdout rows, counts, session counts, and hashes are sealed by the presence helper and are not readable until a freeze. The registered source file is removed from the workspace so the public cutoff plus leftover source bytes cannot rebuild the holdout. Packaged example CSVs stay in the installation. The seal is written with a temporary file, fsync, and rename. The sealing key is not stored beside that file.
+
+Run Study with `--dataset-id OBSERVATIONS_ID` and, if needed, both `--ledger-dataset-id LEDGER_ID` and `--marks-dataset-id MARKS_ID`. The report records the source and training partition hashes in `output.input_provenance`, including the registered evidence label. Use `python run.py freeze-training TRAINING_RUN_ID` once training choices are final. Run the same order and input IDs with `--partition holdout`. Unseal goes through the helper only after that freeze. The bundled demo command records its predefined splits before running the study. Bundled CSV hashes use LF newlines and operator snapshots use the hash of the file's exact bytes.
 
 ## Langfuse per factory
 

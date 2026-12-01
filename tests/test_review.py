@@ -6,6 +6,8 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import re
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -49,13 +51,28 @@ class ReviewTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory(prefix="Jarvis review test ")
         self.addCleanup(temporary.cleanup)
-        self.state = Path(temporary.name) / "journal"
+        root = Path(temporary.name)
+        self.state = root / "journal"
+        self.presence = root / "presence-home"
         env = {key: value for key, value in os.environ.items() if not key.startswith("JARVIS_")}
         env["JARVIS_STATE_DIR"] = str(self.state)
+        env["JARVIS_PRESENCE_HOME"] = str(self.presence)
         patcher = patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.original = jarvis_get_example()["request"]
+
+    def bind(self, draft_id, reviewer="Researcher", success=True):
+        result = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "server.py"),
+             "assert-presence", draft_id, "--reviewer", reviewer],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        if not success:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            return result.stderr
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
 
     def frame(self, request=None, **kwargs):
         return jarvis_frame_brief(ResearchRequest(**(request or self.original)), **kwargs)
@@ -131,21 +148,25 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(http_call(port, path, body=urlencode({"action": "approve", "csrf": csrf}), headers=headers)[0], 403)
             csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page)[1]
             approve_form = {"action": "approve", "csrf": csrf}
-            self.assertEqual(http_call(port, path, body=urlencode(approve_form), headers=headers)[0], 303)
+            self.assertEqual(http_call(port, path, body=urlencode(approve_form), headers=headers)[0], 409)
+            self.assertEqual(jarvis_review_status(revision)["status"], "pending")
+            self.assertIn("cannot bind approval", http_call(port, path, body=urlencode(approve_form), headers=headers)[1])
+            bound = self.bind(revision, reviewer)
             self.assertIn("Return to your Jarvis chat", http_call(port, path)[1])
             approved = jarvis_review_status(revision)
             self.assertEqual(approved["status"], "approved")
+            self.assertEqual(approved["approval_id"], bound["run_id"])
 
             # Recover a journal commit if the process stopped before updating the queue.
             with closing(sqlite3.connect(queue.path)) as db, db:
                 db.execute("UPDATE reviews SET status='pending', approval_id=NULL WHERE draft_id=?", (revision,))
             with ThreadPoolExecutor(max_workers=2) as pool:
-                retries = list(pool.map(lambda _: jarvis_approve_brief(
-                    revision, second["output"]["brief_sha256"], reviewer), range(2)))
-            self.assertEqual({item["approval_id"] for item in retries}, {approved["approval_id"]})
+                retries = list(pool.map(lambda _: self.bind(revision, reviewer), range(2)))
+            self.assertEqual({item["run_id"] for item in retries}, {approved["approval_id"]})
             self.assertCountEqual([run["action"] for run in jarvis_list_runs()["runs"]], ["framing", "framing", "approve"])
-            with self.assertRaisesRegex(ToolError, "different reviewer"):
+            with self.assertRaisesRegex(ToolError, "cannot bind"):
                 jarvis_approve_brief(revision, second["output"]["brief_sha256"], "Someone else")
+            self.assertIn("different reviewer", self.bind(revision, "Someone else", success=False))
 
             with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db, db:
                 row = db.execute("SELECT output FROM runs WHERE id=?", (approved["approval_id"],)).fetchone()[0]
@@ -184,8 +205,12 @@ class ReviewTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "hash"):
             jarvis_approve_brief(revised["run_id"], fingerprint)
         self.assertEqual(jarvis_review_status(revised["run_id"])["status"], "pending")
-        approved = jarvis_approve_brief(revised["run_id"], revised["output"]["brief_sha256"])
-        self.assertEqual(approved["status"], "approved")
+        with self.assertRaisesRegex(ToolError, "cannot bind"):
+            jarvis_approve_brief(revised["run_id"], revised["output"]["brief_sha256"])
+        self.assertEqual(jarvis_review_status(revised["run_id"])["status"], "pending")
+        approved = self.bind(revised["run_id"])
+        self.assertEqual(jarvis_review_status(revised["run_id"])["status"], "approved")
+        self.assertEqual(jarvis_review_status(revised["run_id"])["approval_id"], approved["run_id"])
         with self.assertRaisesRegex(ToolError, "already has a decision"):
             jarvis_request_changes(revised["run_id"], revised["output"]["brief_sha256"], "Too late.")
         partial = self.frame({"question": "Which measure should we use?"})

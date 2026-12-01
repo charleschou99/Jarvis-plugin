@@ -16,7 +16,7 @@ Set-Location Jarvis-plugin
 uv run --script factories/demo_factories.py --research-only
 ```
 
-The offline demo replays discovery, frames a brief, records an explicit synthetic approval and runs the registered synthetic index-options study. Under `study.output`, expect four matched pairs, a mean excess change of −0.275 IV points and input provenance marked `synthetic`. The temporary journal is removed at the end. Choose `--profile equity-events` for the equity example or use `--state PATH` to retain a journal in a dedicated demo directory. Synthetic approvals are for demonstrations only.
+The offline demo replays discovery, frames a brief, asks the presence helper to sign that staged hash, and runs the registered synthetic index-options study. Under `study.output`, expect four matched pairs, a mean excess change of −0.275 IV points and input provenance marked `synthetic`. The temporary journal is removed at the end. Choose `--profile equity-events` for the equity example or use `--state PATH` to retain a journal in a dedicated demo directory. The demo signature is this user on this machine. A same-user program can still invoke the helper or replace it.
 
 ## Install
 
@@ -33,30 +33,25 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 ## Run a study from chat
 
 1. In a connected chat, ask **“Use Jarvis to load the synthetic index-options example and draft its research brief. Show me the exact brief and its hash.”** You can also choose the `equity-events` topic.
-2. Read the exact brief and explicitly approve it in chat. Jarvis records your decision against that draft ID and hash. You can also request changes; a revised draft needs a fresh approval.
+2. Read the exact brief and bind it with `assert-presence` for that draft. Jarvis accepts only the presence helper's signature over that draft and hash. You can also request changes; a revised draft needs a fresh signature.
 3. Ask **“Record the example dataset's suggested split, create the work order for this approval, and show the training result by cohort with its limitations.”**
 
 ## Approve a research brief
 
-Chat approval needs no reviewer setup. After showing the full brief, the assistant waits for your explicit decision before calling `jarvis_approve_brief`. The journal records the reviewer label, draft ID, brief hash, and decision. Work orders and studies check that the approval still matches the stored brief.
+Framing stages a draft and its `brief_sha256`. `jarvis_approve_brief`, `approve --hash`, and the [local review page](docs/trusted-review.md) (including an HTTP POST to its approve action) do not bind a receipt. A work order accepts only a signature from the presence helper for that exact draft and hash.
 
-For a browser workflow, [start the local review page](docs/trusted-review.md). It supports **Approve**, **Request changes**, and comparison with the prior draft.
-
-To approve from a terminal, first inspect the stored brief:
+Inspect the stored brief, then bind it on this computer:
 
 ```powershell
 uv run --script server.py review DRAFT_ID
+uv run --script server.py assert-presence DRAFT_ID --reviewer "Research reviewer"
 ```
 
-After reviewing it, use the displayed `brief_sha256`:
+The reviewer label defaults to `Researcher`. It is a label for this user on this machine, not a different person. The helper signs with a key this Jarvis process cannot mint or copy. The private key is kept outside the journal directory and is not written beside the sealed holdout. Set `JARVIS_AUTHENTICATOR=windows-hello` on Windows to use Windows Hello as the platform authenticator for this same user. The portable helper is the default on every system.
 
-```powershell
-uv run --script server.py approve DRAFT_ID --hash BRIEF_SHA256 --reviewer "Research reviewer"
-```
+A same-user program can still invoke the authenticator API, or replace the same-user helper. A signature minted inside the Jarvis process, a terminal prompt, a loopback POST, or a raw insert into the journal does not verify and is not approval.
 
-The returned `approval_id` can be used to create a work order. The reviewer label defaults to `Researcher` when omitted. Approval is a workflow checkpoint; it does not authenticate the reviewer or prevent someone with write access to the app or journal from changing records.
-
-Existing journals and review history are retained. Previously signed approvals can be used as ordinary approval records when their draft and hash still match; their old certificates remain in the history. Reviewer key files, passwords, registries, and bridge configuration are no longer used. Stop any old review bridge or reviewer UI and restart the client to load the new tools.
+The review page can still request changes and compare a draft with its predecessor. A revised draft needs its own signature. Old certificates can remain in the history; they are not a signature.
 
 ## Set the Windows launch environment
 
@@ -78,7 +73,7 @@ Fully quit the desktop client, including its background process, then reopen it 
 - An installed analysis method takes its name and description from the module that runs it, so the brief and the review page show what will be calculated along with the idea's own measure, columns and benchmark. If that module changes after a profile is saved, for example in a Jarvis update, the work order reports that the method no longer matches its installed implementation. Save a new profile revision to bind the current implementation and approve its brief.
 - `jarvis_get_example` returns a built-in topic's synthetic request and observation dataset ID. `jarvis_list_datasets` returns registered snapshot metadata. `jarvis_replay_discovery` runs the included, fingerprinted Orion Index discovery replay.
 - `jarvis_discover` sends a dated source packet to the operator's configured model for a lead and a separate challenge. To work with the model in your current chat, ask it to apply the `idea-discovery` and `outsmart` guides.
-- `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` records explicit approval of its ID and hash; `jarvis_request_changes` records feedback. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.
+- `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` can check the displayed id and hash but cannot bind approval; `jarvis_request_changes` records feedback. Bind the staged hash with `assert-presence`. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that helper-signed approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.
 - `analysis-recipe` turns an idea profile's implementation requirements into a verified candidate. It records the configuration, module, diff, and synthetic verification in the journal. The built-in daily range-gap recipe shows the workflow.
 - `jarvis_list_runs` and `jarvis_get_run` retrieve recent work, evaluations and evidence fingerprints from the shared journal.
 
@@ -103,6 +98,7 @@ $jarvisCsv = (Resolve-Path .\event-observations.csv).Path
         version = '2026-11-25/v1'
         path = $jarvisCsv
         sha256 = (Get-FileHash -Algorithm SHA256 $jarvisCsv).Hash.ToLowerInvariant()
+        evidence = 'operator_registered'
     }
 } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 datasets.json
 $env:JARVIS_DATASETS_FILE = (Resolve-Path datasets.json).Path
@@ -114,9 +110,9 @@ For a personal Windows desktop installation, also save the dataset registry path
 [Environment]::SetEnvironmentVariable('JARVIS_DATASETS_FILE', $env:JARVIS_DATASETS_FILE, 'User')
 ```
 
-Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registry from agent writes. A verification fixture registered by the operator can use the optional `evidence: "synthetic"` field.
+Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registry from agent writes. Every snapshot must set `evidence` to `synthetic`, `operator_registered`, or `live`. Jarvis does not fill in or rename a missing label. Study provenance reports the label that was registered.
 
-1. Before exploring or calculating features, use `jarvis_split_dataset` with the dataset ID, the date column, and the inclusive `training_through` cutoff. Jarvis verifies the source hash and records the rule, counts and hashes of both partitions. Ledger and marks require their own splits at the same cutoff. For bundled paired-event examples, use the cutoff returned by `jarvis_get_example`.
+1. Before exploring or calculating features, use `jarvis_split_dataset` with the dataset ID, the date column, and the inclusive `training_through` cutoff. Jarvis verifies the source hash and records the training partition only. Holdout rows, counts, session counts, and hashes stay sealed until a freeze. The registered source file is removed from the workspace after the split; packaged example files stay in the installation. Ledger and marks require their own splits at the same cutoff. For bundled paired-event examples, use the cutoff returned by `jarvis_get_example`.
 2. Run the approved work order on the registered dataset ID. The default `training` run reads the stored training partition and reports both source and partition fingerprints in `output.input_provenance`. Existing inline or local CSV inputs need registration and a split before they can be used again.
 3. Once the researcher freezes the choices, call `jarvis_freeze_training` with the successful training run ID. Use the same work order and dataset IDs with `partition: "holdout"`. The freeze binds the input set in that journal to the selected training run and method.
 

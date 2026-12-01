@@ -1,6 +1,6 @@
 # Review a brief in the browser
 
-The optional review app runs on the same computer as Jarvis. It displays the stored brief, records approval or change feedback, and compares a revised draft with its predecessor. Chat approval is also available without starting this app.
+The optional review app runs on the same computer as Jarvis. It displays the stored brief, records change feedback, and compares a revised draft with its predecessor. It does not bind approval. Approval is a signature from the presence helper over the staged draft and hash.
 
 ## Start the review app
 
@@ -27,13 +27,15 @@ Restart the chat client after changing its launch environment. For a draft alrea
 
 1. Ask Jarvis to frame a brief. When it becomes pending, the configured review app opens the stored brief. If launching fails, use the exact link or the CLI action returned in chat.
 2. Read the stored question, benchmark, test, and observation window. The page identifies the exact draft and brief hash.
-3. Select **Approve**, or select **Request changes** and explain the revision needed.
-4. Return to chat and ask Jarvis to check review status. After changes are requested, Jarvis creates a new draft linked to the prior one. The new draft opens automatically and requires its own approval. The prior draft links to it and displays its superseded status.
-5. Once approved, ask Jarvis to create the work order and run the study. Checking status or clicking **Approve** does not start the study.
+3. Select **Request changes** and explain the revision needed, or bind the staged hash from a terminal with `assert-presence DRAFT_ID`. The page's approve action does not bind a receipt.
+4. Return to chat and ask Jarvis to check review status. After changes are requested, Jarvis creates a new draft linked to the prior one. The new draft opens automatically and requires its own signature. The prior draft links to it and displays its superseded status.
+5. Once the helper has signed that draft and hash, ask Jarvis to create the work order and run the study. Checking status does not start the study.
 
 A verified recipe opens its configuration, implementation and diff on the same review app. Each link is tied to the stored verification run and its hash. After accepting a recipe, review and explicitly approve the new brief that binds it.
 
-Approval records and earlier feedback stay in the journal and review queue. This is a personal workflow checkpoint, not an authenticated reviewer identity. The app uses loopback access and browser form checks; it does not require keys, passwords, a bridge process, or a separate device.
+Change requests stay in the review queue. A work order accepts only a helper signature for the exact staged draft and hash. The signing key belongs to this user on this machine. Windows Hello can be selected with `JARVIS_AUTHENTICATOR=windows-hello`; that is still this user, not a different person. The Jarvis process cannot mint or copy the private key, and the key is not stored beside the sealed holdout.
+
+A same-user program can still invoke the authenticator API, or replace the same-user helper. A loopback POST, a terminal prompt, an in-process signature, or a raw journal insert does not verify.
 
 ## Existing installations
 

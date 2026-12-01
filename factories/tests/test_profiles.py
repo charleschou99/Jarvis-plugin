@@ -4,6 +4,7 @@ from contextlib import closing, redirect_stdout, redirect_stderr
 from copy import deepcopy
 import io
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -23,7 +24,10 @@ class ProfileTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.state = Path(temp.name)
+        root = Path(temp.name)
+        self.state = root / "journal"
+        self.state.mkdir()
+        os.environ["JARVIS_PRESENCE_HOME"] = str(root / "presence-home")
         self.request = read(ROOT / "examples/equity-request.json")
 
     def cli(self, *args, success=True):
@@ -294,7 +298,11 @@ class ProfileTests(unittest.TestCase):
         journal.finish(draft_id, "ok", legacy, info, {"criteria": "framing/v1"})
         approval_id = journal.start("framing", "approve", draft_id, {"desk": context}, info)
         journal.finish(approval_id, "ok", {**approved, "draft_id": draft_id}, info, {"criteria": "approve/v1"})
-        order = self.cli("order", "--approval", approval_id)
+        refused = self.cli("order", "--approval", approval_id, success=False)
+        self.assertIn("signature", refused["output"]["error"])
+        self.assertEqual(journal.get(approval_id)["output"]["decision"], "approve")
+        signed = self.cli("assert-presence", draft_id)
+        order = self.cli("order", "--approval", signed["run_id"])
         self.cli("split-dataset", "synthetic-equity-events", "--training-through", "2026-06-04")
         report = self.cli("study", order["run_id"], "--dataset-id", "synthetic-equity-events")
         self.assertEqual(report["status"], "ok")

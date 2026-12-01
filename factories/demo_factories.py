@@ -34,8 +34,7 @@ def demo(profile, state, trace=False, env_file=None, *, research_only=False):
     selection = ["--from-run", discovery["run_id"], "--candidate", "alternative"] if case == "index" else []
     draft = call("framing", examples / (case + "-request.json"), *selection)
     env = {**os.environ, "JARVIS_DATASETS_FILE": ""}
-    approved = call("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
-                    "--reviewer", FIXTURE_REVIEWER, env=env)
+    approved = call("assert-presence", draft["run_id"], "--reviewer", FIXTURE_REVIEWER, env=env)
     order = call("order", "--approval", approved["run_id"], env=env)
     for identifier in (f"synthetic-{case}-events", "synthetic-ledger", "synthetic-marks"):
         call("split-dataset", identifier, "--training-through", DEMO_CUTOFF, env=env)

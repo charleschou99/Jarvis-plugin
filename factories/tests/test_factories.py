@@ -27,7 +27,9 @@ class FactoryTests(unittest.TestCase):
     def setUp(self):
         tmp = engineering.CheckoutDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = Path(tmp.name)
+        root = Path(tmp.name)
+        self.state = root / "journal"
+        os.environ["JARVIS_PRESENCE_HOME"] = str(root / "presence-home")
         self.journal = Journal(self.state)
         self.addCleanup(self.journal.db.close)
         self.ex = ROOT / "examples"
@@ -65,8 +67,7 @@ class FactoryTests(unittest.TestCase):
         stale = self.cli("approve", draft["run_id"], "--hash", "0" * 64,
                          "--reviewer", FIXTURE_REVIEWER, success=False)
         self.assertIn("hash", stale["output"]["error"])
-        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
-                            "--reviewer", FIXTURE_REVIEWER)
+        approved = self.cli("assert-presence", draft["run_id"], "--reviewer", FIXTURE_REVIEWER)
         order = self.cli("order", "--approval", approved["run_id"])
         bad = self.state / "bad.csv"
         bad.write_text((self.ex / "ledger-split.csv").read_text().replace("entry,12,2,0,0,10", "entry,12,-2,0,0,14"))
@@ -74,7 +75,8 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("unverified", denied["output"]["error"].lower())
         registry = self.state / "datasets.json"
         registry.write_text(json.dumps({"bad-ledger": {"kind": "ledger", "source": "Synthetic bad-fee test",
-            "version": "1", "path": bad.name, "sha256": sha256(bad.read_bytes()).hexdigest()}}), encoding="utf-8")
+            "version": "1", "path": bad.name, "sha256": sha256(bad.read_bytes()).hexdigest(),
+            "evidence": "synthetic"}}), encoding="utf-8")
         args = ("study", order["run_id"], "--dataset-id", "synthetic-index-events",
                 "--marks-dataset-id", "synthetic-marks", "--ledger-dataset-id")
         with patch.object(os, "environ", {**os.environ, "JARVIS_DATASETS_FILE": str(registry)}):
@@ -96,7 +98,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_range_gap_study_keeps_follow_up_inside_each_partition(self):
         draft = self.cli("framing", self.ex / "range-gap-request.json")
-        preliminary = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        preliminary = self.cli("assert-presence", draft["run_id"])
         order = self.cli("order", "--approval", preliminary["run_id"], success=False)
         self.assertIn("needs implementation", order["output"]["error"].lower())
         profile_id = draft["output"]["profile_id"]
@@ -106,7 +108,7 @@ class FactoryTests(unittest.TestCase):
         self.cli("--profile", profile_id, "revise-profile", changes, "--operation-id", "install-range-gap",
                  "--expected-revision", 1)
         draft = self.cli("--profile", profile_id, "--revision", 2, "framing")
-        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.cli("assert-presence", draft["run_id"])
         order = self.cli("order", "--approval", approval["run_id"])
         args = ("study", order["run_id"], "--dataset-id", "synthetic-range-gap")
         blocked = self.cli(*args, success=False)
@@ -114,7 +116,8 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("rows", self.journal.get(blocked["run_id"])["input"])
         split = self.cli("split-dataset", "synthetic-range-gap", "--training-through", "2026-06-04")
         self.assertEqual(split["partitions"]["training"]["session_count"], 4)
-        self.assertEqual(split["partitions"]["holdout"]["session_count"], 2)
+        self.assertNotIn("holdout", split["partitions"])
+        self.assertTrue(split["holdout_sealed"])
         with patch("kit.datasets.snapshot", side_effect=AssertionError("study reopened the raw snapshot")):
             training = self.cli(*args)
             early = self.cli(*args, "--partition", "holdout", success=False)
@@ -168,8 +171,9 @@ class FactoryTests(unittest.TestCase):
         draft = self.cli("framing", self.ex / "index-request.json")
         rejected = self.cli("order", "--approval", draft["run_id"], success=False)
         self.assertIn("approve", rejected["output"]["error"])
-        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approved = self.cli("assert-presence", draft["run_id"])
         self.assertNotIn("certificate", approved["output"])
+        self.assertIn("signature", approved["output"]["presence"])
         order = self.cli("order", "--approval", approved["run_id"])
         self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
         self.cli("study", order["run_id"], "--dataset-id", "synthetic-index-events")
@@ -198,9 +202,12 @@ class FactoryTests(unittest.TestCase):
         draft = self.cli("framing", self.ex / "index-request.json")
         other = self.cli("framing", self.ex / "index-request.json")
         request = self.cli("approval-request", draft["run_id"])
-        approved = approval.record(request, request["brief_sha256"], FIXTURE_REVIEWER)
-        with self.assertRaisesRegex(ValueError, "hash|exact reviewed draft"):
-            approval.validate(self.cli("approval-request", other["run_id"]), approved)
+        unsigned = approval.record(request, request["brief_sha256"], FIXTURE_REVIEWER)
+        with self.assertRaisesRegex(ValueError, "signature"):
+            approval.validate(request, unsigned)
+        signed = self.cli("assert-presence", draft["run_id"], "--reviewer", FIXTURE_REVIEWER)
+        with self.assertRaisesRegex(ValueError, "hash|exact reviewed draft|signature"):
+            approval.validate(self.cli("approval-request", other["run_id"]), signed["output"])
 
     def assert_failed_input(self, failed, parent, argument, value, trace_start=None):
         self.assertEqual(failed["status"], "failed")
@@ -273,7 +280,7 @@ class FactoryTests(unittest.TestCase):
         path = self.state / "request.json"
         path.write_text(json.dumps(request), encoding="utf-8")
         draft = self.cli("framing", path)
-        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.cli("assert-presence", draft["run_id"])
         self.assertEqual(approval["output"]["brief"]["benchmark"], {"kind": "zero"})
         mismatch = self.cli("order", "--approval", approval["run_id"], success=False)
         self.assertIn("approved benchmark", mismatch["output"]["error"])
@@ -286,7 +293,7 @@ class FactoryTests(unittest.TestCase):
         profile = self.state / "profile.json"
         profile.write_text(json.dumps(desk), encoding="utf-8")
         draft = self.cli("--profile", profile, "framing", path)
-        approval = self.cli("--profile", profile, "approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.cli("--profile", profile, "assert-presence", draft["run_id"])
         order = self.cli("--profile", profile, "order", "--approval", approval["run_id"])
         self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
         result = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events")

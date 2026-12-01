@@ -50,8 +50,8 @@ mcp = MCPServer("Jarvis", version="0.4.0", instructions=(
     "For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
-    "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "
-    "Pass the displayed draft ID and brief hash. A changed brief needs a new approval. "
+    "Show the exact brief, draft ID, and brief hash. Do not call jarvis_approve_brief to bind approval. "
+    "A person confirms that staged hash from the controlling terminal. A changed brief needs a new approval. "
     "Use jarvis_request_changes to record review feedback, and read review status before proceeding. "
     "Use server-resolved dataset IDs for studies. "
     "Treat synthetic studies as demonstrations."
@@ -319,6 +319,46 @@ def jarvis_review_status(draft_id: RunId) -> dict[str, Any]:
         raise ToolError(f"The review status could not be verified: {exc}") from exc
 
 
+def publish_terminal_approval(draft_id: str, reviewer: str) -> dict:
+    """Point the review queue at an approval the terminal confirmation already stored."""
+    approval, _ = approval_helpers()
+    request = stored_review_request(draft_id)
+    queue = ReviewQueue(state_dir())
+    try:
+        queue.page_data(draft_id)
+    except LookupError:
+        queue.submit(request)
+    recorded = queue.recorded_approval(request, approval.validate)
+    if recorded is None:
+        raise ValueError("The terminal confirmation did not record an approval.")
+    approval_id, verified = recorded
+    if verified["reviewer"] != reviewer:
+        raise ValueError("A different reviewer already approved this draft.")
+    summary = queue.mark_approved(draft_id, approval_id)
+    return {**summary, "approval_id": approval_id}
+
+
+def bind_from_terminal(draft_id: str, reviewer: str) -> dict:
+    """Run the factory terminal confirmation, then publish the stored approval."""
+    if not isinstance(reviewer, str) or not 1 <= len(reviewer.strip()) <= 100:
+        raise ValueError("Enter a reviewer name of 1 to 100 characters.")
+    reviewer = reviewer.strip()
+    completed = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(FACTORIES / "run.py"),
+         "--state", str(state_dir()), "--trace", "off",
+         "bind-approval", draft_id, "--reviewer", reviewer],
+        cwd=FACTORIES, capture_output=True, text=True, encoding="utf-8",
+    )
+    if completed.returncode:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise ValueError(detail or "The terminal confirmation did not bind approval.")
+    bound = json.loads(completed.stdout)
+    if bound.get("status") != "ok":
+        raise ValueError(bound.get("output", {}).get("error") or "Approval was not bound.")
+    summary = publish_terminal_approval(draft_id, reviewer)
+    return {**bound, **summary, "approval_id": bound["run_id"]}
+
+
 def decide_review(draft_id: str, decision: dict) -> dict:
     queue = ReviewQueue(state_dir())
     approval, _ = approval_helpers()
@@ -342,17 +382,17 @@ def decide_review(draft_id: str, decision: dict) -> dict:
 @mcp.tool(annotations=WRITE)
 def jarvis_approve_brief(draft_id: RunId, brief_sha256: BriefHash,
                         reviewer: str = "Researcher") -> dict[str, Any]:
-    """Record approval of the displayed brief only after the researcher explicitly agrees.
+    """Refuse to bind approval. Framing already staged the draft and its brief_sha256.
 
-    Use the exact displayed draft ID and hash. Never infer approval from a request to
-    draft or revise a brief. The reviewer name is a label, not an authenticated identity.
+    A successful call would look like a person signed off. The agent cannot bind that
+    receipt, and neither can a CLI flag or the loopback review page.
     """
-    approval, _ = approval_helpers()
-    try:
-        approval.record(stored_review_request(draft_id), brief_sha256, reviewer)
-    except (LookupError, ValueError) as exc:
-        raise ToolError(str(exc)) from exc
-    return decide_review(draft_id, {"brief_sha256": brief_sha256, "reviewer": reviewer})
+    del draft_id, brief_sha256, reviewer
+    raise ToolError(
+        "An agent tool, a CLI flag, or the loopback review page cannot bind approval. "
+        "The draft and brief_sha256 stay staged. A person confirms that hash from the controlling "
+        "terminal with `uv run --script server.py bind-approval DRAFT_ID`."
+    )
 
 
 @mcp.tool(annotations=WRITE)
@@ -532,8 +572,9 @@ def jarvis_frame_brief(
         except (ToolError, OSError, sqlite3.Error) as exc:
             result["review_error"] = str(exc)
         result["researcher_next_step"] = (
-            "Review the exact brief and explicitly approve it in chat, or use the local review page. "
-            "After approval, record the displayed draft ID and hash with jarvis_approve_brief. "
+            "Review the exact brief and brief_sha256. A person binds that staged hash from the "
+            "controlling terminal with `uv run --script server.py bind-approval "
+            + draft_id + "`. The agent, a CLI flag, and the loopback review page cannot bind it. "
             "Changes require a new draft and a fresh approval."
         )
     return result
@@ -547,7 +588,7 @@ def jarvis_create_work_order(approval_id: RunId) -> dict[str, Any]:
 
 @mcp.tool(annotations=WRITE)
 def jarvis_split_dataset(dataset_id: DatasetId, training_through: str, date_column: str = "date") -> dict[str, Any]:
-    """Record an immutable chronological split before inspecting analytical results."""
+    """Record an immutable chronological split. Holdout rows and stats stay sealed until freeze."""
     return factory("split-dataset", dataset_id, "--training-through", training_through, "--date-column", date_column)
 
 
@@ -614,17 +655,20 @@ def main():
     recipe.add_argument("--dataset-id", required=True)
     recipe.add_argument("--file", action="append", default=[])
     recipe.add_argument("--check", required=True, help="Trusted verification command as a JSON argument array")
-    approval = commands.add_parser("approve", help="Approve the exact reviewed brief")
+    approval = commands.add_parser("approve", help="Refuse a flag-only approval; use bind-approval")
     approval.add_argument("run_id")
-    approval.add_argument("--hash", required=True, help="brief_sha256 from the reviewed draft")
+    approval.add_argument("--hash", required=True, help="Ignored. A flag cannot bind the staged brief.")
     approval.add_argument("--reviewer", default="Researcher")
+    bind = commands.add_parser("bind-approval", help="Bind a staged brief from the controlling terminal")
+    bind.add_argument("run_id")
+    bind.add_argument("--reviewer", default="Researcher")
     from review_http import UI_PORT
 
     ui = commands.add_parser("review-ui", help="Open the local browser review app")
     ui.add_argument("--reviewer", default="Researcher")
     ui.add_argument("--port", type=int, default=UI_PORT)
     args = parser.parse_args()
-    if args.command in ("review", "approve", "prepare-recipe"):
+    if args.command in ("review", "approve", "prepare-recipe", "bind-approval"):
         try:
             if args.command == "review":
                 result = factory("approval-request", args.run_id)
@@ -634,8 +678,13 @@ def main():
                 result = factory("recipe-review", "--recipe", args.recipe, "--dataset-id", args.dataset_id,
                                  "--check", args.check, *files, profile_id=args.profile, revision=args.revision)
                 write_json_result(jarvis_review_recipe(result["run_id"]), None)
+            elif args.command == "approve":
+                raise ValueError(
+                    "An agent tool, a CLI flag, or the loopback review page cannot bind approval. "
+                    "Confirm the staged brief_sha256 from the controlling terminal with bind-approval."
+                )
             else:
-                result = jarvis_approve_brief(args.run_id, args.hash, args.reviewer)
+                result = bind_from_terminal(args.run_id, args.reviewer)
                 write_json_result(result, None)
         except (OSError, ValueError, ToolError) as error:
             parser.exit(1, f"{error}\n")

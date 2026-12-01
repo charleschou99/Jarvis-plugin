@@ -13,7 +13,7 @@ Restart the ChatGPT desktop app. In a **local Work or Codex thread**, type `@`, 
 
 If you use only the desktop UI, clone `https://github.com/charleschou99/Jarvis-plugin.git` and open the cloned `Jarvis-plugin` folder as a local project. Restart the app, open the Plugins directory for that project, select **Jarvis local plugins** and install **Jarvis**. [Repo marketplaces](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list)
 
-Use the [synthetic demo](../README.md#run-the-synthetic-demo) to try the workflow in a temporary journal. For chat-driven studies, review the exact brief and explicitly approve it in chat. No reviewer setup is required. Configure the [Windows launch environment](../README.md#set-the-windows-launch-environment) when sharing a journal with the optional [local review app](trusted-review.md) or approval CLI.
+Use the [synthetic demo](../README.md#run-the-synthetic-demo) to try the workflow in a temporary journal. For chat-driven studies, review the exact brief, then bind it with `server.py bind-approval` on the computer running Jarvis. The chat tool cannot record that approval. Configure the [Windows launch environment](../README.md#set-the-windows-launch-environment) when sharing a journal with the optional [local review app](trusted-review.md) or approval CLI.
 
 ## ChatGPT on the web
 

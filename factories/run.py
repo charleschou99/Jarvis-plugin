@@ -13,7 +13,7 @@ import subprocess
 import sys
 import uuid
 
-from kit import approval, datasets, engineering, lessons, profiles, recipe_review, research, study, trials
+from kit import approval, datasets, engineering, human_bind, lessons, profiles, recipe_review, research, study, trials
 from kit.cli_output import write_json_result
 from kit.store import Journal, clean, digest, encode, read
 from kit.telemetry import Trace, readback
@@ -86,6 +86,9 @@ def parser():
     cmd = sub.add_parser("approve")
     cmd.add_argument("parent")
     cmd.add_argument("--hash", required=True, help="Hash of the reviewed brief")
+    cmd.add_argument("--reviewer", default="Researcher")
+    cmd = sub.add_parser("bind-approval", help="Bind a staged brief from the controlling terminal")
+    cmd.add_argument("parent")
     cmd.add_argument("--reviewer", default="Researcher")
     cmd = sub.add_parser("approval-request", help="Display the exact stored brief for review")
     cmd.add_argument("draft_id")
@@ -209,6 +212,7 @@ def study_inputs(args, db, order):
         payload["training_run_id"] = receipt["training_run_id"]
         if "fitted_parameters" in training:
             payload["fitted_parameters"] = training["fitted_parameters"]
+        records = {kind: datasets.reveal_holdout(db, identifiers[kind]) for kind in records}
     provenance = {}
     for kind, record in records.items():
         partition = record["partitions"][args.partition]
@@ -268,6 +272,8 @@ def execute(args, db, desk, trace, payload):
                 raise ValueError("Revise the research profile before approval: " + " ".join(review["questions"]))
         return result
     if action == "approve":
+        if not human_bind.accepted(getattr(args, "human_bind", None)):
+            raise ValueError(human_bind.REFUSAL)
         approval.require_current_review(args.state, args.parent)
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
         return approval.record(request, args.hash, args.reviewer, saved_profile(args, db, request))
@@ -362,7 +368,7 @@ def run(args, db):
     parent = getattr(args, "parent", None) or getattr(args, "from_run", None)
     stored_parent = parent if parent and db.db.execute("SELECT 1 FROM runs WHERE id=?", (parent,)).fetchone() else None
     arguments = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
-                 if k not in ("env_file", "state", "profile", "config", "check")}
+                 if k not in ("env_file", "state", "profile", "config", "check", "human_bind")}
     identifiers = {"arguments": arguments}
     try:
         config = read(args.config)[factory]
@@ -572,6 +578,58 @@ def inspect_run(args, db):
     return 0
 
 
+def approval_runs(db, draft_id):
+    rows = db.db.execute(
+        "SELECT id, output, telemetry FROM runs WHERE parent=? AND action='approve' AND status='ok' "
+        "ORDER BY created, id",
+        (draft_id,),
+    ).fetchall()
+    found = []
+    for row in rows:
+        output = json.loads(row["output"])
+        if output.get("decision") == "approve":
+            found.append((row["id"], output, json.loads(row["telemetry"])))
+    return found
+
+
+def show_approval(run_id, output, telemetry):
+    return {"run_id": run_id, "factory": "framing", "status": "ok", "trace": telemetry.get("status"),
+            "trace_url": telemetry.get("url"), "output": output}
+
+
+def bind_approval(args, db):
+    """Validate the staged draft, then bind it only after the controlling terminal confirms its hash."""
+    if not isinstance(args.reviewer, str) or not 1 <= len(args.reviewer.strip()) <= 100:
+        raise ValueError("Enter a reviewer name of 1 to 100 characters.")
+    args.reviewer = args.reviewer.strip()
+    approval.require_current_review(args.state, args.parent)
+    request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
+    # Reject an unready or altered draft before prompting. This does not write an approval.
+    approval.record(request, request["brief_sha256"], args.reviewer, saved_profile(args, db, request))
+    existing = approval_runs(db, args.parent)
+    if existing:
+        run_id, output, telemetry = existing[0]
+        if output.get("reviewer") != args.reviewer:
+            raise ValueError("A different reviewer already approved this draft.")
+        if output.get("brief_sha256") != request["brief_sha256"]:
+            raise ValueError("The stored approval differs from the exact reviewed draft.")
+        print(json.dumps(show_approval(run_id, output, telemetry), ensure_ascii=False, indent=2))
+        return 0
+    args.human_bind = human_bind.confirm(request["draft_id"], request["brief_sha256"])
+    args.action = "approve"
+    args.hash = request["brief_sha256"]
+    existing = approval_runs(db, args.parent)
+    if existing:
+        run_id, output, telemetry = existing[0]
+        if output.get("reviewer") != args.reviewer:
+            raise ValueError("A different reviewer already approved this draft.")
+        print(json.dumps(show_approval(run_id, output, telemetry), ensure_ascii=False, indent=2))
+        return 0
+    result, code = run(args, db)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return code
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
     db = None
@@ -619,6 +677,8 @@ def main(argv=None):
             request = approval.review_request(args.draft_id, completed(db, args.draft_id, "framing"))
             write_json_result(request, args.output)
             return 0
+        if args.action == "bind-approval":
+            return bind_approval(args, db)
         if args.action == "trial-prompt":
             lesson = lessons.get_lesson(db, args.lesson) if args.lesson is not None else None
             if lesson and not lesson["approval"]:

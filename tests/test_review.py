@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
@@ -17,10 +18,11 @@ from urllib.parse import urlencode
 from mcp.server.mcpserver.exceptions import ToolError
 from review_http import LocalHTTPServer
 from review_queue import ReviewQueue
+from demo_factories import drive_terminal_bind
 from server import (ResearchRequest, approval_helpers, jarvis_approve_brief, jarvis_frame_brief,
                     jarvis_get_example, jarvis_list_runs, jarvis_request_changes, jarvis_review_recipe, jarvis_review_status,
                     jarvis_revise_profile,
-                    jarvis_submit_review, local_review_handler)
+                    jarvis_submit_review, local_review_handler, publish_terminal_approval)
 
 
 @contextmanager
@@ -57,6 +59,14 @@ class ReviewTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.original = jarvis_get_example()["request"]
 
+    def bind(self, draft_id, reviewer="Research reviewer"):
+        root = Path(__file__).resolve().parents[1]
+        result = drive_terminal_bind(
+            [sys.executable, "-B", str(root / "server.py"), "bind-approval", draft_id, "--reviewer", reviewer],
+            cwd=root, env=os.environ.copy())
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
     def frame(self, request=None, **kwargs):
         return jarvis_frame_brief(ResearchRequest(**(request or self.original)), **kwargs)
 
@@ -87,6 +97,8 @@ class ReviewTest(unittest.TestCase):
             # The reviewer sees the module that runs and the columns it reads.
             self.assertIn("Installed method · Paired event change · module paired_event_change", page)
             self.assertIn("Before · iv_before", page)
+            self.assertIn("bind-approval", page)
+            self.assertNotIn('value="approve"', page)
             self.assertNotIn('type="password"', page)
             self.assertEqual(http_call(port, path, headers={"Host": "evil.example"})[0], 403)
             csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page)[1]
@@ -101,8 +113,14 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(jarvis_review_status(draft)["status"], "pending")
             self.assertEqual(http_call(port, path, body=urlencode(form), headers=headers)[0], 303)
             self.assertEqual(jarvis_review_status(draft)["status"], "changes_requested")
-            with self.assertRaisesRegex(ToolError, "requested changes"):
+            with self.assertRaisesRegex(ToolError, "cannot bind"):
                 jarvis_approve_brief(draft, first["output"]["brief_sha256"], reviewer)
+            refused = drive_terminal_bind(
+                [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "server.py"),
+                 "bind-approval", draft, "--reviewer", reviewer],
+                cwd=Path(__file__).resolve().parents[1], env=os.environ.copy())
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("requested changes", refused.stderr + refused.stdout)
 
             revised = {**self.original, "test": self.original["test"] + " Report each cohort."}
             second = self.frame(revised, prior_draft_id=draft)
@@ -118,7 +136,7 @@ class ReviewTest(unittest.TestCase):
             self.assertIn("Superseded draft", old_page)
             self.assertIn(f'href="/review/{revision}"', old_page)
             self.assertEqual(http_call(port, path, body=urlencode({"action": "approve", "csrf": csrf}), headers=headers)[0], 409)
-            with self.assertRaisesRegex(ToolError, "superseded"):
+            with self.assertRaisesRegex(ToolError, "cannot bind"):
                 jarvis_approve_brief(draft, first["output"]["brief_sha256"], reviewer)
             path = f"/review/{revision}"
             status, page = http_call(port, path)
@@ -131,7 +149,11 @@ class ReviewTest(unittest.TestCase):
             self.assertEqual(http_call(port, path, body=urlencode({"action": "approve", "csrf": csrf}), headers=headers)[0], 403)
             csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page)[1]
             approve_form = {"action": "approve", "csrf": csrf}
-            self.assertEqual(http_call(port, path, body=urlencode(approve_form), headers=headers)[0], 303)
+            status, denied = http_call(port, path, body=urlencode(approve_form), headers=headers)
+            self.assertEqual(status, 403)
+            self.assertIn("cannot bind", denied)
+            self.assertEqual(jarvis_review_status(revision)["status"], "pending")
+            self.bind(revision, reviewer)
             self.assertIn("Return to your Jarvis chat", http_call(port, path)[1])
             approved = jarvis_review_status(revision)
             self.assertEqual(approved["status"], "approved")
@@ -140,12 +162,17 @@ class ReviewTest(unittest.TestCase):
             with closing(sqlite3.connect(queue.path)) as db, db:
                 db.execute("UPDATE reviews SET status='pending', approval_id=NULL WHERE draft_id=?", (revision,))
             with ThreadPoolExecutor(max_workers=2) as pool:
-                retries = list(pool.map(lambda _: jarvis_approve_brief(
-                    revision, second["output"]["brief_sha256"], reviewer), range(2)))
+                retries = list(pool.map(lambda _: publish_terminal_approval(revision, reviewer), range(2)))
             self.assertEqual({item["approval_id"] for item in retries}, {approved["approval_id"]})
             self.assertCountEqual([run["action"] for run in jarvis_list_runs()["runs"]], ["framing", "framing", "approve"])
-            with self.assertRaisesRegex(ToolError, "different reviewer"):
+            with self.assertRaisesRegex(ToolError, "cannot bind"):
                 jarvis_approve_brief(revision, second["output"]["brief_sha256"], "Someone else")
+            other = drive_terminal_bind(
+                [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "server.py"),
+                 "bind-approval", revision, "--reviewer", "Someone else"],
+                cwd=Path(__file__).resolve().parents[1], env=os.environ.copy())
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn("different reviewer", other.stderr + other.stdout)
 
             with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db, db:
                 row = db.execute("SELECT output FROM runs WHERE id=?", (approved["approval_id"],)).fetchone()[0]
@@ -181,10 +208,10 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(changed["status"], "changes_requested")
         revised = self.frame({**self.original, "test": self.original["test"] + " Report each cohort."},
                              prior_draft_id=draft["run_id"])
-        with self.assertRaisesRegex(ToolError, "hash"):
+        with self.assertRaisesRegex(ToolError, "cannot bind"):
             jarvis_approve_brief(revised["run_id"], fingerprint)
         self.assertEqual(jarvis_review_status(revised["run_id"])["status"], "pending")
-        approved = jarvis_approve_brief(revised["run_id"], revised["output"]["brief_sha256"])
+        approved = self.bind(revised["run_id"])
         self.assertEqual(approved["status"], "approved")
         with self.assertRaisesRegex(ToolError, "already has a decision"):
             jarvis_request_changes(revised["run_id"], revised["output"]["brief_sha256"], "Too late.")

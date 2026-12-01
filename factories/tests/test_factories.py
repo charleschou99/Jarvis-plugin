@@ -32,6 +32,17 @@ class FactoryTests(unittest.TestCase):
         self.addCleanup(self.journal.db.close)
         self.ex = ROOT / "examples"
 
+    def terminal_bind(self, draft_id, reviewer=FIXTURE_REVIEWER, reply=None):
+        from demo_factories import drive_terminal_bind
+        argv = [sys.executable, "-B", "-X", "utf8", str(ROOT / "run.py"), "--state", str(self.state),
+                "--trace", "off", "bind-approval", draft_id, "--reviewer", reviewer]
+        return drive_terminal_bind(argv, cwd=ROOT, env=os.environ.copy(), reply=reply)
+
+    def bind(self, draft_id, reviewer=FIXTURE_REVIEWER):
+        result = self.terminal_bind(draft_id, reviewer)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
     def cli(self, *args, success=True, allow_unverified=False):
         out, err = io.StringIO(), io.StringIO()
         env = dict(os.environ)
@@ -64,9 +75,11 @@ class FactoryTests(unittest.TestCase):
         draft = self.cli("framing", self.ex / "index-request.json")
         stale = self.cli("approve", draft["run_id"], "--hash", "0" * 64,
                          "--reviewer", FIXTURE_REVIEWER, success=False)
-        self.assertIn("hash", stale["output"]["error"])
-        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"],
-                            "--reviewer", FIXTURE_REVIEWER)
+        self.assertIn("cannot bind", stale["output"]["error"])
+        request = self.cli("approval-request", draft["run_id"])
+        with self.assertRaisesRegex(ValueError, "hash"):
+            approval.record(request, "0" * 64, FIXTURE_REVIEWER)
+        approved = self.bind(draft["run_id"])
         order = self.cli("order", "--approval", approved["run_id"])
         bad = self.state / "bad.csv"
         bad.write_text((self.ex / "ledger-split.csv").read_text().replace("entry,12,2,0,0,10", "entry,12,-2,0,0,14"))
@@ -74,7 +87,8 @@ class FactoryTests(unittest.TestCase):
         self.assertIn("unverified", denied["output"]["error"].lower())
         registry = self.state / "datasets.json"
         registry.write_text(json.dumps({"bad-ledger": {"kind": "ledger", "source": "Synthetic bad-fee test",
-            "version": "1", "path": bad.name, "sha256": sha256(bad.read_bytes()).hexdigest()}}), encoding="utf-8")
+            "version": "1", "path": bad.name, "sha256": sha256(bad.read_bytes()).hexdigest(),
+            "evidence": "synthetic"}}), encoding="utf-8")
         args = ("study", order["run_id"], "--dataset-id", "synthetic-index-events",
                 "--marks-dataset-id", "synthetic-marks", "--ledger-dataset-id")
         with patch.object(os, "environ", {**os.environ, "JARVIS_DATASETS_FILE": str(registry)}):
@@ -96,7 +110,7 @@ class FactoryTests(unittest.TestCase):
 
     def test_range_gap_study_keeps_follow_up_inside_each_partition(self):
         draft = self.cli("framing", self.ex / "range-gap-request.json")
-        preliminary = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        preliminary = self.bind(draft["run_id"])
         order = self.cli("order", "--approval", preliminary["run_id"], success=False)
         self.assertIn("needs implementation", order["output"]["error"].lower())
         profile_id = draft["output"]["profile_id"]
@@ -106,7 +120,7 @@ class FactoryTests(unittest.TestCase):
         self.cli("--profile", profile_id, "revise-profile", changes, "--operation-id", "install-range-gap",
                  "--expected-revision", 1)
         draft = self.cli("--profile", profile_id, "--revision", 2, "framing")
-        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.bind(draft["run_id"])
         order = self.cli("order", "--approval", approval["run_id"])
         args = ("study", order["run_id"], "--dataset-id", "synthetic-range-gap")
         blocked = self.cli(*args, success=False)
@@ -114,7 +128,9 @@ class FactoryTests(unittest.TestCase):
         self.assertNotIn("rows", self.journal.get(blocked["run_id"])["input"])
         split = self.cli("split-dataset", "synthetic-range-gap", "--training-through", "2026-06-04")
         self.assertEqual(split["partitions"]["training"]["session_count"], 4)
-        self.assertEqual(split["partitions"]["holdout"]["session_count"], 2)
+        self.assertNotIn("holdout", split["partitions"])
+        self.assertEqual(split["holdout_seal"], "sealed")
+        self.assertNotIn(b"2026-06-05", (self.state / "journal.sqlite3").read_bytes())
         with patch("kit.datasets.snapshot", side_effect=AssertionError("study reopened the raw snapshot")):
             training = self.cli(*args)
             early = self.cli(*args, "--partition", "holdout", success=False)
@@ -134,6 +150,21 @@ class FactoryTests(unittest.TestCase):
                          ("2026-06-05", "2026-06-04", "105", 1))
         self.assertEqual(second["session"], "2026-06-08")
         self.assertEqual(holdout["output"]["training_run_id"], training["run_id"])
+        revealed = self.cli("split-dataset", "synthetic-range-gap", "--training-through", "2026-06-04")
+        self.assertEqual(revealed["partitions"]["holdout"]["session_count"], 2)
+        again = self.cli(*args)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status = main(["--state", str(self.state), "--trace", "off", "freeze-training", again["run_id"]])
+        self.assertEqual(status, 1)
+        self.assertIn("already frozen", err.getvalue())
+        tampered = dict(training["output"])
+        tampered["reference_session"] = "tampered"
+        with self.journal.db:
+            self.journal.db.execute("UPDATE runs SET output=? WHERE id=?",
+                                    (json.dumps(tampered), training["run_id"]))
+        blocked = self.cli(*args, "--partition", "holdout", success=False)
+        self.assertIn("no longer matches", blocked["output"]["error"])
 
     def test_range_gap_full_follow_up_and_strict_down_threshold(self):
         def rows(bars):
@@ -168,7 +199,7 @@ class FactoryTests(unittest.TestCase):
         draft = self.cli("framing", self.ex / "index-request.json")
         rejected = self.cli("order", "--approval", draft["run_id"], success=False)
         self.assertIn("approve", rejected["output"]["error"])
-        approved = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approved = self.bind(draft["run_id"])
         self.assertNotIn("certificate", approved["output"])
         order = self.cli("order", "--approval", approved["run_id"])
         self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
@@ -191,8 +222,9 @@ class FactoryTests(unittest.TestCase):
                      ("study", order["run_id"], "--dataset-id", "synthetic-index-events")):
             rejected = self.cli(*args, success=False)
             self.assertIn("hash", rejected["output"]["error"])
-        rejected = self.cli("approve", draft["run_id"], "--hash", changed["brief_sha256"], success=False)
-        self.assertIn("profile snapshot", rejected["output"]["error"])
+        rejected = self.terminal_bind(draft["run_id"])
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("profile snapshot", rejected.stderr + rejected.stdout)
 
     def test_approval_cannot_be_reused_for_another_draft(self):
         draft = self.cli("framing", self.ex / "index-request.json")
@@ -258,13 +290,40 @@ class FactoryTests(unittest.TestCase):
         inp.write_text('{"question": "What happened?"}')
         draft = self.cli("framing", inp)
         self.assertEqual(draft["output"]["readiness"], "clarify")
-        failed = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"], success=False)
-        self.assertIn("open questions", failed["output"]["error"])
+        failed = self.terminal_bind(draft["run_id"])
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("open questions", failed.stderr + failed.stdout)
         packet = read(self.ex / "packet.json")
         packet["as_of"] = "2026-06-01"
         inp.write_text(json.dumps(packet))
         failed = self.cli("discovery", inp, "--fixture", self.ex / "discovery-replay.json", success=False)
         self.assertIn("cutoff", failed["output"]["error"])
+
+    def test_evidence_label_is_required_and_not_relabeled(self):
+        snapshot = self.state / "observations.csv"
+        snapshot.write_bytes((self.ex / "index-events-split.csv").read_bytes())
+        base = {"kind": "observations", "source": "Operator panel", "version": "1",
+                "path": snapshot.name, "sha256": sha256(snapshot.read_bytes()).hexdigest()}
+        registry = self.state / "datasets.json"
+
+        def load(entry):
+            registry.write_text(json.dumps({"panel": entry}), encoding="utf-8")
+            with patch.dict(os.environ, {"JARVIS_DATASETS_FILE": str(registry)}):
+                return datasets.registry(ROOT)
+
+        for label in ("synthetic", "operator_registered", "live"):
+            catalog = load({**base, "evidence": label})
+            self.assertEqual(catalog["panel"]["evidence"], label)
+        for entry in (base, {**base, "evidence": "operator"}, {**base, "evidence": ""}):
+            with self.assertRaisesRegex(ValueError, "Set evidence to one of: synthetic, operator_registered, live"):
+                load(entry)
+        catalog = load({**base, "evidence": "live"})
+        recorded = datasets.split(self.journal, catalog, "panel", "date", "2026-06-04")
+        self.assertEqual(recorded["source"]["evidence"], "live")
+        self.assertNotIn("holdout", recorded["partitions"])
+        self.assertNotIn(b"weight-holdout", (self.state / "journal.sqlite3").read_bytes())
+        with self.assertRaisesRegex(ValueError, "sealed until training"):
+            datasets.reveal_holdout(self.journal, "panel")
 
     def test_benchmark_rule_is_bound_from_approval_through_study(self):
         request = read(self.ex / "index-request.json")
@@ -273,7 +332,7 @@ class FactoryTests(unittest.TestCase):
         path = self.state / "request.json"
         path.write_text(json.dumps(request), encoding="utf-8")
         draft = self.cli("framing", path)
-        approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.bind(draft["run_id"])
         self.assertEqual(approval["output"]["brief"]["benchmark"], {"kind": "zero"})
         mismatch = self.cli("order", "--approval", approval["run_id"], success=False)
         self.assertIn("approved benchmark", mismatch["output"]["error"])
@@ -286,7 +345,7 @@ class FactoryTests(unittest.TestCase):
         profile = self.state / "profile.json"
         profile.write_text(json.dumps(desk), encoding="utf-8")
         draft = self.cli("--profile", profile, "framing", path)
-        approval = self.cli("--profile", profile, "approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        approval = self.bind(draft["run_id"])
         order = self.cli("--profile", profile, "order", "--approval", approval["run_id"])
         self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)
         result = self.cli("--profile", profile, "study", order["run_id"], "--dataset-id", "synthetic-index-events")

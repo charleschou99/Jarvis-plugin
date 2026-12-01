@@ -50,6 +50,7 @@ class Journal:
     def __init__(self, directory):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
         self.db = sqlite3.connect(directory / "journal.sqlite3", timeout=15)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""

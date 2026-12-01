@@ -1,6 +1,6 @@
 # Review a brief in the browser
 
-The optional review app runs on the same computer as Jarvis. It displays the stored brief, records approval or change feedback, and compares a revised draft with its predecessor. Chat approval is also available without starting this app.
+The optional review app runs on the same computer as Jarvis. It displays the stored brief, records change feedback, and compares a revised draft with its predecessor. It does not bind approval. Bind the staged hash from the controlling terminal with `uv run --script server.py bind-approval DRAFT_ID`.
 
 ## Start the review app
 
@@ -27,9 +27,9 @@ Restart the chat client after changing its launch environment. For a draft alrea
 
 1. Ask Jarvis to frame a brief. When it becomes pending, the configured review app opens the stored brief. If launching fails, use the exact link or the CLI action returned in chat.
 2. Read the stored question, benchmark, test, and observation window. The page identifies the exact draft and brief hash.
-3. Select **Approve**, or select **Request changes** and explain the revision needed.
-4. Return to chat and ask Jarvis to check review status. After changes are requested, Jarvis creates a new draft linked to the prior one. The new draft opens automatically and requires its own approval. The prior draft links to it and displays its superseded status.
-5. Once approved, ask Jarvis to create the work order and run the study. Checking status or clicking **Approve** does not start the study.
+3. Select **Request changes** and explain the revision needed, or bind the exact brief from the terminal. The page's approval control cannot record the receipt, and neither can a connected agent calling the loopback address.
+4. Return to chat and ask Jarvis to check review status. After changes are requested, Jarvis creates a new draft linked to the prior one. The new draft opens automatically and requires its own terminal confirmation. The prior draft links to it and displays its superseded status.
+5. Once the terminal confirmation is recorded, ask Jarvis to create the work order and run the study. Checking status does not start the study.
 
 A verified recipe opens its configuration, implementation and diff on the same review app. Each link is tied to the stored verification run and its hash. After accepting a recipe, review and explicitly approve the new brief that binds it.
 

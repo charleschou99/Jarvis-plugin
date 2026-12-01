@@ -153,20 +153,31 @@ class ReviewQueue:
                 db.execute("UPDATE reviews SET status='changes_requested', feedback=? WHERE draft_id=?",
                            (feedback, draft_id))
             elif set(decision) == {"brief_sha256", "reviewer"}:
-                if row["status"] == "changes_requested":
-                    raise ReviewConflict("This review requested changes. Submit a fresh draft for approval.")
-                if recorded and recorded[1]["reviewer"] != decision["reviewer"]:
-                    raise ReviewConflict("A different reviewer already approved this draft.")
-                if row["status"] == "approved":
-                    if recorded and recorded[0] == row["approval_id"]:
-                        return self.summary(db, row)
-                    raise ReviewConflict("The recorded approval is unavailable or no longer matches this draft.")
-                if recorded:
-                    approval_id = recorded[0]
-                else:
-                    approval_id = import_approval(draft_id, decision["brief_sha256"], decision["reviewer"])
-                db.execute("UPDATE reviews SET status='approved', approval_id=? WHERE draft_id=?",
-                           (approval_id, draft_id))
+                raise ReviewConflict(
+                    "An agent tool, a CLI flag, or the loopback review page cannot bind approval. "
+                    "Confirm the staged brief_sha256 from the controlling terminal."
+                )
             else:
                 raise ValueError("Choose Approve or Request changes.")
+            return self.summary(db, self.get(db, draft_id))
+
+    def mark_approved(self, draft_id, approval_id):
+        """Attach an approval that a terminal confirmation already recorded. This does not create one."""
+        if not REVIEW_ID.fullmatch(approval_id or ""):
+            raise ValueError("The recorded approval is unavailable or no longer matches this draft.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = self.get(db, draft_id)
+            if self.summary(db, row)["status"] == "superseded":
+                raise ReviewConflict("This draft was superseded. Open the linked revision for review.")
+            if row["status"] == "changes_requested":
+                raise ReviewConflict("This review requested changes. Submit a fresh draft for approval.")
+            if row["status"] == "approved":
+                if row["approval_id"] == approval_id:
+                    return self.summary(db, row)
+                raise ReviewConflict("A different reviewer already approved this draft.")
+            if row["status"] != "pending":
+                raise ReviewConflict("This review already has a decision.")
+            db.execute("UPDATE reviews SET status='approved', approval_id=? WHERE draft_id=?",
+                       (approval_id, draft_id))
             return self.summary(db, self.get(db, draft_id))

@@ -16,7 +16,7 @@ from mcp.client.stdio import StdioServerParameters
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "factories"))
-from demo_factories import FIXTURE_REVIEWER
+from demo_factories import FIXTURE_REVIEWER, drive_terminal_bind
 
 
 class PluginTest(unittest.TestCase):
@@ -36,7 +36,8 @@ class PluginTest(unittest.TestCase):
             self.snapshot = self.directory / "observations.csv"
             self.snapshot.write_bytes((ROOT / "factories/examples/index-events-split.csv").read_bytes())
             self.metadata = {"kind": "observations", "source": "Integration test panel", "version": "2026-11-01",
-                             "sha256": hashlib.sha256(self.snapshot.read_bytes()).hexdigest()}
+                             "sha256": hashlib.sha256(self.snapshot.read_bytes()).hexdigest(),
+                             "evidence": "operator_registered"}
             registry = self.directory / "datasets.json"
             registry.write_text(json.dumps({"test-index-v1": {**self.metadata, "path": self.snapshot.name}}),
                                 encoding="utf-8")
@@ -101,6 +102,13 @@ class PluginTest(unittest.TestCase):
             self.settings = {"JARVIS_STATE_DIR": str(self.state)}
             asyncio.run(check())
 
+    def bind(self, draft_id, reviewer=FIXTURE_REVIEWER):
+        result = drive_terminal_bind(
+            [sys.executable, "-B", str(ROOT / "server.py"), "bind-approval", draft_id, "--reviewer", reviewer],
+            cwd=ROOT, env={**os.environ, **self.settings})
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return json.loads(result.stdout)
+
     def check_export(self, draft):
         path = self.directory / "to review.json"
         exported = self.cli("server.py", "review", draft["run_id"], "--output", path)
@@ -133,7 +141,8 @@ class PluginTest(unittest.TestCase):
             refused = await client.call_tool("jarvis_approve_brief", {
                 "draft_id": partial["run_id"], "brief_sha256": partial["output"]["brief_sha256"]})
             self.assertTrue(refused.is_error)
-            self.assertIn("open questions", refused.content[0].text)
+            self.assertIn("cannot bind", refused.content[0].text)
+            self.assertNotIn("approve", {run["action"] for run in (await call("jarvis_list_runs"))["runs"]})
 
             for desk in desks:
                 example = await call("jarvis_get_example", desk=desk)
@@ -148,21 +157,18 @@ class PluginTest(unittest.TestCase):
                 self.check_export(draft)
                 self.assertEqual(draft["review"]["status"], "pending")
                 stale = await client.call_tool("jarvis_approve_brief", {
-                    "draft_id": draft["run_id"], "brief_sha256": "0" * 64})
+                    "draft_id": draft["run_id"], "brief_sha256": draft["output"]["brief_sha256"],
+                    "reviewer": FIXTURE_REVIEWER})
                 self.assertTrue(stale.is_error)
-                if desk == "index-options":
-                    decision = await call("jarvis_approve_brief", draft_id=draft["run_id"],
-                                          brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
-                    retry = await call("jarvis_approve_brief", draft_id=draft["run_id"],
-                                       brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
-                    self.assertEqual(retry["approval_id"], decision["approval_id"])
-                else:
-                    missing_hash = self.cli("server.py", "approve", draft["run_id"])
-                    self.assertNotEqual(missing_hash.returncode, 0)
-                    approved = self.cli("server.py", "approve", draft["run_id"],
-                                        "--hash", draft["output"]["brief_sha256"], "--reviewer", FIXTURE_REVIEWER)
-                    self.assertEqual(approved.returncode, 0, approved.stderr)
-                    decision = json.loads(approved.stdout)
+                self.assertIn("cannot bind", stale.content[0].text)
+                flagged = self.cli("server.py", "approve", draft["run_id"], "--hash",
+                                   draft["output"]["brief_sha256"], "--reviewer", FIXTURE_REVIEWER)
+                self.assertNotEqual(flagged.returncode, 0)
+                self.assertIn("cannot bind", flagged.stderr)
+                decision = self.bind(draft["run_id"])
+                self.assertEqual(decision["status"], "approved")
+                retry = self.bind(draft["run_id"])
+                self.assertEqual(retry["approval_id"], decision["approval_id"])
                 status = await call("jarvis_review_status", draft_id=draft["run_id"])
                 self.assertEqual(status["status"], "approved")
                 self.assertEqual(status["approval_id"], decision["approval_id"])
@@ -234,8 +240,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(historical, profile)
         self.assertIn(profile_id, [item["profile_id"] for item in
                                    (await call("jarvis_list_profiles", topic="earnings-events"))["profiles"]])
-        decision = await call("jarvis_approve_brief", draft_id=draft["run_id"],
-                              brief_sha256=draft["output"]["brief_sha256"], reviewer=FIXTURE_REVIEWER)
+        decision = self.bind(draft["run_id"])
         order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
         self.assertEqual(order["output"]["population"], saved["defaults"]["population"])
         await call("jarvis_split_dataset", dataset_id=example["dataset_id"], **example["split"])
@@ -276,10 +281,18 @@ class PluginTest(unittest.TestCase):
 
         split = await call("jarvis_split_dataset", **cutoff)
         self.assertEqual(split, await call("jarvis_split_dataset", **cutoff))
-        self.assertEqual(split["source"], {**self.metadata, "dataset_id": "test-index-v1",
-                                            "evidence": "operator_registered"})
+        self.assertEqual(split["source"], {**self.metadata, "dataset_id": "test-index-v1"})
+        self.assertEqual(split["source"]["evidence"], "operator_registered")
         self.assertEqual(split["partitions"]["training"]["row_count"], 4)
-        self.assertEqual(split["partitions"]["holdout"]["session_count"], 1)
+        self.assertNotIn("holdout", split["partitions"])
+        self.assertNotIn(b"weight-holdout", (self.state / "journal.sqlite3").read_bytes())
+        leaked = original.replace(b"weight-holdout", b"LEAKED-HOLDOUT")
+        self.snapshot.write_bytes(leaked)
+        reread = await call("jarvis_split_dataset", **cutoff)
+        self.assertEqual(reread["partitions"], split["partitions"])
+        self.assertNotIn("LEAKED-HOLDOUT", json.dumps(reread))
+        self.assertNotIn(b"LEAKED-HOLDOUT", (self.state / "journal.sqlite3").read_bytes())
+        self.snapshot.write_bytes(original)
         moved = await client.call_tool("jarvis_split_dataset", {**cutoff, "training_through": "2026-06-03"})
         self.assertTrue(moved.is_error)
 
@@ -293,6 +306,7 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(report["output"]["mean_excess_change"], "-0.275")
         provenance = report["output"]["input_provenance"]["observations"]
         self.assertEqual(provenance["sha256"], self.metadata["sha256"])
+        self.assertEqual(provenance["evidence"], "operator_registered")
         self.assertEqual(provenance["partition_sha256"], split["partitions"]["training"]["sha256"])
         self.assertNotIn("weight-holdout", report["output"]["by_event"])
 
@@ -300,10 +314,101 @@ class PluginTest(unittest.TestCase):
         holdout = await call("jarvis_run_study", **args, partition="holdout")
         self.assertEqual(holdout["output"]["training_run_id"], report["run_id"])
         self.assertEqual(list(holdout["output"]["by_event"]), ["weight-holdout"])
+
         for arguments in ({"order_id": order_id, "rows": rows}, {**args, "rows": rows, "allow_unverified_rows": True}):
             denied = await client.call_tool("jarvis_run_study", arguments)
             self.assertTrue(denied.is_error)
             self.assertIn("splitting", denied.content[0].text)
+
+
+    def test_sealed_trust_gates(self):
+        async def check():
+            params = StdioServerParameters(command=sys.executable, args=["-B", str(ROOT / "server.py")],
+                                           cwd=str(self.directory), env=self.settings)
+            async with Client(params) as client:
+                async def call(tool_name, **arguments):
+                    response = await client.call_tool(tool_name, arguments)
+                    self.assertFalse(response.is_error, response.content)
+                    return response.structured_content
+
+                example = await call("jarvis_get_example", topic="index-options")
+                missing = dict(self.registry)
+                missing["evidence-missing"] = {key: value for key, value in self.entry.items() if key != "evidence"}
+                self.registry_path.write_text(json.dumps(missing), encoding="utf-8")
+                refused = await client.call_tool("jarvis_list_datasets", {})
+                self.assertTrue(refused.is_error)
+                self.assertIn("Set evidence to one of: synthetic, operator_registered, live", refused.content[0].text)
+                invalid = dict(self.registry)
+                invalid["evidence-missing"] = {**self.entry, "evidence": "operator"}
+                self.registry_path.write_text(json.dumps(invalid), encoding="utf-8")
+                refused = await client.call_tool("jarvis_split_dataset", {
+                    "dataset_id": "evidence-missing", "training_through": "2026-06-04"})
+                self.assertTrue(refused.is_error)
+                self.assertIn("Set evidence to one of: synthetic, operator_registered, live", refused.content[0].text)
+                self.registry_path.write_text(json.dumps(self.registry), encoding="utf-8")
+
+                draft = await call("jarvis_frame_brief", topic="index-options", request=example["request"])
+                self.assertEqual(draft["output"]["readiness"], "review")
+                fingerprint = draft["output"]["brief_sha256"]
+                agent = await client.call_tool("jarvis_approve_brief", {
+                    "draft_id": draft["run_id"], "brief_sha256": fingerprint, "reviewer": FIXTURE_REVIEWER})
+                self.assertTrue(agent.is_error)
+                self.assertIn("cannot bind", agent.content[0].text)
+                flagged = self.cli("server.py", "approve", draft["run_id"], "--hash", fingerprint,
+                                   "--reviewer", FIXTURE_REVIEWER)
+                self.assertNotEqual(flagged.returncode, 0)
+                self.assertIn("cannot bind", flagged.stderr)
+                wrong = drive_terminal_bind(
+                    [sys.executable, "-B", str(ROOT / "server.py"), "bind-approval", draft["run_id"],
+                     "--reviewer", FIXTURE_REVIEWER],
+                    cwd=ROOT, env={**os.environ, **self.settings}, reply=lambda prompt: "not the staged hash")
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertIn("did not match", wrong.stderr + wrong.stdout)
+                self.assertNotIn("approve", {item["action"] for item in (await call("jarvis_list_runs"))["runs"]})
+                blocked = await client.call_tool("jarvis_create_work_order", {"approval_id": draft["run_id"]})
+                self.assertTrue(blocked.is_error)
+
+                decision = self.bind(draft["run_id"])
+                self.assertEqual(decision["approval_id"], decision["run_id"])
+                order = await call("jarvis_create_work_order", approval_id=decision["approval_id"])
+                split = await call("jarvis_split_dataset", dataset_id="live-events", **example["split"])
+                self.assertEqual(split["source"]["evidence"], "live")
+                self.assertNotIn("holdout", split["partitions"])
+                self.assertEqual(split["holdout_seal"], "sealed")
+                journal = (self.state / "journal.sqlite3").read_bytes()
+                self.assertNotIn(b"weight-holdout", journal)
+                training_hash = split["partitions"]["training"]["sha256"]
+                report = await call("jarvis_run_study", order_id=order["run_id"], dataset_id="live-events")
+                provenance = report["output"]["input_provenance"]["observations"]
+                self.assertEqual(provenance["evidence"], "live")
+                self.assertEqual(provenance["partition_sha256"], training_hash)
+                self.assertNotIn("weight-holdout", json.dumps(report))
+                self.assertNotIn(b"weight-holdout", (self.state / "journal.sqlite3").read_bytes())
+                early = await client.call_tool("jarvis_run_study", {
+                    "order_id": order["run_id"], "dataset_id": "live-events", "partition": "holdout"})
+                self.assertTrue(early.is_error)
+                self.assertIn("Freeze", early.content[0].text)
+                await call("jarvis_freeze_training", training_run_id=report["run_id"])
+                revealed = await call("jarvis_split_dataset", dataset_id="live-events", **example["split"])
+                self.assertIn("holdout", revealed["partitions"])
+                holdout = await call("jarvis_run_study", order_id=order["run_id"], dataset_id="live-events",
+                                     partition="holdout")
+                self.assertEqual(list(holdout["output"]["by_event"]), ["weight-holdout"])
+                self.assertEqual(holdout["output"]["input_provenance"]["observations"]["evidence"], "live")
+
+        with TemporaryDirectory(prefix="Jarvis trust gate test ") as temp:
+            self.directory = Path(temp)
+            self.state = self.directory / "journal"
+            snapshot = self.directory / "observations.csv"
+            snapshot.write_bytes((ROOT / "factories/examples/index-events-split.csv").read_bytes())
+            self.entry = {"kind": "observations", "source": "Live index panel", "version": "2026-12-01",
+                          "path": snapshot.name, "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+                          "evidence": "live"}
+            self.registry = {"live-events": self.entry}
+            self.registry_path = self.directory / "datasets.json"
+            self.registry_path.write_text(json.dumps(self.registry), encoding="utf-8")
+            self.settings = {"JARVIS_STATE_DIR": str(self.state), "JARVIS_DATASETS_FILE": str(self.registry_path)}
+            asyncio.run(check())
 
 
 if __name__ == "__main__":

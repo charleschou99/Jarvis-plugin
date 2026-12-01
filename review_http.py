@@ -152,9 +152,12 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     if data["status"] == "pending" and request["readiness"] == "review":
         hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
         decision = (
-            f'<form method="post" autocomplete="off">{hidden}<h2>Approve this brief</h2>'
-            '<p>Approve the exact brief shown above.</p>'
-            '<button class="primary" name="action" value="approve">Approve</button></form>'
+            '<section><h2>Bind this brief from the terminal</h2>'
+            '<p>This page cannot record approval. On the computer running Jarvis, confirm the staged '
+            'brief hash from the controlling terminal:</p>'
+            f'<pre>uv run --script server.py bind-approval {escape(request["draft_id"])}</pre>'
+            '<p>Type the staged brief_sha256 when prompted. A connected agent, a CLI flag, and this page '
+            'cannot bind it for you.</p></section>'
             f'<form method="post">{hidden}<h2>Request changes</h2>'
             '<label for="feedback">What needs to change?</label>'
             '<textarea id="feedback" name="feedback" required maxlength="4000" rows="4"></textarea>'
@@ -264,8 +267,11 @@ def reviewer_handler(load_review, decide, reviewer, check_request, canonical, lo
                     if data["status"] != "pending" or request["readiness"] != "review":
                         raise ReviewConflict("This review is no longer ready for a decision.")
                     decision = {"brief_sha256": request["brief_sha256"]}
-                    if form.get("action") == "approve" and set(form) == {"action", "csrf"}:
-                        decision["reviewer"] = reviewer
+                    if form.get("action") == "approve":
+                        raise PermissionError(
+                            "The loopback review page cannot bind approval. "
+                            "Confirm the staged brief hash from the controlling terminal."
+                        )
                     elif form.get("action") == "change" and set(form) == {"action", "csrf", "feedback"}:
                         decision["feedback"] = form["feedback"]
                     else:

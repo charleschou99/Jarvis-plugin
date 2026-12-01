@@ -54,21 +54,21 @@ Inspect the stored brief and its hash:
 uv run --script run.py approval-request FRAMING_ID
 ```
 
-After reviewing the full brief, record your decision using the displayed hash:
+After reviewing the full brief, bind it from the controlling terminal. The command prints the staged hash and a confirmation code; type both. Passing `--hash` to `approve` does not bind.
 
 ```shell
-uv run --script run.py approve FRAMING_ID --hash BRIEF_SHA256 --reviewer "Research reviewer"
+uv run --script run.py bind-approval FRAMING_ID --reviewer "Research reviewer"
 ```
 
 The returned run ID is the approval ID. The reviewer label defaults to `Researcher`. Work-order creation and Study recheck the recorded approval against the exact draft and reconstruct the order using the approved profile snapshot. A changed brief or profile requires a fresh approval. Open questions must be resolved before approval.
 
-Approval is a personal workflow checkpoint and does not authenticate reviewer identity. No signing keys or reviewer registry are required. Existing records remain readable; historical certificates are retained as evidence but no longer verified. Previously signed approvals remain usable when their draft and hash match.
+`approve --hash`, an agent tool, and the loopback review page cannot bind this receipt. A same-user program that can open a pseudo-terminal, or that can write the journal file, still can. Approval does not authenticate reviewer identity. No signing keys or reviewer registry are required. Existing records remain readable; historical certificates are retained as evidence but no longer verified. Previously signed approvals remain usable when their draft and hash match.
 
 ## Resolve study snapshots
 
-Set `JARVIS_DATASETS_FILE` to the absolute path of an operator-controlled JSON object that maps dataset IDs to snapshots. Each entry contains `kind` (`observations`, `ledger`, or `marks`), `source`, `version`, `path`, and lowercase `sha256`. Use an absolute CSV path or a path relative to the registry file. Compute the hash with `Get-FileHash -Algorithm SHA256 -LiteralPath snapshot.csv` in PowerShell or `sha256sum snapshot.csv` in a POSIX shell. Store the digest in lowercase and use a new ID for a new version. Retain the old CSV and registry entry so the same order and dataset IDs can be rerun.
+Set `JARVIS_DATASETS_FILE` to the absolute path of an operator-controlled JSON object that maps dataset IDs to snapshots. Each entry contains `kind` (`observations`, `ledger`, or `marks`), `source`, `version`, `path`, lowercase `sha256`, and `evidence`. Set `evidence` to `synthetic`, `operator_registered`, or `live`. A missing or unknown label is rejected, and Jarvis does not substitute another label. Use an absolute CSV path or a path relative to the registry file. Compute the hash with `Get-FileHash -Algorithm SHA256 -LiteralPath snapshot.csv` in PowerShell or `sha256sum snapshot.csv` in a POSIX shell. Store the digest in lowercase and use a new ID for a new version. Retain the old CSV and registry entry so the same order and dataset IDs can be rerun.
 
-Run `python run.py list-datasets` to display source metadata. Use `python run.py split-dataset DATASET_ID --training-through YYYY-MM-DD` before examining results. The split key defaults to `date` and can be set with `--date-column`. Run Study with `--dataset-id OBSERVATIONS_ID` and, if needed, both `--ledger-dataset-id LEDGER_ID` and `--marks-dataset-id MARKS_ID`. The report records the source and partition hashes in `output.input_provenance`. Use `python run.py freeze-training TRAINING_RUN_ID` once training choices are final. Run the same order and input IDs with `--partition holdout`. The bundled demo command records its predefined splits before running the study. Bundled CSV hashes use LF newlines and operator snapshots use the hash of the file's exact bytes.
+Run `python run.py list-datasets` to display source metadata. Use `python run.py split-dataset DATASET_ID --training-through YYYY-MM-DD` before examining results. The split key defaults to `date` and can be set with `--date-column`. The recorded split returns the training partition only. Holdout rows, counts, session counts, and hashes stay outside the journal until `freeze-training`; replacing or rereading the source CSV does not reveal them through the factories. Run Study with `--dataset-id OBSERVATIONS_ID` and, if needed, both `--ledger-dataset-id LEDGER_ID` and `--marks-dataset-id MARKS_ID`. The report records the source, the registered evidence label, and the partition hash in `output.input_provenance`. Use `python run.py freeze-training TRAINING_RUN_ID` once training choices are final. That records the freeze and then reveals the sealed holdout. Run the same order and input IDs with `--partition holdout`. A holdout still requires a freeze bound to that work order and those training partitions, a conflicting freeze blocks further training, and the training output is rehashed. The bundled demo command records its predefined splits before running the study. Bundled CSV hashes use LF newlines and operator snapshots use the hash of the file's exact bytes. The sealed holdout is encrypted outside the sqlite journal. A same-user reader of that state directory can decrypt it before the freeze; Jarvis APIs and the journal file cannot.
 
 ## Langfuse per factory
 

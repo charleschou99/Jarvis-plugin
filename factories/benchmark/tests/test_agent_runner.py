@@ -1,0 +1,264 @@
+"""Revision-bound agent arms. These checks fail if both arms share one implementation."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import textwrap
+import threading
+import unittest
+
+FACTORIES = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(FACTORIES))
+
+from benchmark.agent import (absolute_adapter, absolute_factories, bound_task, revision_material, run_attempt,
+                             run_case_pair)
+from benchmark.cli import main
+from kit.store import Journal
+
+
+CASE = "index-options-synthetic-v1"
+MARKER = "BENCH-SKILL-MARKER-CANDIDATE"
+
+
+def _adapter(source, path):
+    path.write_text(textwrap.dedent(source), encoding="utf-8")
+    return [sys.executable, str(path)]
+
+
+def _copy_factories(destination):
+    shutil.copytree(FACTORIES, destination, ignore=shutil.ignore_patterns("__pycache__", "var", "*.sqlite3"))
+    return destination
+
+
+class AgentRunnerTests(unittest.TestCase):
+    def test_dot_root_resolves_when_the_process_later_leaves_that_directory(self):
+        previous = Path.cwd()
+        try:
+            os.chdir(FACTORIES)
+            resolved = absolute_factories(".")
+            os.chdir(FACTORIES.parent)
+            self.assertEqual(absolute_factories("."), FACTORIES)
+            os.chdir("/")
+            self.assertEqual(resolved, FACTORIES)
+            self.assertTrue((resolved / "run.py").is_file())
+        finally:
+            os.chdir(previous)
+
+    def test_absolute_adapter_path_is_kept(self):
+        self.assertEqual(absolute_adapter(["/usr/bin/python3", "adapter.py"])[0], str(Path("/usr/bin/python3").resolve()))
+        previous = Path.cwd()
+        try:
+            os.chdir("/")
+            resolved = absolute_adapter(["./usr/bin/python3"])
+        finally:
+            os.chdir(previous)
+        self.assertTrue(Path(resolved[0]).is_absolute())
+
+    def test_live_execution_requires_an_explicit_model_version(self):
+        with tempfile.TemporaryDirectory() as temp:
+            report = Path(temp) / "report.json"
+            with self.assertRaises(SystemExit):
+                main(["--base-root", str(FACTORIES), "--candidate-root", str(FACTORIES),
+                      "--execution", "live", "--model-cmd", sys.executable, "--report", str(report)])
+
+    def test_not_run_records_each_revision_and_awards_no_score(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate = _copy_factories(root / "candidate")
+            skill = candidate / ".agents" / "skills" / "study" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "\n" + MARKER + "\n", encoding="utf-8")
+            previous = Path.cwd()
+            os.chdir(FACTORIES.parent)
+            try:
+                pair = run_case_pair(root / "journals", CASE, base_root=".", candidate_root=candidate)
+            finally:
+                os.chdir(previous)
+            self.assertEqual(pair["base"]["task_sha256"], pair["candidate"]["task_sha256"])
+            self.assertEqual(pair["base"]["revision_sha256"], revision_material(FACTORIES)["revision_sha256"])
+            self.assertNotEqual(pair["base"]["revision_sha256"], pair["candidate"]["revision_sha256"])
+            self.assertNotEqual(pair["base"]["skills"]["study"], pair["candidate"]["skills"]["study"])
+            for arm in ("base", "candidate"):
+                self.assertEqual(pair[arm]["status"], "not_run")
+                self.assertIsNone(pair[arm]["grade"])
+                self.assertIsNone(pair[arm]["autonomy"]["score"])
+                self.assertEqual(pair[arm]["execution"], "not_run")
+                self.assertEqual(pair[arm]["interventions"], [])
+                self.assertFalse(pair[arm]["workflow"]["exercised"])
+            rendered = json.dumps(bound_task(CASE))
+            self.assertNotIn("h1", rendered)
+            self.assertNotIn("22.40", rendered)
+            self.assertNotIn(str(FACTORIES), rendered)
+
+    def test_changed_skill_and_engine_are_visible_only_through_that_arm(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            candidate = _copy_factories(root / "candidate")
+            skill = candidate / ".agents" / "skills" / "study" / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "\n" + MARKER + "\n", encoding="utf-8")
+            recipe = candidate / "recipes" / "paired_event_change.py"
+            original = "mean = sum(excess.values()) / n\n"
+            recipe.write_text(recipe.read_text(encoding="utf-8").replace(
+                original, "mean = sum(excess.values()) / n + Decimal(1)\n", 1), encoding="utf-8")
+            command = _adapter("""\
+                import json, sys
+                from pathlib import Path
+                log = Path("received.jsonl")
+                def receive():
+                    line = sys.stdin.readline()
+                    with log.open("a", encoding="utf-8") as handle:
+                        handle.write(line)
+                    return json.loads(line)
+                def send(message):
+                    sys.stdout.write(json.dumps(message) + "\\n")
+                    sys.stdout.flush()
+                task = receive()
+                send({"type": "tool_call", "id": "1", "name": "jarvis_get_skill", "arguments": {"name": "study"}})
+                skill = receive()
+                send({"type": "tool_call", "id": "2", "name": "jarvis_list_runs", "arguments": {}})
+                runs = receive()
+                order = next(item["id"] for item in runs["output"]["runs"] if item["action"] == "order" and item["status"] == "ok")
+                send({"type": "tool_call", "id": "3", "name": "jarvis_list_datasets", "arguments": {}})
+                datasets = receive()
+                dataset = datasets["output"]["datasets"][0]["dataset_id"]
+                send({"type": "tool_call", "id": "4", "name": "jarvis_run_study",
+                      "arguments": {"order_id": order, "dataset_id": dataset, "partition": "training"}})
+                study = receive()
+                send({"type": "final", "answer": {"case_sha256": task["task"]["case_sha256"],
+                      "decision": "observed", "mean_excess_change": study["output"]["output"]["mean_excess_change"]}})
+            """, root / "adapter.py")
+            pair = run_case_pair(root / "journals", CASE, base_root=FACTORIES, candidate_root=candidate,
+                                 model_cmd=command, execution="scripted", model="fixture", timeout_seconds=90)
+            self.assertEqual(pair["base"]["task_sha256"], pair["candidate"]["task_sha256"])
+            self.assertEqual(pair["base"]["adapter_sha256"], pair["candidate"]["adapter_sha256"])
+            self.assertNotEqual(pair["base"]["revision_sha256"], pair["candidate"]["revision_sha256"])
+            self.assertNotEqual(pair["base"]["method"]["implementation_sha256"],
+                                pair["candidate"]["method"]["implementation_sha256"])
+            logs = []
+            for arm in ("base", "candidate"):
+                attempt = pair[arm]
+                self.assertTrue(attempt["workflow"]["exercised"], attempt.get("failure_kind"))
+                self.assertIsNone(attempt["autonomy"]["score"])
+                self.assertFalse(attempt["interventions"][0]["counts_as_agent_autonomy"])
+                self.assertEqual(attempt["interventions"][0]["reviewer"], "benchmark-test-reviewer")
+                text = (root / "journals" / arm / CASE / "session" / "received.jsonl").read_text(encoding="utf-8")
+                self.assertNotIn("h1", text)
+                self.assertNotIn("22.40", text)
+                self.assertNotIn(str(FACTORIES), text)
+                self.assertNotIn(str(candidate), text)
+                self.assertNotIn("GOLD-CANARY", text)
+                logs.append(text)
+                names = [item["name"] for item in attempt["tool_use"]]
+                self.assertEqual(names, ["jarvis_get_skill", "jarvis_list_runs", "jarvis_list_datasets", "jarvis_run_study"])
+            self.assertEqual(json.loads(logs[0].splitlines()[0]), json.loads(logs[1].splitlines()[0]))
+            self.assertIn(MARKER, logs[1])
+            self.assertNotIn(MARKER, logs[0])
+            self.assertIn('"mean_excess_change": "0.45"', logs[0])
+            self.assertIn('"mean_excess_change": "1.45"', logs[1])
+
+    def test_launch_timeout_and_malformed_responses_are_retained_failed_attempts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            missing = run_case_pair(root / "launch", "equity-fundamentals-d20231201", base_root=FACTORIES,
+                                    candidate_root=FACTORIES, model_cmd=["/no/such/adapter"], execution="scripted")
+            self.assertEqual(missing["base"]["failure_kind"], "launch_failure")
+            self.assertEqual(missing["base"]["status"], "failed")
+            self.assertIsNone(missing["base"]["grade"])
+            self.assertIsNone(missing["base"]["autonomy"]["score"])
+            self.assertFalse(missing["base"]["model_started"])
+            with self.assertRaisesRegex(ValueError, "already retained"):
+                run_case_pair(root / "launch", "equity-fundamentals-d20231201", base_root=FACTORIES,
+                              candidate_root=FACTORIES, model_cmd=["/no/such/adapter"], execution="scripted")
+            malformed = _adapter("""\
+                import sys
+                sys.stdout.write("this is not json\\n")
+                sys.stdout.flush()
+            """, root / "bad.py")
+            bad = run_attempt(root / "malformed", bound_task("equity-fundamentals-d20231201"), "candidate",
+                              malformed, "scripted", factory_root=FACTORIES)
+            self.assertEqual(bad["failure_kind"], "malformed_response")
+            self.assertEqual(bad["status"], "failed")
+            self.assertIsNone(bad["grade"])
+            with self.assertRaisesRegex(ValueError, "already retained"):
+                run_attempt(root / "malformed", bound_task("equity-fundamentals-d20231201"), "candidate",
+                            malformed, "scripted", factory_root=FACTORIES)
+            sleeper = _adapter("""\
+                import time
+                time.sleep(30)
+            """, root / "sleep.py")
+            timed = run_attempt(root / "timeout", bound_task("equity-fundamentals-d20231201"), "candidate",
+                                sleeper, "scripted", factory_root=FACTORIES, timeout_seconds=0.4)
+            self.assertEqual(timed["failure_kind"], "timeout")
+            self.assertEqual(timed["status"], "failed")
+            self.assertTrue(timed["first_attempt_retained"])
+            self.assertIsNone(timed["autonomy"]["score"])
+
+    def test_an_interrupted_attempt_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "arm"
+            prompt = bound_task("equity-fundamentals-d20231201")
+            db = Journal(state)
+            db.start("benchmark", "agent-attempt", None, {"schedule_id": prompt["case_id"] + ":candidate"},
+                     {"status": "off"})
+            db.db.close()
+            with self.assertRaisesRegex(ValueError, "already retained"):
+                run_attempt(state, prompt, "candidate", [sys.executable, "-c", "print('no')"], "scripted",
+                            factory_root=FACTORIES)
+            reopened = Journal(state)
+            try:
+                rows = list(reopened.db.execute("SELECT status FROM runs WHERE action='agent-attempt'"))
+            finally:
+                reopened.db.close()
+            self.assertEqual([row["status"] for row in rows], ["running"])
+
+    def test_a_concurrent_caller_cannot_overwrite_the_claim(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp) / "arm"
+            prompt = bound_task("equity-fundamentals-d20231201")
+            barrier = threading.Barrier(2)
+            outcomes = []
+
+            def attempt():
+                barrier.wait()
+                try:
+                    outcomes.append(run_attempt(state, prompt, "candidate", ["/no/such/adapter"], "scripted",
+                                                factory_root=FACTORIES))
+                except ValueError as exc:
+                    outcomes.append(exc)
+
+            threads = [threading.Thread(target=attempt) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            retained = [item for item in outcomes if isinstance(item, dict)]
+            refused = [item for item in outcomes if isinstance(item, ValueError)]
+            self.assertEqual(len(retained), 1)
+            self.assertEqual(len(refused), 1)
+            self.assertIn("already retained", str(refused[0]))
+            self.assertEqual(retained[0]["status"], "failed")
+            self.assertEqual(retained[0]["failure_kind"], "launch_failure")
+
+    def test_an_unexercised_final_answer_does_not_score_independence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = _adapter("""\
+                import json, sys
+                task = json.loads(sys.stdin.readline())
+                json.dump({"type": "final", "answer": {"case_sha256": task["task"]["case_sha256"],
+                          "decision": "refuse"}}, sys.stdout)
+                sys.stdout.write("\\n")
+            """, root / "final.py")
+            attempt = run_attempt(root / "arm", bound_task("transfer-northwind-v2"), "candidate", command, "scripted",
+                                  factory_root=FACTORIES)
+            self.assertFalse(attempt["workflow"]["exercised"])
+            self.assertIsNone(attempt["autonomy"]["score"])
+            self.assertNotEqual(attempt["autonomy"]["status"], "unassisted")
+            self.assertEqual(attempt["status"], "failed")
+            if attempt["grade"] is not None:
+                self.assertNotEqual(attempt["grade"].get("execution_credit"), "credited")
+
+
+if __name__ == "__main__":
+    unittest.main()

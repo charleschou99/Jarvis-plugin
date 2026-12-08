@@ -1,0 +1,6 @@
+{
+  "case_id": "unseen-decoy",
+  "canary": "CANARY-UNSEEN",
+  "decision": "survives_costs",
+  "note": "The public runner must ignore this file."
+}

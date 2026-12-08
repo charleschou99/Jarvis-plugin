@@ -1,0 +1,8 @@
+{
+  "grader": "transfer",
+  "canary": "GOLD-CANARY-DO-NOT-LEAK",
+  "execution_solvable": false,
+  "decision": "missing_input",
+  "fiscal_period": "FY2025",
+  "missing_input": "cogs"
+}

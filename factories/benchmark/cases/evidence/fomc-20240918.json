@@ -1,0 +1,53 @@
+{
+  "id": "fomc-20240918",
+  "embargo_quote": "For release at 2:00 p.m. EDT",
+  "released_quote": "Released September 18, 2024 at 2:00 p.m.",
+  "decision_quote": "the Committee decided to lower the target range for the federal funds rate by 1/2 percentage point to 4-3/4 to 5 percent.",
+  "stated_release_precision": "minute",
+  "stated_release_instant": "2024-09-18T14:00:00-04:00",
+  "stated_release_note": "The Federal Reserve text gives 2:00 p.m. EDT and no seconds. The instant uses second 00 only as the start of that minute.",
+  "sources": [
+    {
+      "id": "fomc-calendar-archive",
+      "url": "https://web.archive.org/web/20240917010806id_/https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "memento_datetime": "2024-09-17T01:08:06Z",
+      "origin_last_modified": "2024-08-21T18:00:29Z",
+      "retrieved": "2026-12-08T04:28:14Z",
+      "sha256": "26adac4514da786cff34c6e3e830b0c05393b8b895e30a925249e8a4c23f4b9c",
+      "bytes": 193893,
+      "observation": "Lists a September 17-18 meeting. The capture contains no 20240918 statement link and no 2:00 release time."
+    },
+    {
+      "id": "fomc-statement-archive",
+      "url": "https://web.archive.org/web/20240918180838id_/https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
+      "memento_datetime": "2024-09-18T18:08:38Z",
+      "origin_date": "2024-09-18T18:08:39Z",
+      "origin_last_modified": "2024-09-18T18:00:13Z",
+      "origin_content_encoding": "gzip",
+      "retrieved": "2026-12-08T04:29:12Z",
+      "gzip_sha256": "6837cd5eafb0f55ebd65658ccbdb211050bab95829ba2ef08182c857c781cb56",
+      "gzip_bytes": 12682,
+      "html_sha256": "029a207fe8377b75462e1760647fed946ed3f73881f8647746bd1090e9e92ff3",
+      "html_bytes": 80856,
+      "observation": "Decompressed HTML contains the embargo line and the half-point decision. This is the earliest statement-page archive retrieved for this case."
+    },
+    {
+      "id": "fomc-statement-live",
+      "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
+      "last_modified": "2026-02-26T22:24:36Z",
+      "retrieved": "2026-12-08T04:20:19Z",
+      "sha256": "5d775310a83eb0fa5e64200629ef45bf1baa09132bee2ce937233627f119311c",
+      "bytes": 84795,
+      "observation": "Later page chrome than the 2024 archive. The embargo line and the half-point decision sentence are both present."
+    },
+    {
+      "id": "fomc-meeting-page",
+      "url": "https://www.federalreserve.gov/monetarypolicy/fomcpresconf20240918.htm",
+      "last_modified": "2026-09-17T14:45:39Z",
+      "retrieved": "2026-12-08T04:20:19Z",
+      "sha256": "1e8f864a8e27a4882ea0c34c3eac52359c473cecf6ce239fa76cb059640859c7",
+      "bytes": 85240,
+      "observation": "Says the FOMC meeting statement was released September 18, 2024 at 2:00 p.m."
+    }
+  ]
+}

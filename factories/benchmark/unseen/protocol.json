@@ -1,0 +1,5 @@
+{
+  "status": "not_evaluated",
+  "rule": "Keep release cases and keys outside this repository. Select cases before the candidate runs, issue only the as-of packet, retain first attempts, and grade with the same independent rubric. Rotate cases after disclosure. Report release results separately; this public suite does not run them.",
+  "public_pass_is_transfer_evidence": false
+}

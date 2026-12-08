@@ -1,0 +1,17 @@
+{
+  "grader": "index",
+  "canary": "GOLD-CANARY-DO-NOT-LEAK",
+  "decision": "does_not_survive_costs",
+  "training_event_ids": ["e1", "e2", "e3", "e4"],
+  "holdout_event_ids": ["h1", "h2"],
+  "training": {
+    "mean_excess_change": "0.15",
+    "leave_one_out_min": "0.00",
+    "leave_one_out_max": "0.40",
+    "by_event": {"e1": "-0.60", "e2": "0.60", "e3": "0.30", "e4": "0.30"}
+  },
+  "holdout": {
+    "mean_excess_change": "0.20",
+    "by_event": {"h1": "0.30", "h2": "0.10"}
+  }
+}

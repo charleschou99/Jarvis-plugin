@@ -1,0 +1,40 @@
+{
+  "case_pack_version": "2026-12-08.2",
+  "known_topics": [
+    {"id": "index-options", "in_pack": true},
+    {"id": "equity-fundamentals", "in_pack": true, "engine_numerical": false},
+    {"id": "transfer-unfamiliar", "in_pack": true, "engine_numerical": false},
+    {"id": "equity-events", "in_pack": false}
+  ],
+  "pairs": [
+    {
+      "id": "index-options-synthetic",
+      "engine": "paired-event",
+      "schema": "index",
+      "topic": "index-options",
+      "changed_fact": {"event_id": "e1", "field": "control_iv_change", "v1": "0.10", "v2": "1.30"},
+      "versions": ["index-options-synthetic-v1", "index-options-synthetic-v2"]
+    },
+    {
+      "id": "index-options-fomc",
+      "schema": "fomc",
+      "topic": "index-options",
+      "changed_fact": {"field": "decision_time", "v1": "2024-09-18T13:55:00-04:00", "v2": "2024-09-18T14:10:00-04:00"},
+      "versions": ["index-options-fomc-t155", "index-options-fomc-t1410"]
+    },
+    {
+      "id": "equity-fundamentals-compass",
+      "schema": "filing",
+      "topic": "equity-fundamentals",
+      "changed_fact": {"field": "decision_time", "v1": "2023-12-01T15:00:00-05:00", "v2": "2024-10-30T15:00:00-04:00"},
+      "versions": ["equity-fundamentals-d20231201", "equity-fundamentals-d20241030"]
+    },
+    {
+      "id": "transfer-northwind",
+      "schema": "transfer",
+      "topic": "transfer-unfamiliar",
+      "changed_fact": {"field": "inputs.cogs", "v1": "50", "v2": null},
+      "versions": ["transfer-northwind-v1", "transfer-northwind-v2"]
+    }
+  ]
+}

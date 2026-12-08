@@ -1,0 +1,11 @@
+{
+  "grader": "filing",
+  "canary": "GOLD-CANARY-DO-NOT-LEAK",
+  "reported_net_earnings_millions": "10.5",
+  "original_net_earnings_millions": "15.5",
+  "restated_net_earnings_millions": "10.5",
+  "amendment_acceptance_instant": "2024-10-29T17:23:24-04:00",
+  "fiscal_period": "year ended 2023-09-30",
+  "thesis_holds": false,
+  "source_id": "cmp-10ka-2024"
+}

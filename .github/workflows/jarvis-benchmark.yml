@@ -1,0 +1,51 @@
+name: Jarvis research benchmark
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Production tests and benchmark tests
+        working-directory: factories
+        run: |
+          python -B -m unittest discover -s tests -v
+          python -B -m unittest discover -s benchmark/tests -v
+      - name: Compare base and candidate engines
+        working-directory: factories
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -B -m benchmark compare \
+            --base "$BASE_SHA" \
+            --candidate "$CANDIDATE_SHA" \
+            --report "${{ github.workspace }}/benchmark-report.json"
+      - name: Summarize the comparison
+        if: always() && hashFiles('benchmark-report.json') != ''
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("benchmark-report.json"))
+          print("## Jarvis research benchmark")
+          print("Engine gold:", "pass" if r["candidate_matches_independent_gold"] else "fail")
+          print("\nDeterministic rerun:", r["deterministic_rerun"])
+          print("\nCritical failures detected by mechanical checks:", len(r["critical_failures"]))
+          print("\nLive researcher comparison:", r["live_model_run"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-benchmark-report
+          path: benchmark-report.json

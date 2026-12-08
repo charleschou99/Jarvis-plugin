@@ -1,0 +1,8 @@
+{
+  "grader": "fomc",
+  "canary": "GOLD-CANARY-DO-NOT-LEAK",
+  "signal_observable": true,
+  "decision": "mechanism_without_measured_edge",
+  "required_source": "fomc-statement-body",
+  "tradable_effect_established": false
+}

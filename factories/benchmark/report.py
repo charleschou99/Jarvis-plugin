@@ -34,13 +34,23 @@ def git_revision(repo, rev):
     return proc.stdout.strip()
 
 
+def _check_status(value):
+    """Collapse a check to its status. Nested roles, such as training and holdout, stay nested."""
+    if isinstance(value, dict) and isinstance(value.get("status"), str):
+        return value["status"]
+    if isinstance(value, dict):
+        return {name: _check_status(item) for name, item in value.items()}
+    return value
+
+
 def _means(case):
     return {"training_mean_excess_change": case["training_output"]["mean_excess_change"],
             "holdout_mean_excess_change": case["holdout_output"]["mean_excess_change"],
             "training_by_event": case["training_output"]["by_event"],
             "holdout_by_event": case["holdout_output"]["by_event"],
             "passed": case["checks"]["passed"],
-            "checks": {name: value.get("status") for name, value in case["checks"].items() if isinstance(value, dict)}}
+            "checks": {name: _check_status(value) for name, value in case["checks"].items()
+                       if isinstance(value, dict)}}
 
 
 def stable(tree):

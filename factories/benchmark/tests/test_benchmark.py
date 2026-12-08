@@ -202,6 +202,10 @@ class EngineTests(unittest.TestCase):
                             for item in report["topics"]))
         self.assertTrue(any(item["topic"] == "equity-fundamentals" and item["capability"] == "engine_numerical"
                             and item["candidate"] == "not_evaluated" for item in report["topics"]))
+        synthetic = next(item for item in report["topics"] if item["capability"] == "index-options-synthetic-v1")
+        self.assertEqual(synthetic["candidate"]["checks"]["numerical_result"],
+                         {"training": "pass", "holdout": "pass"})
+        self.assertEqual(synthetic["candidate"]["training_mean_excess_change"], "0.45")
         sign = next(item for item in report["seeded_faults"]["faults"] if item["fault"] == REVERSED_BENCHMARK_SIGN)
         self.assertEqual(sign["reasons"], [REVERSED_BENCHMARK_SIGN])
         self.assertTrue(report["interventions"][0]["reviewer"] == "benchmark-test-reviewer")

@@ -45,7 +45,7 @@ python -B -m benchmark compare \
 
 The command runs each tree's `run.py` in its own temporary journal. It exercises profile revision, brief approval, the date split, the holdout gate, training freeze, and the paired-event numbers. It then reruns the candidate and requires the graded numbers to match. Seeded faults — a reversed benchmark sign, a future filing figure, and a blanket refusal on a solvable case — must fail for those reasons.
 
-`baseline/comparison.json` is the output of one run of that command. Reproduce it with the revisions named in the file. Wall-clock seconds are from the host that produced the file. They are not a portable score.
+`baseline/comparison.json` is the output of one run of that command. Reproduce it with the revisions named in the file. Wall-clock seconds and attempt run ids are from the host that produced the file. They are not a portable score and will not match byte for byte.
 
 ## Agent pairs
 

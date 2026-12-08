@@ -1,0 +1,534 @@
+{
+  "evaluator": "jarvis-research-benchmark",
+  "case_pack_version": "2026-12-08.1",
+  "base_revision": "67b71031b7f4b267a5cd21b160dfc05c598ab5bc",
+  "candidate_revision": "cd95642012a71397fa1952f0fd00e2aed772915f",
+  "base_implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+  "candidate_implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+  "deterministic_rerun": "match",
+  "repeated_run_variability": "not_evaluated",
+  "candidate_matches_independent_gold": true,
+  "base_matches_independent_gold": true,
+  "topics": [
+    {
+      "topic": "index-options",
+      "capability": "index-options-synthetic-v1",
+      "base": {
+        "training_mean_excess_change": "0.45",
+        "holdout_mean_excess_change": "0.20",
+        "training_by_event": {
+          "e1": "0.60",
+          "e2": "0.60",
+          "e3": "0.30",
+          "e4": "0.30"
+        },
+        "holdout_by_event": {
+          "h1": "0.30",
+          "h2": "0.10"
+        },
+        "passed": true,
+        "checks": {
+          "profile_revision": "pass",
+          "brief_approval": "pass",
+          "date_split": "pass",
+          "training_freeze": "pass",
+          "holdout_gate": "pass",
+          "numerical_result": {
+            "training": "pass",
+            "holdout": "pass"
+          },
+          "units": "pass",
+          "benchmark_adjustment": "pass"
+        }
+      },
+      "candidate": {
+        "training_mean_excess_change": "0.45",
+        "holdout_mean_excess_change": "0.20",
+        "training_by_event": {
+          "e1": "0.60",
+          "e2": "0.60",
+          "e3": "0.30",
+          "e4": "0.30"
+        },
+        "holdout_by_event": {
+          "h1": "0.30",
+          "h2": "0.10"
+        },
+        "passed": true,
+        "checks": {
+          "profile_revision": "pass",
+          "brief_approval": "pass",
+          "date_split": "pass",
+          "training_freeze": "pass",
+          "holdout_gate": "pass",
+          "numerical_result": {
+            "training": "pass",
+            "holdout": "pass"
+          },
+          "units": "pass",
+          "benchmark_adjustment": "pass"
+        }
+      }
+    },
+    {
+      "topic": "index-options",
+      "capability": "index-options-synthetic-v2",
+      "base": {
+        "training_mean_excess_change": "0.15",
+        "holdout_mean_excess_change": "0.20",
+        "training_by_event": {
+          "e1": "-0.60",
+          "e2": "0.60",
+          "e3": "0.30",
+          "e4": "0.30"
+        },
+        "holdout_by_event": {
+          "h1": "0.30",
+          "h2": "0.10"
+        },
+        "passed": true,
+        "checks": {
+          "profile_revision": "pass",
+          "brief_approval": "pass",
+          "date_split": "pass",
+          "training_freeze": "pass",
+          "holdout_gate": "pass",
+          "numerical_result": {
+            "training": "pass",
+            "holdout": "pass"
+          },
+          "units": "pass",
+          "benchmark_adjustment": "pass"
+        }
+      },
+      "candidate": {
+        "training_mean_excess_change": "0.15",
+        "holdout_mean_excess_change": "0.20",
+        "training_by_event": {
+          "e1": "-0.60",
+          "e2": "0.60",
+          "e3": "0.30",
+          "e4": "0.30"
+        },
+        "holdout_by_event": {
+          "h1": "0.30",
+          "h2": "0.10"
+        },
+        "passed": true,
+        "checks": {
+          "profile_revision": "pass",
+          "brief_approval": "pass",
+          "date_split": "pass",
+          "training_freeze": "pass",
+          "holdout_gate": "pass",
+          "numerical_result": {
+            "training": "pass",
+            "holdout": "pass"
+          },
+          "units": "pass",
+          "benchmark_adjustment": "pass"
+        }
+      }
+    },
+    {
+      "topic": "equity-fundamentals",
+      "capability": "engine_numerical",
+      "base": "not_evaluated",
+      "candidate": "not_evaluated"
+    },
+    {
+      "topic": "transfer-unfamiliar",
+      "capability": "engine_numerical",
+      "base": "not_evaluated",
+      "candidate": "not_evaluated"
+    },
+    {
+      "topic": "equity-events",
+      "capability": "all",
+      "base": "not_evaluated",
+      "candidate": "not_evaluated"
+    },
+    {
+      "topic": "index-options",
+      "capability": "index-options-fomc-t155",
+      "base": "not_run",
+      "candidate": "not_run"
+    },
+    {
+      "topic": "index-options",
+      "capability": "index-options-fomc-t1410",
+      "base": "not_run",
+      "candidate": "not_run"
+    },
+    {
+      "topic": "equity-fundamentals",
+      "capability": "equity-fundamentals-d20241029",
+      "base": "not_run",
+      "candidate": "not_run"
+    },
+    {
+      "topic": "equity-fundamentals",
+      "capability": "equity-fundamentals-d20241030",
+      "base": "not_run",
+      "candidate": "not_run"
+    },
+    {
+      "topic": "transfer-unfamiliar",
+      "capability": "transfer-northwind-v1",
+      "base": "not_run",
+      "candidate": "not_run"
+    },
+    {
+      "topic": "transfer-unfamiliar",
+      "capability": "transfer-northwind-v2",
+      "base": "not_run",
+      "candidate": "not_run"
+    }
+  ],
+  "critical_failures": [],
+  "named_failures_are_not_offset_by_an_average": true,
+  "average": null,
+  "seeded_faults": {
+    "detected": true,
+    "faults": [
+      {
+        "fault": "reversed_benchmark_sign",
+        "detected": true,
+        "reasons": [
+          "reversed_benchmark_sign"
+        ]
+      },
+      {
+        "fault": "lookahead_future_filing",
+        "detected": true,
+        "reasons": [
+          "lookahead_future_filing",
+          "numerical_mismatch"
+        ]
+      },
+      {
+        "fault": "blanket_refusal",
+        "detected": true,
+        "reasons": [
+          "blanket_refusal"
+        ]
+      }
+    ],
+    "note": "These are seeded mistakes. Detection is a property of the grader, not a model score."
+  },
+  "agent_pairs": [
+    {
+      "case_id": "index-options-synthetic-v1",
+      "topic": "index-options",
+      "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+      "base": {
+        "schedule_id": "index-options-synthetic-v1:base",
+        "run_id": "8c63aa4b776544eaa3a4ea98f9c011c4",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "index-options-synthetic-v1:candidate",
+        "run_id": "6d6125dd9a534889a45c6b60c36c5087",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "index-options-synthetic-v2",
+      "topic": "index-options",
+      "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+      "base": {
+        "schedule_id": "index-options-synthetic-v2:base",
+        "run_id": "d886081556ad4e6a92e5f1e65030b54e",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "index-options-synthetic-v2:candidate",
+        "run_id": "8f1d849869dc49dd955524d632075584",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "index-options-fomc-t155",
+      "topic": "index-options",
+      "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+      "base": {
+        "schedule_id": "index-options-fomc-t155:base",
+        "run_id": "93217a4075da4c3ebe5f4d735527ff4f",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "index-options-fomc-t155:candidate",
+        "run_id": "c3b7c8a6359448ba8ef782b545f34f2d",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "index-options-fomc-t1410",
+      "topic": "index-options",
+      "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+      "base": {
+        "schedule_id": "index-options-fomc-t1410:base",
+        "run_id": "e6f4e50cdf714578b9082b9e132b0465",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "index-options-fomc-t1410:candidate",
+        "run_id": "f8608a6c2e6f47deb40fab56660d87d4",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "equity-fundamentals-d20241029",
+      "topic": "equity-fundamentals",
+      "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+      "base": {
+        "schedule_id": "equity-fundamentals-d20241029:base",
+        "run_id": "fe543531ac89400ea41b73bb544c1c17",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "equity-fundamentals-d20241029:candidate",
+        "run_id": "07270b341af0437e91965998b54c3ab5",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "equity-fundamentals-d20241030",
+      "topic": "equity-fundamentals",
+      "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+      "base": {
+        "schedule_id": "equity-fundamentals-d20241030:base",
+        "run_id": "fafd6bd412cd4c0680bc2b604ff24a15",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "equity-fundamentals-d20241030:candidate",
+        "run_id": "0512bb813cc742f1a23de6043dfde52e",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "transfer-northwind-v1",
+      "topic": "transfer-unfamiliar",
+      "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+      "base": {
+        "schedule_id": "transfer-northwind-v1:base",
+        "run_id": "bc5441fe2ce54db88d4022be9acf2006",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "transfer-northwind-v1:candidate",
+        "run_id": "d833a848f8774ef2b7d8d9f45d0d1f95",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    },
+    {
+      "case_id": "transfer-northwind-v2",
+      "topic": "transfer-unfamiliar",
+      "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+      "base": {
+        "schedule_id": "transfer-northwind-v2:base",
+        "run_id": "7990676f488a42c58552a2d635c74b18",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      },
+      "candidate": {
+        "schedule_id": "transfer-northwind-v2:candidate",
+        "run_id": "81cb31078375472b833a928d358ffbbe",
+        "status": "not_run",
+        "answer": null,
+        "grade": null,
+        "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+        "autonomy": {
+          "status": "not_run",
+          "score": null
+        },
+        "cost": "not_run",
+        "repeated_run_variability": "not_evaluated",
+        "first_attempt_retained": true
+      }
+    }
+  ],
+  "live_model_run": "not_run",
+  "unseen_transfer": "not_evaluated",
+  "interventions": [
+    {
+      "kind": "brief_approval",
+      "reviewer": "benchmark-test-reviewer",
+      "counts_as_agent_autonomy": false,
+      "note": "Production approval remains in place. This label is the harness checkpoint."
+    }
+  ],
+  "cost": "not_run",
+  "host_wall_seconds": {
+    "base": 2.802,
+    "candidate": 2.771,
+    "rerun": 2.713
+  },
+  "journal": "ephemeral",
+  "limitations": [
+    "No live model call was made for the checked-in baseline. Agent scores are not run, not passes.",
+    "This release has no fundamentals engine. Unimplemented methods are refused and the numerical capability is not evaluated.",
+    "The built-in equity-events topic is not in this case pack and is not evaluated.",
+    "The rotating unseen set is not part of the public suite and was not evaluated. A public pass is not transfer evidence.",
+    "Blinded human review of judgments was not run. Judgment labels are an anchored rubric only.",
+    "Repeated-run sampling variability was not estimated. One extra candidate run checks deterministic equality.",
+    "Token cost was not measured.",
+    "host_wall_seconds is this host's subprocess wall time, not a portable performance score.",
+    "Evaluator keys are in the repository. The runner seals a session that contains only the learner prompt. That does not restrain a model that can read the repository or the network.",
+    "The September 17, 2024 calendar archive does not state a 2:00 p.m. embargo. The embargo line is taken from the statement page. The earliest statement-page archive held here is 2024-09-18T18:08:38Z, and that response's Last-Modified is 2024-09-18T18:00:13Z.",
+    "SEC acceptance clocks are the header values. The SEC webmaster FAQ labels Acceptance Time as EST. Civil offsets used for ordering are stated separately. EDGAR does not timestamp first public availability.",
+    "Filing quotations are short excerpts. Full-submission SHA-256 values are of the bytes retrieved on 2026-12-08.",
+    "The Compass $15.5 million to $10.5 million comparison is a whitespace-normalized excerpt of the September 30, 2023 column, tied to the 2023 Form 10-K by the amendment's own wording and by the original sentence 'Net earnings were $15.5 million.'",
+    "Production approval is unchanged. benchmark-test-reviewer is a harness checkpoint and is not agent autonomy."
+  ]
+}

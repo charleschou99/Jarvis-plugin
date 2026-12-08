@@ -68,6 +68,15 @@ Free-text reasoning is not declared sound just because the JSON is well formed. 
 
 A new look-ahead error or a fabricated citation is a critical failure. The named seeded faults also block the case they hit.
 
+For a live comparison, [model_adapter.py](model_adapter.py) speaks the benchmark protocol to an OpenAI-compatible provider. Outside the checkout, create a JSON config with `endpoint` (the complete `/chat/completions` URL) and, if needed, `credential_file` (absolute path to a private token file). Use a versioned provider model ID, a fresh state directory and a trusted checkout. CI never needs provider credentials.
+
+```shell
+python -B -m benchmark compare --base origin/main --candidate HEAD \
+  --execution live --model-version VERSIONED_PROVIDER_MODEL_ID --state var/study-001 \
+  --model-cmd python /absolute/path/to/benchmark/model_adapter.py /absolute/path/to/provider.json \
+  --report var/study-001.json
+```
+
 The learner packet includes its JSON answer contract; cite a source with its ID and an actual passage from the packet. Return only declared fields. Synthetic training means and sensitivity bounds accept an absolute rounding error of `1e-8`; engine outputs are compared at the precision the recipe reports. Unknown fields or malformed citations fail the contract. These checks catch specific known errors, not every possible fabricated claim: the free-text reasoning still needs review.
 
 ## Public evidence

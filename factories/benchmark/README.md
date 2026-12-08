@@ -49,7 +49,7 @@ The command runs each tree's `run.py` in its own temporary journal. It exercises
 
 ## Agent pairs
 
-The runner issues the same prompt, tool budget, and model label to a base arm and a candidate arm. Each arm gets a fresh journal and a directory that contains only `prompt.json`. The first attempt is kept, including a failure.
+Both arms receive the same point-in-time task and tool budget. What differs is the Jarvis revision under test. The public packets and evaluator keys are for regression, not a secret test. Use a trusted adapter that exposes only the supplied session protocol to the model. A working directory is not a sandbox. See [the adapter protocol](ADAPTER.md).
 
 If no model command is configured, every arm is **not run**. A missing run is never stored as a pass. To exercise the path with a local fixture, pass `--execution scripted` and a command that reads the prompt JSON on stdin. `--execution live` is the only label for a real model command. This repository's baseline did not make a live model call.
 
@@ -58,11 +58,13 @@ python -B -m benchmark compare \
   --base-root . \
   --candidate-root . \
   --execution scripted \
-  --model-cmd python fixture_answer.py \
+  --model-cmd python /absolute/path/to/fixture_answer.py \
   --report /tmp/scripted-benchmark.json
 ```
 
-Token cost is **not run** unless a future live command returns it. Repeated-run variability is **not evaluated**. Blinded human review is **not run**. The judgment label is an anchored rubric. A disputed judgment does not become a pass, and the report does not publish an average that can offset a named failure.
+No token or dollar cost is inferred from host time. The ordinary comparison is a single paired schedule, not an estimate of stochastic variability. For repeated independent live schedules on the same commits, run `python -m benchmark.replicates run1.json run2.json` to see the paired outcome counts. Do not select only successful runs.
+
+Free-text reasoning is not declared sound just because the JSON is well formed. Mechanical judgment credit is **provisional**. After a live run use `python -m benchmark.review prepare comparison.json cards.json`. Give only the randomized cards to a reviewer. They rate claim support, the competing explanation and limits to inference, with a note. `python -m benchmark.review score comparison.json cards.json` joins ratings back to the arms without overwriting mechanical failures. The checked-in baseline has no live answers or human ratings.
 
 A new look-ahead error or a fabricated citation is a critical failure. The named seeded faults also block the case they hit.
 

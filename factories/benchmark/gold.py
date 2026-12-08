@@ -38,8 +38,9 @@ def leave_one_out(values):
 
 def paired_event(rows, event_ids):
     """Mean excess change after subtracting the matched control, by event and cohort."""
-    selected = [row for row in rows if row["event_id"] in set(event_ids)]
-    if len(selected) != len(set(event_ids)):
+    expected_ids = set(event_ids)
+    selected = [row for row in rows if row["event_id"] in expected_ids]
+    if len(selected) != len(expected_ids) or {r["event_id"] for r in selected} != expected_ids:
         raise ValueError("Every named event must appear once in the panel.")
     excesses = [(row["event_id"], row["cohort"], _excess(row)) for row in selected]
     cohorts = {}
@@ -59,7 +60,7 @@ def paired_event(rows, event_ids):
 
 def cost_decision(mean, cost):
     """The edge survives only when the training mean clears the stated cost."""
-    return "survives_costs" if _decimal(mean) >= _decimal(cost) else "does_not_survive_costs"
+    return "survives_costs" if _decimal(mean) > _decimal(cost) else "does_not_survive_costs"
 
 
 def index_expectation(packet, key):

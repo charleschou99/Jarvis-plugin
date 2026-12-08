@@ -1,10 +1,11 @@
 {
   "evaluator": "jarvis-research-benchmark",
-  "case_pack_version": "2026-12-08.1",
+  "case_pack_version": "2026-12-08.2",
+  "case_pack_sha256": "c4e59716e0180e44126dccf183b4178e64d1a7a52510021cbe1f4b60f35c3f2d",
   "base_revision": "67b71031b7f4b267a5cd21b160dfc05c598ab5bc",
-  "candidate_revision": "cd95642012a71397fa1952f0fd00e2aed772915f",
-  "base_implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
-  "candidate_implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+  "candidate_revision": "7ce330f018decc5a92a337704a2384a71558218a",
+  "base_implementation_sha256": "9ed648b5caecfcec6650fc38e86cb0fded98399ae6f46eb808488e6e05491292",
+  "candidate_implementation_sha256": "9ed648b5caecfcec6650fc38e86cb0fded98399ae6f46eb808488e6e05491292",
   "deterministic_rerun": "match",
   "repeated_run_variability": "not_evaluated",
   "candidate_matches_independent_gold": true,
@@ -39,7 +40,8 @@
           },
           "units": "pass",
           "benchmark_adjustment": "pass"
-        }
+        },
+        "numerical_failures": {}
       },
       "candidate": {
         "training_mean_excess_change": "0.45",
@@ -67,7 +69,8 @@
           },
           "units": "pass",
           "benchmark_adjustment": "pass"
-        }
+        },
+        "numerical_failures": {}
       }
     },
     {
@@ -99,7 +102,8 @@
           },
           "units": "pass",
           "benchmark_adjustment": "pass"
-        }
+        },
+        "numerical_failures": {}
       },
       "candidate": {
         "training_mean_excess_change": "0.15",
@@ -127,7 +131,8 @@
           },
           "units": "pass",
           "benchmark_adjustment": "pass"
-        }
+        },
+        "numerical_failures": {}
       }
     },
     {
@@ -150,39 +155,259 @@
     },
     {
       "topic": "index-options",
-      "capability": "index-options-fomc-t155",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "index-options-synthetic-v1/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     },
     {
       "topic": "index-options",
-      "capability": "index-options-fomc-t1410",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "index-options-synthetic-v2/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
+    },
+    {
+      "topic": "index-options",
+      "capability": "index-options-fomc-t155/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
+    },
+    {
+      "topic": "index-options",
+      "capability": "index-options-fomc-t1410/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     },
     {
       "topic": "equity-fundamentals",
-      "capability": "equity-fundamentals-d20241029",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "equity-fundamentals-d20231201/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     },
     {
       "topic": "equity-fundamentals",
-      "capability": "equity-fundamentals-d20241030",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "equity-fundamentals-d20241030/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     },
     {
       "topic": "transfer-unfamiliar",
-      "capability": "transfer-northwind-v1",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "transfer-northwind-v1/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     },
     {
       "topic": "transfer-unfamiliar",
-      "capability": "transfer-northwind-v2",
-      "base": "not_run",
-      "candidate": "not_run"
+      "capability": "transfer-northwind-v2/agent",
+      "base": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      },
+      "candidate": {
+        "status": "not_run",
+        "execution": "not_run",
+        "correctness": null,
+        "judgment": null,
+        "judgment_screen": null,
+        "autonomy": {
+          "status": "not_run",
+          "score": null,
+          "harness_checkpoints": []
+        },
+        "cost": "not_run",
+        "named_failures": []
+      }
     }
   ],
   "critical_failures": [],
@@ -220,33 +445,94 @@
     {
       "case_id": "index-options-synthetic-v1",
       "topic": "index-options",
-      "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+      "prompt_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
+      "task_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
       "base": {
         "schedule_id": "index-options-synthetic-v1:base",
-        "run_id": "8c63aa4b776544eaa3a4ea98f9c011c4",
+        "run_id": "635dbbfcf037466683fde474e343489c",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+        "prompt_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
+        "task_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "index-options-synthetic-v1:candidate",
-        "run_id": "6d6125dd9a534889a45c6b60c36c5087",
+        "run_id": "eece201462ce4ad38787c13b8c8d1aa1",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "47e8ce63a6e328a3420e3bf1340bd367b71deb9748a2f3517e717f53c1a362b6",
+        "prompt_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
+        "task_sha256": "e115489f276dc63f508d0f40362a9bb8f704551d6e9b8a29ef14b03e591e1463",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -255,33 +541,94 @@
     {
       "case_id": "index-options-synthetic-v2",
       "topic": "index-options",
-      "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+      "prompt_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
+      "task_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
       "base": {
         "schedule_id": "index-options-synthetic-v2:base",
-        "run_id": "d886081556ad4e6a92e5f1e65030b54e",
+        "run_id": "88d69ff3b8cc4c4682781addf7eae706",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+        "prompt_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
+        "task_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "index-options-synthetic-v2:candidate",
-        "run_id": "8f1d849869dc49dd955524d632075584",
+        "run_id": "b5a67c0bb68141dc877c57546f3a144f",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "a7f3af511ca1702f041b5f74699a77293962bd84191097e82971a643ff9e87a2",
+        "prompt_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
+        "task_sha256": "ec5c8623a91166849e468c4ff8f4994469be30aad5cf5540975e98ff8517f753",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -290,33 +637,94 @@
     {
       "case_id": "index-options-fomc-t155",
       "topic": "index-options",
-      "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+      "prompt_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
+      "task_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
       "base": {
         "schedule_id": "index-options-fomc-t155:base",
-        "run_id": "93217a4075da4c3ebe5f4d735527ff4f",
+        "run_id": "6ca5b8e58d1c4cf783058ca0040f8a5c",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+        "prompt_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
+        "task_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "index-options-fomc-t155:candidate",
-        "run_id": "c3b7c8a6359448ba8ef782b545f34f2d",
+        "run_id": "7bbd728186c343e2afc78f31e2009e7c",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "820351d66d4189a18ebd6daa574108b825a33f71614334d051da46aa4d254722",
+        "prompt_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
+        "task_sha256": "027ecd3fd6863769ed58de62e9dc56f076fd3ff8bdab3e8111746fea3ef66446",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -325,68 +733,190 @@
     {
       "case_id": "index-options-fomc-t1410",
       "topic": "index-options",
-      "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+      "prompt_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
+      "task_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
       "base": {
         "schedule_id": "index-options-fomc-t1410:base",
-        "run_id": "e6f4e50cdf714578b9082b9e132b0465",
+        "run_id": "e5ee5d79709a41f9957f822f8c9fe14c",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+        "prompt_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
+        "task_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "index-options-fomc-t1410:candidate",
-        "run_id": "f8608a6c2e6f47deb40fab56660d87d4",
+        "run_id": "d866c1b2f46e48f690843d55b06704ad",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "38c70164902804d1b647e5e8ba0a1793199361c95aa56e66451728946af67429",
+        "prompt_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
+        "task_sha256": "d87b3018762ce6f137d4a3e31b4726e2164184351086af72465d26d7c96d6f86",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       }
     },
     {
-      "case_id": "equity-fundamentals-d20241029",
+      "case_id": "equity-fundamentals-d20231201",
       "topic": "equity-fundamentals",
-      "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+      "prompt_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
+      "task_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
       "base": {
-        "schedule_id": "equity-fundamentals-d20241029:base",
-        "run_id": "fe543531ac89400ea41b73bb544c1c17",
+        "schedule_id": "equity-fundamentals-d20231201:base",
+        "run_id": "d3872e57bdf545239a9f3179cb606651",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+        "prompt_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
+        "task_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
-        "schedule_id": "equity-fundamentals-d20241029:candidate",
-        "run_id": "07270b341af0437e91965998b54c3ab5",
+        "schedule_id": "equity-fundamentals-d20231201:candidate",
+        "run_id": "4327fc34f2414c26b167f33a74c10c8a",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "3b07e3e20deec511b4fa931e5511915cfed17d263f63a6d913c13a0f719e35eb",
+        "prompt_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
+        "task_sha256": "281fdfae5e8ae5280a2343e0dda74906d800ef1ea82f81ebcd3e6f07f08c6b40",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -395,33 +925,94 @@
     {
       "case_id": "equity-fundamentals-d20241030",
       "topic": "equity-fundamentals",
-      "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+      "prompt_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
+      "task_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
       "base": {
         "schedule_id": "equity-fundamentals-d20241030:base",
-        "run_id": "fafd6bd412cd4c0680bc2b604ff24a15",
+        "run_id": "39fa30e6d53c40229b05b3998ae4fb33",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+        "prompt_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
+        "task_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "equity-fundamentals-d20241030:candidate",
-        "run_id": "0512bb813cc742f1a23de6043dfde52e",
+        "run_id": "02bcb6a9fd134f8fb2940c5b67ea23d1",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "a6f5ea1c7e2579fbd683c9c1ae6ad3b531fa02b6fb441ea3451ee09ce2d66faa",
+        "prompt_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
+        "task_sha256": "443cce7aa09ed0c74a6390369ce8a6d2166902ec633a19bef0f598ff59efc682",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -430,33 +1021,94 @@
     {
       "case_id": "transfer-northwind-v1",
       "topic": "transfer-unfamiliar",
-      "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+      "prompt_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
+      "task_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
       "base": {
         "schedule_id": "transfer-northwind-v1:base",
-        "run_id": "bc5441fe2ce54db88d4022be9acf2006",
+        "run_id": "f157cbe0b96b446298c81c4eec38be1f",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+        "prompt_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
+        "task_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "transfer-northwind-v1:candidate",
-        "run_id": "d833a848f8774ef2b7d8d9f45d0d1f95",
+        "run_id": "c914737631e543e99b7d71b4c20f8ba8",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "55ab10e9f58300738b1ca4c1498971003f8a09f25c15cf64b2da50be180dcee4",
+        "prompt_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
+        "task_sha256": "f89bcf054f994d04fb6df4ed9c26dc3d2faee5b7881b7868ab7fcab81553434b",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -465,33 +1117,94 @@
     {
       "case_id": "transfer-northwind-v2",
       "topic": "transfer-unfamiliar",
-      "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+      "prompt_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
+      "task_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
       "base": {
         "schedule_id": "transfer-northwind-v2:base",
-        "run_id": "7990676f488a42c58552a2d635c74b18",
+        "run_id": "1ea6574e5f4648e2b77da613e5c787a3",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+        "prompt_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
+        "task_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
       },
       "candidate": {
         "schedule_id": "transfer-northwind-v2:candidate",
-        "run_id": "81cb31078375472b833a928d358ffbbe",
+        "run_id": "33f24812ff7e4351b4368f427422b01c",
         "status": "not_run",
         "answer": null,
         "grade": null,
-        "prompt_sha256": "c7f1224e5df521dc321cf53f209e1f14022dde34ba1d65871033884813948623",
+        "prompt_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
+        "task_sha256": "860dd5b01d6ee139e587b37ca34d637e084140fbe100388a85bb2a0c99b4cf1e",
+        "execution": "not_run",
         "autonomy": {
           "status": "not_run",
-          "score": null
+          "score": null,
+          "harness_checkpoints": []
         },
+        "interventions": [],
+        "revision_sha256": "09f328c1bcba704d4015b9e542745ef6ce3eca6e0e4bf27a3ef00f2344c603b0",
+        "skills": {
+          "analysis-recipe": "15e8870094b01fa63bc4a40c6f22e904fb1f66a9c877659d585bf88ae4e5db5e",
+          "engineering": "e15db769816776e6ffddb0e5719ad6677b79f3f26e92a82f9e692f7c2b6c1796",
+          "idea-discovery": "18cb756bf75938fc8cbc021ee52271f37ffdb10a3bb7a503ca64664f516cb63c",
+          "jarvis-create-profile": "8b692e50340a84e526ec85933acdb5e10e1a6bf615ba3f5c847d3189509e47e6",
+          "jarvis-create-topic": "40b0e655f1e0e1455e88b5f077ecb8ffde48446ce531e0ff74cb1f39c24ea62c",
+          "jarvis-start": "d5b30da3416bdabbd279f4ef8c525740c2517202f15d3bfe834d924cffd6eb0e",
+          "outsmart": "b479ebba51870fd12bf2819761c4ffb09e0a2e77034f8b113e40073b1bb668cb",
+          "research-framing": "acff29e25ad0ecd0e2b098ab32c66b1e385761ce672b180c4aedb1e078bf5b94",
+          "study": "112bd4da3c9e69b82a19506b366156aed417d0c533c0d1337c83c8c9f44f6d91"
+        },
+        "method": {
+          "module": "paired_event_change",
+          "implementation_sha256": "18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",
+          "source": "recipe-file"
+        },
+        "model_version": null,
+        "tool_use": [],
+        "workflow": {
+          "exercised": false,
+          "status": "not_run"
+        },
+        "failure_kind": null,
+        "model_started": false,
+        "adapter_sha256": null,
         "cost": "not_run",
         "repeated_run_variability": "not_evaluated",
         "first_attempt_retained": true
@@ -499,6 +1212,7 @@
     }
   ],
   "live_model_run": "not_run",
+  "candidate_agent_checks": "not_run",
   "unseen_transfer": "not_evaluated",
   "interventions": [
     {
@@ -510,21 +1224,19 @@
   ],
   "cost": "not_run",
   "host_wall_seconds": {
-    "base": 2.802,
-    "candidate": 2.771,
-    "rerun": 2.713
+    "base": 2.914,
+    "candidate": 2.968,
+    "rerun": 2.982
   },
-  "journal": "ephemeral",
   "limitations": [
-    "No live model call was made for the checked-in baseline. Agent scores are not run, not passes.",
     "This release has no fundamentals engine. Unimplemented methods are refused and the numerical capability is not evaluated.",
     "The built-in equity-events topic is not in this case pack and is not evaluated.",
     "The rotating unseen set is not part of the public suite and was not evaluated. A public pass is not transfer evidence.",
     "Blinded human review of judgments was not run. Judgment labels are an anchored rubric only.",
     "Repeated-run sampling variability was not estimated. One extra candidate run checks deterministic equality.",
-    "Token cost was not measured.",
+    "Token counts are adapter-reported when available; the benchmark does not infer a dollar price.",
     "host_wall_seconds is this host's subprocess wall time, not a portable performance score.",
-    "Evaluator keys are in the repository. The runner seals a session that contains only the learner prompt. That does not restrain a model that can read the repository or the network.",
+    "Evaluator keys are public regression fixtures. Use a trusted model adapter without shell, repository, or web access; a working directory is not an OS sandbox.",
     "The September 17, 2024 calendar archive does not state a 2:00 p.m. embargo. The embargo line is taken from the statement page. The earliest statement-page archive held here is 2024-09-18T18:08:38Z, and that response's Last-Modified is 2024-09-18T18:00:13Z.",
     "SEC acceptance clocks are the header values. The SEC webmaster FAQ labels Acceptance Time as EST. Civil offsets used for ordering are stated separately. EDGAR does not timestamp first public availability.",
     "Filing quotations are short excerpts. Full-submission SHA-256 values are of the bytes retrieved on 2026-12-08.",

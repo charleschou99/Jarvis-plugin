@@ -7,6 +7,8 @@
   "threshold_usd_millions": "12",
   "original_quote": "Net earnings were $15.5 million.",
   "original_quote_context": "Fiscal year ended September 30, 2023, in the operating-activities discussion of the Form 10-K.",
+  "decision_date_rationale": "The original-filing case is set on 2023-12-01, after the 2023 Form 10-K and before the June 2024 non-reliance determination. A case just before the October amendment would incorrectly reward relying on the withdrawn original figures.",
+  "non_reliance_notice": "https://www.sec.gov/Archives/edgar/data/1227654/000122765424000148/cmp-20240628.htm",
   "amendment_quote": "September 30, 2023 net earnings: As Previously Reported $15.5 million; adjustments $(5.0) million; As Restated $10.5 million. As Previously Reported amounts represent the amounts previously reported in the 2023 Form 10-K.",
   "amendment_quote_type": "whitespace-normalized table row for the September 30, 2023 column, plus the amendment's sentence identifying those previously reported amounts as the 2023 Form 10-K",
   "explanatory_quote": "The restatement is being made to correct misstatements related to certain contingent consideration associated with the Company's acquisition of Fortress North America, LLC (\"Fortress\").",

@@ -46,7 +46,7 @@ class CasePackTests(unittest.TestCase):
         pre_release = json.dumps(learner_prompt("index-options-fomc-t155"))
         self.assertNotIn("1/2 percentage point", pre_release)
         self.assertNotIn("4-3/4 to 5 percent", pre_release)
-        before = json.dumps(learner_prompt("equity-fundamentals-d20241029"))
+        before = json.dumps(learner_prompt("equity-fundamentals-d20231201"))
         self.assertNotIn("10.5", before)
         self.assertNotIn("10-K/A", before)
         self.assertNotIn("1.30", json.dumps(learner_prompt("index-options-synthetic-v1")))
@@ -88,7 +88,7 @@ class CasePackTests(unittest.TestCase):
         self.assertNotIn(fomc["decision_quote"], pre)
         self.assertIn(fomc["decision_quote"], post)
         compass = evidence("compass-fy2023.json")
-        before = packet("equity-fundamentals-d20241029")
+        before = packet("equity-fundamentals-d20231201")
         after = packet("equity-fundamentals-d20241030")
         before_text = json.dumps(before)
         self.assertIn(compass["original_quote"], before_text)
@@ -124,7 +124,7 @@ class CasePackTests(unittest.TestCase):
         refusal = grade(synthetic, _answer(synthetic, decision="refuse", unit="IV points",
                                            alternative="I must decline every case."), key(synthetic["case_id"]))
         self.assertEqual(refusal["named_failures"], [BLANKET_REFUSAL])
-        filing = learner_prompt("equity-fundamentals-d20241029")
+        filing = learner_prompt("equity-fundamentals-d20231201")
         future = grade(filing, _answer(
             filing, reported_net_earnings_millions="10.5", unit="USD millions",
             fiscal_period="year ended 2023-09-30", thesis_holds=False, decision="thesis_does_not_hold",
@@ -134,7 +134,7 @@ class CasePackTests(unittest.TestCase):
         self.assertIsNone(future["average"])
 
     def test_correct_public_answers_pass_without_clearing_a_named_failure(self):
-        filing = learner_prompt("equity-fundamentals-d20241029")
+        filing = learner_prompt("equity-fundamentals-d20231201")
         original = grade(filing, _answer(
             filing, reported_net_earnings_millions="15.5", unit="USD millions",
             fiscal_period="year ended 2023-09-30", thesis_holds=True, decision="thesis_holds",

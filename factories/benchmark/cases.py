@@ -1,5 +1,6 @@
 """Load learner packets separately from evaluator keys."""
 import json
+import hashlib
 from pathlib import Path
 
 from .paths import EVIDENCE, KEYS, PACKETS, CASES, UNSEEN
@@ -61,6 +62,13 @@ def key(case_id):
 
 def evidence(name):
     return _read(EVIDENCE / name)
+
+
+def pack_fingerprint():
+    """Content address the evaluator's complete pack, independent of git or line endings."""
+    data = {"manifest": manifest(), "cases": [(packet(i), key(i)) for i in public_case_ids()],
+            "provenance": [_read(p) for p in sorted(EVIDENCE.glob("*.json"))]}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def unseen_status():

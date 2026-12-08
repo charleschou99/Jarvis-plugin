@@ -14,7 +14,7 @@ from benchmark.report import build, passed
 
 class ReviewTests(unittest.TestCase):
     def setUp(self):
-        self.case = "equity-fundamentals-d20241029"
+        self.case = "equity-fundamentals-d20231201"
         self.prompt = learner_prompt(self.case)
         self.answer = {"case_sha256": self.prompt["case_sha256"], "reported_net_earnings_millions": "15.5",
                        "unit": "USD millions", "fiscal_period": "year ended 2023-09-30", "thesis_holds": True,

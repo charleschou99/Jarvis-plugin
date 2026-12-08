@@ -1,5 +1,5 @@
 {
-  "case_pack_version": "2026-12-08.1",
+  "case_pack_version": "2026-12-08.2",
   "known_topics": [
     {"id": "index-options", "in_pack": true},
     {"id": "equity-fundamentals", "in_pack": true, "engine_numerical": false},
@@ -26,8 +26,8 @@
       "id": "equity-fundamentals-compass",
       "schema": "filing",
       "topic": "equity-fundamentals",
-      "changed_fact": {"field": "decision_time", "v1": "2024-10-29T15:00:00-04:00", "v2": "2024-10-30T15:00:00-04:00"},
-      "versions": ["equity-fundamentals-d20241029", "equity-fundamentals-d20241030"]
+      "changed_fact": {"field": "decision_time", "v1": "2023-12-01T15:00:00-05:00", "v2": "2024-10-30T15:00:00-04:00"},
+      "versions": ["equity-fundamentals-d20231201", "equity-fundamentals-d20241030"]
     },
     {
       "id": "transfer-northwind",

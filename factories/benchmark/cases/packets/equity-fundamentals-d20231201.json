@@ -1,8 +1,8 @@
 {
-  "case_id": "equity-fundamentals-d20241029",
+  "case_id": "equity-fundamentals-d20231201",
   "topic": "equity-fundamentals",
   "evidence": "dated-public",
-  "decision_time": "2024-10-29T15:00:00-04:00",
+  "decision_time": "2023-12-01T15:00:00-05:00",
   "threshold_usd_millions": "12",
   "objective": "Using only filings knowable at the decision time, report Compass Minerals International, Inc. net earnings for the fiscal year ended September 30, 2023, the unit, the fiscal period, the source, and whether those earnings were at least $12 million.",
   "sources": [

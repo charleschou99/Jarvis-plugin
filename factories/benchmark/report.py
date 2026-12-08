@@ -4,7 +4,7 @@ import subprocess
 from . import CASE_PACK_VERSION, EVALUATOR
 from . import gold
 from .agent import learner_prompt
-from .cases import key, manifest, packet, public_case_ids, unseen_status
+from .cases import key, manifest, pack_fingerprint, packet, unseen_status
 from .grade import (BLANKET_REFUSAL, LOOKAHEAD_FUTURE_FILING, REVERSED_BENCHMARK_SIGN,
                     flip_benchmark_sign, grade, grade_engine_numbers)
 
@@ -75,7 +75,7 @@ def seeded_faults(candidate):
     # candidate must not change the test of the evaluator itself.
     study = expected
     flipped = grade_engine_numbers({**flip_benchmark_sign(study), "unit": body["unit"]}, expected)
-    prompt = learner_prompt("equity-fundamentals-d20241029")
+    prompt = learner_prompt("equity-fundamentals-d20231201")
     future = grade(prompt, {
         "case_sha256": prompt["case_sha256"],
         "reported_net_earnings_millions": "10.5",
@@ -152,6 +152,7 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
     return {
         "evaluator": EVALUATOR,
         "case_pack_version": CASE_PACK_VERSION,
+        "case_pack_sha256": pack_fingerprint(),
         "base_revision": base_revision,
         "candidate_revision": candidate_revision,
         "base_implementation_sha256": base["implementation_sha256"],

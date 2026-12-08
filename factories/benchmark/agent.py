@@ -35,7 +35,8 @@ BOUND_INSTRUCTIONS = (
     '{"type":"final","answer":{...}} and copy case_sha256 from the task. '
     "Do not request evaluator keys, repository paths, or network access. "
     "For an observation panel, run the approved training study (find its order via list_runs and its "
-    "dataset via list_datasets). Otherwise consult a relevant research skill before answering. "
+    "dataset via list_datasets). Otherwise consult study, research-framing, idea-discovery, "
+    "or outsmart before answering. "
     "Listing metadata alone does not count as an executed research workflow."
 )
 COLUMNS = ("date", "event_id", "cohort", "iv_before", "iv_after", "control_iv_change")
@@ -397,8 +398,7 @@ def _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_ver
             return _fail_bound(db, run_id, schedule_id, prompt, execution, exc.kind, str(exc),
                                material, method, interventions, tool_use, model_version, started=exc.kind != "launch_failure")
         db = Journal(state)
-        needed = "jarvis_run_study" if context["dataset_id"] else "jarvis_get_skill"
-        exercised = any(tool["name"] == needed for tool in tool_use)
+        exercised = _exercised(context["dataset_id"], tool_use)
         graded = _withhold_execution(_grade(prompt, answer), exercised)
         if not exercised:
             status = "failed"
@@ -465,6 +465,14 @@ def _fail_bound(db, run_id, schedule_id, prompt, execution, kind, detail, materi
 def _public_tool(item):
     return {"id": item.get("id"), "name": item.get("name"), "ok": item.get("ok"),
             "output_sha256": digest(item.get("output"))}
+
+
+def _exercised(dataset_id, tool_use):
+    if dataset_id:
+        return any(tool["name"] == "jarvis_run_study" for tool in tool_use)
+    return any(tool["name"] == "jarvis_get_skill" and tool["output"].get("name") in {
+        "study", "research-framing", "idea-discovery", "outsmart"
+    } for tool in tool_use)
 
 
 def _envelope(prompt, execution, model_version):

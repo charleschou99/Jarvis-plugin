@@ -41,7 +41,7 @@ jobs:
           print("## Jarvis research benchmark")
           print("Engine gold:", "pass" if r["candidate_matches_independent_gold"] else "fail")
           print("\nDeterministic rerun:", r["deterministic_rerun"])
-          print("\nCritical failures:", len(r["critical_failures"]))
+          print("\nCritical failures detected by mechanical checks:", len(r["critical_failures"]))
           print("\nLive researcher comparison:", r["live_model_run"])
           PY
       - uses: actions/upload-artifact@v4

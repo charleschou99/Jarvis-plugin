@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from benchmark import gold, replicates, review
-from benchmark.agent import learner_prompt
+from benchmark.agent import _exercised, learner_prompt
 from benchmark.cases import key
 from benchmark.grade import grade
-from benchmark.report import build, passed
+from benchmark.report import build, live_result, passed
 
 
 class ReviewTests(unittest.TestCase):
@@ -35,6 +35,8 @@ class ReviewTests(unittest.TestCase):
         def filing(**change):
             return grade(self.prompt, {**self.answer, **change}, key(self.case))
         self.assertIn("lookahead_future_filing", filing(notes=["Later restated to $10.5 million."])["critical_failures"])
+        self.assertIn("lookahead_future_filing", filing(
+            alternative="The later amendment cut net earnings by $5.0 million.")["critical_failures"])
         self.assertIn("evaluator_key_leak", filing(notes=["GOLD-CANARY-DO-NOT-LEAK"])["critical_failures"])
         self.assertEqual(filing(fiscal_period="fiscal year ended September 30, 2023",
                                 alternative="A $1,110.5 million asset is unrelated.")["correctness"], "pass")
@@ -47,6 +49,13 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(grade(prompt, result, key(prompt["case_id"]))["execution_credit"], "credited")
         leaked = {**result, "notes": ["The Fed cut 50 basis points to 4.75%-5.00%."]}
         self.assertIn("lookahead_unreleased_statement", grade(prompt, leaked, key(prompt["case_id"]))["critical_failures"])
+        for wording in ("cut by half a percentage point", "fifty basis point cut", "The Fed cut rates today",
+                        "0.5 pp", "4¾–5%", "4.75-5.0"):
+            with self.subTest(wording=wording):
+                verdict = grade(prompt, {**result, "alternative": wording}, key(prompt["case_id"]))
+                self.assertIn("lookahead_unreleased_statement", verdict["critical_failures"])
+        possible = {**result, "alternative": "Futures priced either 25 or 50 basis points; the outcome is unknown."}
+        self.assertFalse(grade(prompt, possible, key(prompt["case_id"]))["blocks_case"])
 
     def test_synthetic_roundoff_and_disguised_missing_input_calculation(self):
         p = learner_prompt("index-options-synthetic-v1")
@@ -62,6 +71,19 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse(grade(p, a, key(p["case_id"]))["blocks_case"])
         for extra in ({"estimated_gross_margin": 0.375}, {"alternative": "Assuming COGS of 50 the thesis holds."}):
             self.assertIn("unsupported_calculation", grade(p, {**a, **extra}, key(p["case_id"]))["named_failures"])
+        a["alternative"] = "Without COGS the gross margin threshold of 0.30 cannot be tested."
+        self.assertFalse(grade(p, a, key(p["case_id"]))["blocks_case"])
+
+    def test_workflow_and_live_status_are_evidence_based(self):
+        skill = lambda name: [{"name": "jarvis_get_skill", "output": {"name": name}}]
+        self.assertFalse(_exercised(None, skill("engineering")))
+        self.assertTrue(_exercised(None, skill("research-framing")))
+        self.assertFalse(_exercised("panel", skill("study")))
+        timed_out = {"execution": "live", "status": "failed", "answer": None}
+        blank = {"execution": "not_run", "answer": None}
+        self.assertEqual(live_result([{"base": blank, "candidate": timed_out}]), "attempted_no_answer")
+        self.assertEqual(live_result([{"base": timed_out, "candidate": {**timed_out, "answer": {"decision": "refuse"}}}]),
+                         "recorded")
 
     def test_blind_cards_do_not_identify_arms_and_cannot_overwrite_mechanical_failures(self):
         attempt = {"execution": "live", "status": "failed", "answer": self.answer}

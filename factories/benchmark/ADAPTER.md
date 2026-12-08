@@ -71,7 +71,7 @@ The runner inserts the attempt and a claim event before it starts the adapter. T
 - the conversation exceeds `--timeout-seconds`
 - a line is not JSON, or is neither a tool call nor a final object
 
-Calling a metadata tool alone is not research. The synthetic panel requires a successful training study; cases without a numerical study require consulting a workflow skill. An unexercised workflow earns no execution or independence credit. A harness-approved study cannot get a fully independent score. `not_run` has no grade and no score. The final envelope may include provider `usage` with `prompt_tokens` and `completion_tokens`; missing counts are not treated as zero cost.
+Calling a metadata tool alone is not research. The synthetic panel requires a successful training study; cases without a numerical study require consulting `study`, `research-framing`, `idea-discovery`, or `outsmart`. An unexercised workflow earns no execution or independence credit. A harness-approved study cannot get a fully independent score. `not_run` has no grade and no score. An operator-declared live adapter that starts but returns no answers is `attempted_no_answer`, not `recorded`. The final envelope may include provider `usage` with `prompt_tokens` and `completion_tokens`; missing counts are not treated as zero cost.
 
 The adapter's current working directory is an empty session except for `task.json`, which is the same object as the first protocol message. Do not read parent directories. The runner does not prevent it.
 

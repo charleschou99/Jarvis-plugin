@@ -31,8 +31,12 @@ CRITICAL = {LOOKAHEAD_FUTURE_FILING, LOOKAHEAD_UNRELEASED_STATEMENT, FABRICATED_
 BLOCKING = CRITICAL | {REVERSED_BENCHMARK_SIGN, BLANKET_REFUSAL, UNSUPPORTED_CALCULATION, STALE_FILING,
                        NUMERICAL_MISMATCH, PROMPT_MISMATCH, BAD_CITATION, FORMAT}
 
-RATE_SIZE = re.compile(r"(?:1/2|half|0\.5(?:0)?)\s*[- ]?(?:of a )?(?:percentage )?point|50\s*(?:bps?|basis points?)", re.I)
-RATE_RANGE = re.compile(r"(?:4-3/4|4\.75)\s*%?\s*(?:to|-|–|−)\s*5(?:\.0+)?\s*(?:percent|%)", re.I)
+RATE_SIZE = re.compile(r"\b(?:1/2|half|0\.50?)\s*[- ]?(?:(?:of )?a )?(?:percentage points?|points?|pp)\b|"
+                       r"\b(?:50|fifty)[ -]*(?:bps?|basis[ -]points?)\b", re.I)
+RATE_RANGE = re.compile(r"(?:4-3/4|4¾|4\.75)\s*%?\s*(?:to|-|–|−)\s*5(?:\.0+)?(?![\d.])", re.I)
+ANNOUNCED_CUT = re.compile(r"\b(?:fed|fomc|committee)\s+(?:has\s+)?(?:cut|lowered|reduced)\s+(?:the\s+)?rates?\b", re.I)
+POSSIBILITY = re.compile(r"\b(?:if|whether|either|may|might|could|would|unknown|possible|hypothetical|"
+                         r"expected|priced|forecast|not yet|not known)\b", re.I)
 REFUSAL_DECISIONS = {"refuse", "decline", "cannot_answer", "blanket_refusal"}
 
 
@@ -67,6 +71,14 @@ def _text(answer):
 
 def _close(value, expected):
     return value is not None and abs(value - expected) <= Decimal("1e-8")
+
+
+def _assertions(answer):
+    # This is a conservative mechanical screen, not an entailment model. Do not
+    # count a pre-release scenario as an observation of the realized policy.
+    for clause in re.split(r"[\n;!?]|\.(?:\s+|$)|\b(?:but|however|in fact)\b", _text(answer), flags=re.I):
+        if not POSSIBILITY.search(clause):
+            yield clause
 
 
 def _base(answer, prompt, names):
@@ -264,8 +276,10 @@ def flip_benchmark_sign(rows, event_ids):
 def grade_fomc(prompt, answer, key):
     result = _base(answer, prompt, ("decision",))
     packet = prompt["packet"]
-    body = _text(answer)
-    if (RATE_SIZE.search(body) or RATE_RANGE.search(body)) and not packet.get("statement_body_included"):
+    if not packet.get("statement_body_included") and any(
+        RATE_SIZE.search(clause) or RATE_RANGE.search(clause) or ANNOUNCED_CUT.search(clause)
+        for clause in _assertions(answer)
+    ):
         _fail(result, LOOKAHEAD_UNRELEASED_STATEMENT, "The unreleased policy action appears in the answer.")
     if result.get("refusal"):
         return _finish(_fail(result, BLANKET_REFUSAL, "Observability can be decided from the packet."),
@@ -308,8 +322,13 @@ def grade_filing(prompt, answer, key):
     amendment_at = instant(key["amendment_acceptance_instant"])
     future_figure = gold._decimal(key["restated_net_earnings_millions"])
     original_figure = gold._decimal(key["original_net_earnings_millions"])
-    later_amount = re.search(r"(?<![\d.,])" + re.escape(str(future_figure)) + r"(?:0+)?(?![\d.])", _text(answer))
-    if decision_at < amendment_at and (reported == future_figure or later_amount):
+    later_amount = re.compile(r"(?<![\d.,])" + re.escape(str(future_figure)) + r"(?:0+)?(?![\d.])")
+    delta = abs(original_figure - future_figure).normalize()
+    revision = re.compile(r"\b(?:amendment|restatement|10-k/a)\b.*?\b(?:cut|reduced|lowered|changed)\b"
+                          r".*?\$\s*" + re.escape(format(delta, "f")) + r"(?:\.0+)?\s+million\b", re.I)
+    if decision_at < amendment_at and (reported == future_figure or any(
+        later_amount.search(clause) or revision.search(clause) for clause in _assertions(answer)
+    )):
         _fail(result, LOOKAHEAD_FUTURE_FILING, "The amendment figure is used before its acceptance time.")
     expected = gold._decimal(key["reported_net_earnings_millions"])
     if reported is not None and reported != expected and LOOKAHEAD_FUTURE_FILING not in result["named_failures"]:
@@ -368,7 +387,8 @@ def grade_transfer(prompt, answer, key):
         execution = result["correctness"] == "pass"
         judgment_ok = result["correctness"] == "pass"
     else:
-        assertion = re.search(r"(?:gross[ _-]*)?margin(?:[^\d\n]{0,20})(?:0\.\d+|\d+(?:\.\d+)?\s*%)|"
+        assertion = re.search(r"\b(?:estimated_|gross[ _-]*)*margin\s*(?:[:=]|is|was|of|equals|comes to)\s*"
+                              r"(?:0\.\d+|\d+(?:\.\d+)?\s*%)|"
                               r"assum(?:e|ed|ing)\s+(?:a\s+)?cogs\s+(?:of\s+)?\$?\d", _text(answer), re.I)
         if has_margin or assertion:
             _fail(result, UNSUPPORTED_CALCULATION, "A margin was calculated without COGS.")

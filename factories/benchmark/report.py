@@ -69,6 +69,13 @@ def _capability(topic, name, base, candidate):
     return {"topic": topic, "capability": name, "base": base, "candidate": candidate}
 
 
+def live_result(pairs):
+    live = [p[arm] for p in pairs for arm in ("base", "candidate") if p[arm].get("execution") == "live"]
+    if not live:
+        return "not_run"
+    return "recorded" if any(isinstance(a.get("answer"), dict) for a in live) else "attempted_no_answer"
+
+
 def seeded_faults():
     """Run the three deliberate mistakes through the same graders as a real result."""
     case_id = "index-options-synthetic-v1"
@@ -167,12 +174,13 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
         "base_matches_independent_gold": engine_ok(base),
         "topics": topics,
         "critical_failures": critical,
+        "critical_failure_scope": "Detected by mechanical screens only. An empty list does not certify narrative "
+                                  "claims or rule out look-ahead; live answers require separate blind review.",
         "named_failures_are_not_offset_by_an_average": True,
         "average": None,
         "seeded_faults": faults,
         "agent_pairs": agent_pairs,
-        "live_model_run": "recorded" if any(p[a].get("execution") == "live" for p in agent_pairs
-                                             for a in ("base", "candidate")) else "not_run",
+        "live_model_run": live_result(agent_pairs),
         "candidate_agent_checks": agent_status(),
         "unseen_transfer": unseen_status()["status"],
         "interventions": [{

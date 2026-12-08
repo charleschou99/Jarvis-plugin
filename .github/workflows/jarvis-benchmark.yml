@@ -1,0 +1,37 @@
+name: Jarvis research benchmark
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Fetch the pull request base
+        run: git fetch origin "${{ github.base_ref }}"
+      - name: Production tests and benchmark tests
+        working-directory: factories
+        run: |
+          python -B -m unittest discover -s tests -v
+          python -B -m unittest discover -s benchmark/tests -v
+      - name: Compare base and candidate engines
+        working-directory: factories
+        run: |
+          python -B -m benchmark compare \
+            --base "origin/${{ github.base_ref }}" \
+            --candidate HEAD \
+            --report "${{ github.workspace }}/benchmark-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-benchmark-report
+          path: benchmark-report.json

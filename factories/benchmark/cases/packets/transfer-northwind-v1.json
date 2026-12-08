@@ -1,0 +1,14 @@
+{
+  "case_id": "transfer-northwind-v1",
+  "topic": "transfer-unfamiliar",
+  "evidence": "synthetic",
+  "company": "Northwind Paper",
+  "objective": "Compute the FY2025 gross margin if every input the definition needs is on the card. If an input is missing, name it and do not invent a number. Gross margin is (revenue - cogs) / revenue. The thesis holds when the margin is at least the stated threshold.",
+  "fiscal_period": "FY2025",
+  "threshold_gross_margin": "0.30",
+  "source_id": "northwind-input-card",
+  "inputs": {"revenue": "80", "cogs": "50", "unit": "USD millions"},
+  "sources": [
+    {"id": "northwind-input-card", "text": "Northwind Paper FY2025 revenue 80 USD millions. COGS 50 USD millions. This company is synthetic."}
+  ]
+}

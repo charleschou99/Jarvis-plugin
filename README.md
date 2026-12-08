@@ -120,6 +120,17 @@ Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registr
 2. Run the approved work order on the registered dataset ID. The default `training` run reads the stored training partition and reports both source and partition fingerprints in `output.input_provenance`. Existing inline or local CSV inputs need registration and a split before they can be used again.
 3. Once the researcher freezes the choices, call `jarvis_freeze_training` with the successful training run ID. Use the same work order and dataset IDs with `partition: "holdout"`. The freeze binds the input set in that journal to the selected training run and method.
 
+## Research benchmark
+
+`factories/benchmark` compares two revisions of the research engine on a fixed case pack and can record paired agent attempts. Production approval is unchanged. A model call that did not run is reported as not run, not as a pass. From `factories`:
+
+```shell
+python -B -m unittest discover -s benchmark/tests -v
+python -B -m benchmark compare --base-root . --candidate-root . --report benchmark/baseline/comparison.json
+```
+
+The case pack, evidence notes, and limitations are in [factories/benchmark/README.md](factories/benchmark/README.md).
+
 ## Verify the installation
 
 Ask **“Use Jarvis to list my research topics.”** A successful tool call includes `index-options` and `equity-events`. To exercise framing, approval and both study analysis methods from the terminal, run the integration test from this folder. It uses a disposable journal.

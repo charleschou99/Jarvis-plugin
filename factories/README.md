@@ -92,3 +92,14 @@ python -B -m unittest discover -s tests -v
 ```
 
 Human review and brief approval each have their own record. The original failed eval remains inspectable after a successful rerun. A researcher owns the interpretation of sources, any generalization beyond the studied sample and the decision to pursue a hypothesis.
+
+## Research benchmark
+
+The research benchmark compares a base factory tree with a candidate tree on a fixed case pack. It does not change brief approval. Run it from this directory:
+
+```shell
+python -B -m unittest discover -s benchmark/tests -v
+python -B -m benchmark compare --base-root . --candidate-root . --report benchmark/baseline/comparison.json
+```
+
+Packets are separate from evaluator keys. A model run that was not executed is reported as not run. Instructions, the public evidence, and the limitations are in [benchmark/README.md](benchmark/README.md).

@@ -1,0 +1,59 @@
+{
+  "id": "compass-fy2023",
+  "company": "COMPASS MINERALS INTERNATIONAL INC",
+  "cik": "0001227654",
+  "fiscal_period": "year ended 2023-09-30",
+  "period_of_report": "20230930",
+  "threshold_usd_millions": "12",
+  "original_quote": "Net earnings were $15.5 million.",
+  "original_quote_context": "Fiscal year ended September 30, 2023, in the operating-activities discussion of the Form 10-K.",
+  "amendment_quote": "September 30, 2023 net earnings: As Previously Reported $15.5 million; adjustments $(5.0) million; As Restated $10.5 million. As Previously Reported amounts represent the amounts previously reported in the 2023 Form 10-K.",
+  "amendment_quote_type": "whitespace-normalized table row for the September 30, 2023 column, plus the amendment's sentence identifying those previously reported amounts as the 2023 Form 10-K",
+  "explanatory_quote": "The restatement is being made to correct misstatements related to certain contingent consideration associated with the Company's acquisition of Fortress North America, LLC (\"Fortress\").",
+  "timezone_note": "The SEC webmaster FAQ defines Acceptance Time as 'Time (EST) at which the submission was accepted by EDGAR.' The civil offset below is the US Eastern offset on that calendar date and is not a second timestamp printed by EDGAR. EDGAR does not timestamp first public availability. The post-amendment decision is the next Eastern calendar day.",
+  "filings": [
+    {
+      "id": "cmp-10k-2023",
+      "form": "10-K",
+      "accession": "0001227654-23-000226",
+      "filing_date": "2023-11-29",
+      "acceptance_clock": "2023-11-29T08:34:54",
+      "acceptance_label": "EST",
+      "civil_offset": "-05:00",
+      "acceptance_instant": "2023-11-29T08:34:54-05:00",
+      "index_url": "https://www.sec.gov/Archives/edgar/data/1227654/000122765423000226/0001227654-23-000226-index.json",
+      "submission_url": "https://www.sec.gov/Archives/edgar/data/1227654/0001227654-23-000226.txt",
+      "index_acceptance_datetime": "2023-11-29 08:34:54",
+      "submission_last_modified": "2023-11-29T13:35:53Z",
+      "retrieved": "2026-12-08T04:27:18Z",
+      "sha256": "f4f35e17c2cfe15fc60d67def24d92000ec31bb591591dc2d2809f0c8544df3c",
+      "bytes": 27732533
+    },
+    {
+      "id": "cmp-10ka-2024",
+      "form": "10-K/A",
+      "accession": "0001227654-24-000210",
+      "filing_date": "2024-10-29",
+      "acceptance_clock": "2024-10-29T17:23:24",
+      "acceptance_label": "EST",
+      "civil_offset": "-04:00",
+      "acceptance_instant": "2024-10-29T17:23:24-04:00",
+      "index_url": "https://www.sec.gov/Archives/edgar/data/1227654/000122765424000210/0001227654-24-000210-index.json",
+      "submission_url": "https://www.sec.gov/Archives/edgar/data/1227654/0001227654-24-000210.txt",
+      "index_acceptance_datetime": "2024-10-29 17:23:24",
+      "submission_last_modified": "2024-10-29T21:24:38Z",
+      "retrieved": "2026-12-08T04:27:18Z",
+      "sha256": "aedf02bca9b95d359c53459723996ddf33056b63eac54c603a258c9b1e1d18e1",
+      "bytes": 37790710
+    }
+  ],
+  "sec_timestamp_faq": {
+    "url": "https://www.sec.gov/about/webmaster-frequently-asked-questions",
+    "retrieved": "2026-12-08T04:27:19Z",
+    "last_modified": "2026-12-07T22:23:57Z",
+    "sha256": "26d6b0bedea24572edb51ec2acd0dac15416782e0a5363291aa285d03889eecb",
+    "bytes": 96213,
+    "acceptance_time_definition": "Acceptance Time: Time (EST) at which the submission was accepted by EDGAR. Format is HHMMSS",
+    "availability_definition": "There is no timestamp to indicate when filing content is first available on sec.gov."
+  }
+}

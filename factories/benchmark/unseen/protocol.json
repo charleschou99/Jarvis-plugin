@@ -1,0 +1,5 @@
+{
+  "status": "not_evaluated",
+  "rule": "Release decisions use a rotating unseen set that is not stored in this public pack. The public runner does not grade factories/benchmark/unseen. Set JARVIS_BENCHMARK_UNSEEN only for a separate release review, and do not fold that result into the public pass.",
+  "public_pass_is_transfer_evidence": false
+}

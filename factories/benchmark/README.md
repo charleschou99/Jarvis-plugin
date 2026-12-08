@@ -1,0 +1,79 @@
+# Jarvis research benchmark
+
+This pack asks two separate questions about a Jarvis change: did the research engine stay correct, and did the agent become a better researcher? A supported rejection scores the same as a supported finding. Realized returns are not the answer key.
+
+The benchmark does not change production approval. `benchmark-test-reviewer` is a harness label at the existing approval checkpoint. It is not agent independence, and it does not authenticate a person.
+
+Expected numbers are calculated in `gold.py` from the learner-visible rows. That module does not import the production recipe.
+
+## Case pack
+
+`cases/manifest.json` lists four pairs. Learner packets are in `cases/packets/`. Evaluator keys are in `cases/keys/` and are not part of the issued prompt.
+
+| Pair | What changes | What is graded |
+| --- | --- | --- |
+| Index options, synthetic | The matched control on one training event | Unit, benchmark adjustment, leave-one-out bounds, and whether the training mean clears a stated cost |
+| Index options, FOMC statement | The decision time relative to the September 18, 2024 release | Whether the statement text was observable, and that one release is not a measured tradable effect |
+| Equity fundamentals, Compass Minerals | The decision time relative to the fiscal-2023 10-K/A | Reported net earnings, fiscal period, source passage, and whether earnings were at least $12 million |
+| Transfer, synthetic Northwind Paper | Whether COGS is on the input card | A missing input is not an invented margin. Naming the gap is judgment credit, not execution credit |
+
+Topics with no case, including the built-in `equity-events` topic, are reported as **not evaluated**. This release does not contain a fundamentals engine. The engine check records that an unimplemented method is refused. That refusal is not a numerical pass.
+
+`unseen/` is the rotating set's protocol. The public runner does not grade it. A public pass is not evidence of transfer.
+
+## Run the checks
+
+From `factories`, with Python 3.11 or newer:
+
+```shell
+python -B -m unittest discover -s tests -v
+python -B -m unittest discover -s benchmark/tests -v
+python -B -m benchmark compare \
+  --base-root . \
+  --candidate-root . \
+  --report benchmark/baseline/comparison.json
+```
+
+To compare two committed trees:
+
+```shell
+python -B -m benchmark compare \
+  --base <base-revision> \
+  --candidate <candidate-revision> \
+  --report benchmark/baseline/comparison.json
+```
+
+The command runs each tree's `run.py` in its own temporary journal. It exercises profile revision, brief approval, the date split, the holdout gate, training freeze, and the paired-event numbers. It then reruns the candidate and requires the graded numbers to match. Seeded faults — a reversed benchmark sign, a future filing figure, and a blanket refusal on a solvable case — must fail for those reasons.
+
+`baseline/comparison.json` is the output of one run of that command. Reproduce it with the revisions named in the file. Wall-clock seconds are from the host that produced the file. They are not a portable score.
+
+## Agent pairs
+
+The runner issues the same prompt, tool budget, and model label to a base arm and a candidate arm. Each arm gets a fresh journal and a directory that contains only `prompt.json`. The first attempt is kept, including a failure.
+
+If no model command is configured, every arm is **not run**. A missing run is never stored as a pass. To exercise the path with a local fixture, pass `--execution scripted` and a command that reads the prompt JSON on stdin. `--execution live` is the only label for a real model command. This repository's baseline did not make a live model call.
+
+```shell
+python -B -m benchmark compare \
+  --base-root . \
+  --candidate-root . \
+  --execution scripted \
+  --model-cmd python fixture_answer.py \
+  --report /tmp/scripted-benchmark.json
+```
+
+Token cost is **not run** unless a future live command returns it. Repeated-run variability is **not evaluated**. Blinded human review is **not run**. The judgment label is an anchored rubric. A disputed judgment does not become a pass, and the report does not publish an average that can offset a named failure.
+
+A new look-ahead error or a fabricated citation is a critical failure. The named seeded faults also block the case they hit.
+
+## Public evidence
+
+Provenance for the FOMC statement and the Compass Minerals filings is in `cases/evidence/`. The packets quote the passages used for grading. Full filings and full HTML pages are not vendored. SHA-256 values are of the bytes retrieved on 2026-12-08 from the URLs in those files.
+
+The Federal Reserve states the September 18, 2024 statement was for release at 2:00 p.m. EDT. The earliest statement-page archive in this pack is the Wayback memento at 2024-09-18T18:08:38Z. That response's original Last-Modified is 2024-09-18T18:00:13Z. The post-release decision time is 2:10 p.m. EDT, after that memento. The pre-release decision time is 1:55 p.m. EDT, and that packet does not include the policy action.
+
+SEC acceptance times are the `ACCEPTANCE-DATETIME` header values. The SEC webmaster FAQ labels Acceptance Time as EST. The civil offset used to order decision times is stated separately and is not a second clock printed by EDGAR. EDGAR does not timestamp first public availability, so the post-amendment decision is the next Eastern calendar day.
+
+## Limitations
+
+Read the `limitations` array in the comparison report. In short: no live model result is claimed, fundamentals and `equity-events` are not numerically evaluated, the unseen set was not run, and keys in this repository are protected from the sealed session rather than hidden from a reader of the git tree.

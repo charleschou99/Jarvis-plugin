@@ -73,8 +73,7 @@ def seeded_faults(candidate):
     expected = {**gold.paired_event(body["rows"], training_ids), "unit": body["unit"]}
     # Mutate independent reference numbers, not the candidate output: a broken
     # candidate must not change the test of the evaluator itself.
-    study = expected
-    flipped = grade_engine_numbers({**flip_benchmark_sign(study), "unit": body["unit"]}, expected)
+    flipped = grade_engine_numbers({**flip_benchmark_sign(body["rows"], training_ids), "unit": body["unit"]}, expected)
     prompt = learner_prompt("equity-fundamentals-d20231201")
     future = grade(prompt, {
         "case_sha256": prompt["case_sha256"],

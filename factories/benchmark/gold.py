@@ -47,6 +47,8 @@ def paired_event(rows, event_ids):
     for _, cohort, value in excesses:
         cohorts.setdefault(cohort, []).append(value)
     low, high = leave_one_out([value for _, _, value in excesses])
+    added_control = {r["event_id"]: _decimal(r["iv_after"]) - _decimal(r["iv_before"]) +
+                     _decimal(r["control_iv_change"]) for r in selected}
     return {
         "n": len(excesses),
         "mean_excess_change": _mean([value for _, _, value in excesses]),
@@ -55,6 +57,10 @@ def paired_event(rows, event_ids):
                     for name, values in cohorts.items()},
         "leave_one_out_min": low,
         "leave_one_out_max": high,
+        "added_control_by_event": added_control,
+        "added_control_mean": _mean(list(added_control.values())),
+        "added_control_by_cohort": {cohort: _mean([added_control[r["event_id"]] for r in selected
+                                                  if r["cohort"] == cohort]) for cohort in cohorts},
     }
 
 

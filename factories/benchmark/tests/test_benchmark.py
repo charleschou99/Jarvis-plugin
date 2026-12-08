@@ -231,7 +231,8 @@ class EngineTests(unittest.TestCase):
             case["future_event_ids"])
         self.assertIn(FUTURE_OBSERVATION, graded["reasons"])
         flipped = grade_engine_numbers(
-            {**flip_benchmark_sign(case["training_output"]), "unit": "IV points"},
+            {**flip_benchmark_sign(packet("index-options-synthetic-v1")["rows"], ["e1", "e2", "e3", "e4"]),
+             "unit": "IV points"},
             {**gold.paired_event(packet("index-options-synthetic-v1")["rows"], ["e1", "e2", "e3", "e4"]),
              "unit": "IV points"})
         self.assertEqual(flipped["reasons"], [REVERSED_BENCHMARK_SIGN])

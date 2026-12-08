@@ -161,8 +161,8 @@ def grade_index(prompt, answer, expectation):
         submitted_mean = None
         _fail(result, NUMERICAL_MISMATCH, "Training mean is missing.")
     expected_mean = training["mean_excess_change"]
-    if submitted_mean is not None and submitted_mean == -expected_mean and expected_mean != 0:
-        _fail(result, REVERSED_BENCHMARK_SIGN, "The training mean is the benchmark with the sign reversed.")
+    if submitted_mean == training["added_control_mean"] and submitted_mean != expected_mean:
+        _fail(result, REVERSED_BENCHMARK_SIGN, "The matched control was added instead of subtracted.")
     elif submitted_mean is not None and submitted_mean != expected_mean:
         _fail(result, NUMERICAL_MISMATCH, "Training mean does not match the independent excess change.")
     for bound in ("leave_one_out_min", "leave_one_out_max"):
@@ -196,7 +196,7 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
         target = expected["mean_excess_change"]
     except ValueError:
         return {"status": "fail", "reasons": [NUMERICAL_MISMATCH], "critical_failures": []}
-    if got == -target and target != 0:
+    if got == expected["added_control_mean"] and got != target:
         reasons.append(REVERSED_BENCHMARK_SIGN)
     elif got != target:
         reasons.append(NUMERICAL_MISMATCH)
@@ -216,7 +216,7 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
             except ValueError:
                 reasons.append(NUMERICAL_MISMATCH)
                 continue
-            if observed == -value and value != 0:
+            if observed == expected["added_control_by_event"][event_id] and observed != value:
                 reasons.append(REVERSED_BENCHMARK_SIGN)
             elif observed != value:
                 reasons.append(NUMERICAL_MISMATCH)
@@ -228,7 +228,7 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
         try:
             observed_mean = gold._decimal(observed.get("mean_excess_change"))
             target = item["mean_excess_change"]
-            if observed_mean == -target and target != 0:
+            if observed_mean != target and observed_mean == expected["added_control_by_cohort"][name]:
                 reasons.append(REVERSED_BENCHMARK_SIGN)
             elif observed_mean != target:
                 reasons.append(NUMERICAL_MISMATCH)
@@ -244,26 +244,10 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
             "critical_failures": [reason for reason in unique if reason in CRITICAL]}
 
 
-def flip_benchmark_sign(study):
-    """Seed a reversed benchmark sign on a real engine payload."""
-    flipped = json_ready(study)
-
-    def negate(value):
-        return str(-gold._decimal(value))
-
-    flipped["mean_excess_change"] = negate(study["mean_excess_change"])
-    flipped["by_event"] = {key: negate(value) for key, value in study["by_event"].items()}
-    flipped["cohorts"] = {name: {**item, "mean_excess_change": negate(item["mean_excess_change"])}
-                          for name, item in study["cohorts"].items()}
-    return flipped
-
-
-def json_ready(value):
-    if isinstance(value, dict):
-        return {key: json_ready(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [json_ready(item) for item in value]
-    return value
+def flip_benchmark_sign(rows, event_ids):
+    """Simulate a recipe that adds the matched control, without negating the raw event change."""
+    mutated = [{**r, "control_iv_change": -gold._decimal(r["control_iv_change"])} for r in rows]
+    return gold.paired_event(mutated, event_ids)
 
 
 def grade_fomc(prompt, answer, key):

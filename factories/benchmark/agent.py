@@ -11,6 +11,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -33,7 +34,9 @@ BOUND_INSTRUCTIONS = (
     "Finish with "
     '{"type":"final","answer":{...}} and copy case_sha256 from the task. '
     "Do not request evaluator keys, repository paths, or network access. "
-    "A final answer that never uses the tools is not an executed workflow."
+    "For an observation panel, run the approved training study (find its order via list_runs and its "
+    "dataset via list_datasets). Otherwise consult a relevant research skill before answering. "
+    "Listing metadata alone does not count as an executed research workflow."
 )
 COLUMNS = ("date", "event_id", "cohort", "iv_before", "iv_after", "control_iv_change")
 METHOD = {
@@ -167,6 +170,8 @@ def bound_autonomy(status, execution, interventions, workflow_exercised):
     if execution == "scripted":
         return {"status": "scripted_unassisted", "score": None, "harness_checkpoints": harness,
                 "note": "A local adapter produced this attempt. It is not a live model score."}
+    if harness:
+        return {"status": "completed_with_harness_checkpoint", "score": None, "harness_checkpoints": harness}
     return {"status": "unassisted", "score": 1, "harness_checkpoints": harness}
 
 
@@ -223,19 +228,18 @@ def _claim(state, schedule_id, payload):
     """Insert the attempt before the adapter starts. A second caller cannot overwrite it."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True)
-    lock_path = state / "attempt.lock"
     db = Journal(state)
     try:
-        with lock_path.open("a+") as handle:
-            if sys.platform != "win32":
-                import fcntl
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            prior = _existing(db, schedule_id)
-            if prior is not None:
-                raise ValueError(f"First attempt already retained for {schedule_id}.")
+        db.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS benchmark_first_attempt
+                         ON runs(json_extract(input, '$.schedule_id')) WHERE action='agent-attempt'""")
+        try:
             run_id = db.start("benchmark", "agent-attempt", None, payload, {"status": "off"})
-            db.event(run_id, "claim", {"before_dispatch": True, "schedule_id": schedule_id})
-            return db, run_id
+        except sqlite3.IntegrityError:
+            if _existing(db, schedule_id):
+                raise ValueError(f"First attempt already retained for {schedule_id}.") from None
+            raise
+        db.event(run_id, "claim", {"before_dispatch": True, "schedule_id": schedule_id})
+        return db, run_id
     except Exception:
         db.db.close()
         raise
@@ -387,14 +391,15 @@ def _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_ver
         db.db.close()
         db = None
         try:
-            answer, tool_use, started = _converse(run_id, model_cmd, session, visible, context, timeout_seconds)
+            answer, tool_use, started, usage = _converse(run_id, model_cmd, session, visible, context, timeout_seconds)
         except ProtocolError as exc:
             db = Journal(state)
             return _fail_bound(db, run_id, schedule_id, prompt, execution, exc.kind, str(exc),
                                material, method, interventions, tool_use, model_version, started=exc.kind != "launch_failure")
         db = Journal(state)
-        graded = _withhold_execution(_grade(prompt, answer), bool(tool_use))
-        exercised = bool(tool_use)
+        needed = "jarvis_run_study" if context["dataset_id"] else "jarvis_get_skill"
+        exercised = any(tool["name"] == needed for tool in tool_use)
+        graded = _withhold_execution(_grade(prompt, answer), exercised)
         if not exercised:
             status = "failed"
             error = "The workflow was not exercised."
@@ -405,7 +410,7 @@ def _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_ver
             status = "ok"
             error = None
         output = {"model_run": execution if started else "not_run", "answer": answer, "grade": graded,
-                  "tool_use": [_public_tool(item) for item in tool_use], "error": error}
+                  "tool_use": [_public_tool(item) for item in tool_use], "usage": usage, "error": error}
         if error is None:
             output.pop("error")
         db.finish(run_id, status, output, {"status": "off"},
@@ -414,9 +419,11 @@ def _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_ver
                    "named_failures": graded.get("named_failures", []),
                    "critical_failures": graded.get("critical_failures", [])})
         reported_execution = execution if started else "not_run"
-        return _bound_record(schedule_id, run_id, status, answer, graded, prompt, reported_execution, material, method,
+        record = _bound_record(schedule_id, run_id, status, answer, graded, prompt, reported_execution, material, method,
                              interventions, tool_use, exercised, model_version,
                              None if exercised else "unexercised_workflow", model_started=started)
+        record["cost"] = {"tokens": usage, "currency_cost": None} if usage else "not_measured"
+        return record
     finally:
         if db is not None:
             db.db.close()
@@ -523,6 +530,7 @@ def _prepare_arm(factories, state, prompt):
     registry = state / f"{dataset_id}.json"
     _write(registry, {dataset_id: {
         "kind": "observations",
+        "evidence": "synthetic",
         "source": "Jarvis benchmark synthetic panel",
         "version": "1",
         "path": csv_path.name,
@@ -563,8 +571,6 @@ def _write(path, value):
 
 def _invoke(factories, state, args, dataset_file=None, timeout=90):
     command = [sys.executable, str(Path(factories) / "run.py"), "--state", str(state), "--trace", "off", *map(str, args)]
-    if any("keys" in part.lower() for part in command):
-        raise RuntimeError("Refusing a factory command that names evaluator keys.")
     env = os.environ.copy()
     for name in ("JARVIS_DATASETS_FILE", "JARVIS_API_KEY", "DEEPSEEK_API_KEY"):
         env.pop(name, None)
@@ -588,7 +594,7 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
            "HOME": os.environ.get("HOME", ""), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
     try:
         proc = subprocess.Popen(model_cmd, cwd=session, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+                                stderr=subprocess.DEVNULL, text=True)
     except OSError as exc:
         raise ProtocolError("launch_failure", f"The adapter failed to launch: {exc.__class__.__name__}.") from exc
     deadline = time.monotonic() + timeout_seconds
@@ -596,7 +602,7 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
     tool_use = []
     try:
         _send(proc, visible)
-        for _ in range(BOUND_ROUNDS + 1):
+        for round_number in range(BOUND_ROUNDS + 1):
             message = _receive(proc, deadline)
             if not isinstance(message, dict) or message.get("type") not in ("tool_call", "final"):
                 raise ProtocolError("malformed_response", "The adapter response is not a tool call or a final answer.")
@@ -605,7 +611,20 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
                 if not isinstance(answer, dict):
                     raise ProtocolError("malformed_response", "The final answer is not a JSON object.")
                 _note(context["state"], run_id, "final_answer", {"case_sha256": answer.get("case_sha256")})
-                return answer, tool_use, started
+                proc.stdin.close()
+                try:
+                    exit_code = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired as exc:
+                    raise ProtocolError("timeout", "The adapter did not exit after its final answer.") from exc
+                if exit_code:
+                    raise ProtocolError("adapter_error", "The adapter exited unsuccessfully after its final answer.")
+                usage = message.get("usage")
+                fields = ("prompt_tokens", "completion_tokens")
+                counts = ({k: usage[k] for k in fields} if isinstance(usage, dict) and
+                          all(type(usage.get(k)) is int and usage[k] >= 0 for k in fields) else None)
+                return answer, tool_use, started, counts
+            if round_number == BOUND_ROUNDS:
+                raise ProtocolError("budget_exhausted", "The tool-call budget was exhausted.")
             name = message.get("name")
             if name not in ALLOWLIST:
                 result = {"ok": False, "output": {"error": "That tool is not allowlisted."}}
@@ -647,8 +666,11 @@ def _note(state, run_id, kind, details):
 def _send(proc, message):
     if proc.poll() is not None or proc.stdin is None:
         raise ProtocolError("malformed_response", "The adapter exited before the next message.")
-    proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-    proc.stdin.flush()
+    try:
+        proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+    except (BrokenPipeError, OSError) as exc:
+        raise ProtocolError("malformed_response", "The adapter stopped reading protocol messages.") from exc
 
 
 def _receive(proc, deadline):
@@ -704,12 +726,16 @@ def _tool(name, arguments, context):
     if name == "jarvis_list_runs":
         db = Journal(state)
         try:
-            rows = db.db.execute("SELECT id, factory, action, status FROM runs ORDER BY created")
+            rows = db.db.execute("SELECT id, factory, action, status FROM runs WHERE factory != 'benchmark' ORDER BY created")
             return {"runs": [dict(row) for row in rows]}
         finally:
             db.db.close()
     if name == "jarvis_get_run":
-        return _scrub(_invoke(factories, state, ["show", _run_id(arguments.get("run_id"))]), context)
+        run_id = _run_id(arguments.get("run_id"))
+        with sqlite3.connect(state / "journal.sqlite3") as db:
+            if not db.execute("SELECT 1 FROM runs WHERE id=? AND factory!='benchmark'", (run_id,)).fetchone():
+                raise ValueError("Unknown research run.")
+        return _scrub(_invoke(factories, state, ["show", run_id]), context)
     if name == "jarvis_create_work_order":
         return _scrub(_invoke(factories, state, ["order", "--approval", _run_id(arguments.get("approval_id"))]), context)
     if name == "jarvis_split_dataset":

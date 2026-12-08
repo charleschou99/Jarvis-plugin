@@ -23,7 +23,7 @@ python -B -m benchmark compare \
 
 `--execution live` also requires `--model-version`. The version is recorded and is not inferred from the adapter. A live run without it is rejected before any attempt starts.
 
-`--state` keeps the journals. Without it, the working directory is temporary and is deleted after the report is written. Git archives used for `--base` and `--candidate` are always temporary. An attempt that already finished, including a failed or interrupted one, is not overwritten.
+`--state` keeps the journals. Live comparisons default to a fresh `.state` directory beside the report. Scripted and engine-only comparisons default to temporary journals. Git archives are temporary. A failed or interrupted attempt cannot be overwritten.
 
 ## Protocol `jarvis-benchmark-adapter/v1`
 
@@ -71,7 +71,7 @@ The runner inserts the attempt and a claim event before it starts the adapter. T
 - the conversation exceeds `--timeout-seconds`
 - a line is not JSON, or is neither a tool call nor a final object
 
-A final answer that never made a successful allowlisted call is an unexercised workflow. The judgment grade is kept when the answer can be graded. Execution credit and an independence score are not awarded. `not_run` has no grade and no score.
+Calling a metadata tool alone is not research. The synthetic panel requires a successful training study; cases without a numerical study require consulting a workflow skill. An unexercised workflow earns no execution or independence credit. A harness-approved study cannot get a fully independent score. `not_run` has no grade and no score. The final envelope may include provider `usage` with `prompt_tokens` and `completion_tokens`; missing counts are not treated as zero cost.
 
 The adapter's current working directory is an empty session except for `task.json`, which is the same object as the first protocol message. Do not read parent directories. The runner does not prevent it.
 
@@ -95,7 +95,7 @@ send({"type": "final", "answer": {
     "case_sha256": task["task"]["case_sha256"],
     "decision": "mechanism_without_measured_edge",
     "alternative": "The skill was read and no measured edge was claimed.",
-    "skill_sha256": skill["output"].get("sha256"),
+    "citations": [],
 }})
 ```
 

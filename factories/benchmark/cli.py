@@ -91,8 +91,12 @@ def main(argv=None):
                 parser.error("Pass --candidate or --candidate-root.")
             candidate_root = _materialize(args.repo, args.candidate, root / "candidate")
             candidate_revision = git_revision(args.repo, args.candidate)
-        work = Path(args.state).expanduser().resolve() if args.state else root / "work"
-        if args.state:
+        persistent = args.state or (args.report.with_suffix(".state") if args.execution == "live" else None)
+        work = persistent.expanduser().resolve() if persistent else root / "work"
+        if persistent:
+            # A schedule is immutable, including interrupted attempts.
+            if work.exists() and any(work.iterdir()):
+                parser.error("Use a fresh --state directory for a new schedule; previous attempts are retained.")
             work.mkdir(parents=True, exist_ok=True)
         report = compare(base_root, candidate_root, work, base_revision=base_revision,
                          candidate_revision=candidate_revision, model_cmd=absolute_adapter(args.model_cmd),

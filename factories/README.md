@@ -95,11 +95,11 @@ Human review and brief approval each have their own record. The original failed 
 
 ## Research benchmark
 
-The research benchmark compares a base factory tree with a candidate tree on a fixed case pack. It does not change brief approval. Run it from this directory:
+In a [Jarvis-plugin Git checkout](https://github.com/charleschou99/Jarvis-plugin), the research benchmark compares a base factory tree with a candidate tree on a fixed case pack. It is development tooling, not part of the portable starter export. Run it from `factories/` in the checkout:
 
 ```shell
 python -B -m unittest discover -s benchmark/tests -v
-python -B -m benchmark compare --base-root . --candidate-root . --report benchmark/baseline/comparison.json
+python -B -m benchmark compare --base origin/main --candidate HEAD --report var/comparison.json
 ```
 
 Packets are separate from evaluator keys. A model run that was not executed is reported as not run. Instructions, the public evidence, and the limitations are in [benchmark/README.md](benchmark/README.md).

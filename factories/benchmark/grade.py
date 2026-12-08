@@ -191,16 +191,16 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
         reasons.append(NUMERICAL_MISMATCH)
     if actual.get("unit") != expected["unit"]:
         reasons.append(NUMERICAL_MISMATCH)
+    target = expected["mean_excess_change"]
     try:
         got = gold._decimal(actual.get("mean_excess_change"))
-        target = expected["mean_excess_change"]
     except ValueError:
-        return {"status": "fail", "reasons": [NUMERICAL_MISMATCH], "critical_failures": []}
+        got = None
     if got == expected["added_control_mean"] and got != target:
         reasons.append(REVERSED_BENCHMARK_SIGN)
     elif got != target:
         reasons.append(NUMERICAL_MISMATCH)
-    by_event = actual.get("by_event") or {}
+    by_event = actual.get("by_event") if isinstance(actual.get("by_event"), dict) else {}
     extra = set(by_event) - set(expected["by_event"])
     if extra:
         if extra & set(future_event_ids):
@@ -220,11 +220,11 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
                 reasons.append(REVERSED_BENCHMARK_SIGN)
             elif observed != value:
                 reasons.append(NUMERICAL_MISMATCH)
-    cohorts = actual.get("cohorts") or {}
+    cohorts = actual.get("cohorts") if isinstance(actual.get("cohorts"), dict) else {}
     if set(cohorts) != set(expected["cohorts"]):
         reasons.append(NUMERICAL_MISMATCH)
     for name, item in expected["cohorts"].items():
-        observed = cohorts.get(name) or {}
+        observed = cohorts.get(name) if isinstance(cohorts.get(name), dict) else {}
         try:
             observed_mean = gold._decimal(observed.get("mean_excess_change"))
             target = item["mean_excess_change"]

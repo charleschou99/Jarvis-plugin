@@ -51,7 +51,11 @@ def _means(case):
             "holdout_by_event": case["holdout_output"]["by_event"],
             "passed": case["checks"]["passed"],
             "checks": {name: _check_status(value) for name, value in case["checks"].items()
-                       if isinstance(value, dict)}}
+                       if isinstance(value, dict)},
+            "numerical_failures": {role: dict(reasons=result.get("reasons", []),
+                                               critical_failures=result.get("critical_failures", []))
+                                   for role, result in case["checks"].get("numerical_result", {}).items()
+                                   if result["status"] != "pass"}}
 
 
 def stable(tree):
@@ -65,7 +69,7 @@ def _capability(topic, name, base, candidate):
     return {"topic": topic, "capability": name, "base": base, "candidate": candidate}
 
 
-def seeded_faults(candidate):
+def seeded_faults():
     """Run the three deliberate mistakes through the same graders as a real result."""
     case_id = "index-options-synthetic-v1"
     body = packet(case_id)
@@ -138,7 +142,7 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
         topics.append(_capability(pair["topic"], case_id + "/agent", result("base"), result("candidate")))
         for failure in (pair["candidate"].get("grade") or {}).get("critical_failures", []):
             critical.append({"case_id": case_id, "role": "agent", "failure": failure})
-    faults = seeded_faults(candidate)
+    faults = seeded_faults()
     deterministic = stable(candidate) == stable(rerun)
     def engine_ok(tree):
         return bool(tree["cases"]) and all(case["checks"]["passed"] for case in tree["cases"].values()) and all(

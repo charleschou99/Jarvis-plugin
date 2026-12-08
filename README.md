@@ -126,7 +126,7 @@ Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registr
 
 ```shell
 python -B -m unittest discover -s benchmark/tests -v
-python -B -m benchmark compare --base-root . --candidate-root . --report benchmark/baseline/comparison.json
+python -B -m benchmark compare --base origin/main --candidate HEAD --report var/comparison.json
 ```
 
 The case pack, evidence notes, and limitations are in [factories/benchmark/README.md](factories/benchmark/README.md).

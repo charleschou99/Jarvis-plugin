@@ -31,7 +31,7 @@ python -B -m unittest discover -s benchmark/tests -v
 python -B -m benchmark compare \
   --base-root . \
   --candidate-root . \
-  --report benchmark/baseline/comparison.json
+  --report var/comparison.json
 ```
 
 To compare two committed trees:
@@ -40,7 +40,7 @@ To compare two committed trees:
 python -B -m benchmark compare \
   --base <base-revision> \
   --candidate <candidate-revision> \
-  --report benchmark/baseline/comparison.json
+  --report var/comparison.json
 ```
 
 The command runs each tree's `run.py` in its own temporary journal. It exercises profile revision, brief approval, the date split, the holdout gate, training freeze, and the paired-event numbers. It then reruns the candidate and requires the graded numbers to match. Seeded faults — a reversed benchmark sign, a future filing figure, and a blanket refusal on a solvable case — must fail for those reasons.
@@ -75,6 +75,8 @@ Provenance for the FOMC statement and the Compass Minerals filings is in `cases/
 The Federal Reserve states the September 18, 2024 statement was for release at 2:00 p.m. EDT. The earliest statement-page archive in this pack is the Wayback memento at 2024-09-18T18:08:38Z. That response's original Last-Modified is 2024-09-18T18:00:13Z. The post-release decision time is 2:10 p.m. EDT, after that memento. The pre-release decision time is 1:55 p.m. EDT, and that packet does not include the policy action.
 
 SEC acceptance times are the `ACCEPTANCE-DATETIME` header values. The SEC webmaster FAQ labels Acceptance Time as EST. The civil offset used to order decision times is stated separately and is not a second clock printed by EDGAR. EDGAR does not timestamp first public availability, so the post-amendment decision is the next Eastern calendar day.
+
+The original Compass case uses December 1, 2023, not the afternoon just before the October 2024 amendment. Compass had already [told investors not to rely on the original filing](https://www.sec.gov/Archives/edgar/data/1227654/000122765424000148/cmp-20240628.htm) by then. The exercise tests what the supplied filing reported against a numerical threshold; it does not grade an investment recommendation.
 
 ## Limitations
 

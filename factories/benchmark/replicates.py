@@ -28,7 +28,8 @@ def summarize(reports):
             outcomes = []
             for arm in ("base", "candidate"):
                 attempt = pair[arm]
-                if attempt["run_id"] in seen or attempt.get("execution") != "live":
+                requested_execution = attempt.get("requested_execution", attempt.get("execution"))
+                if attempt["run_id"] in seen or requested_execution != "live":
                     raise ValueError("Use distinct first-attempt live runs, including their failures.")
                 seen.add(attempt["run_id"])
                 grade = attempt.get("grade") or {}

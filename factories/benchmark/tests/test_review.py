@@ -2,11 +2,12 @@ import copy
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from benchmark import gold, replicates, review
-from benchmark.agent import _exercised, learner_prompt
+from benchmark.agent import _exercised, learner_prompt, run_case_pair
 from benchmark.cases import key
 from benchmark.grade import grade
 from benchmark.report import build, live_result, passed
@@ -129,3 +130,28 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(counts["paired"], {"pass → failed": 2})
         with self.assertRaises(ValueError):
             replicates.summarize([experiment(0), experiment(0)])
+
+    def test_replicates_count_failed_live_launches(self):
+        factories = Path(__file__).resolve().parents[2]
+        reports = []
+        with TemporaryDirectory() as temp:
+            state = Path(temp)
+            for i in range(2):
+                pair = run_case_pair(state / str(i), self.case, base_root=factories, candidate_root=factories,
+                                     model_cmd=[str(state / "missing-adapter")],
+                                     execution="live", model_version="test-version")
+                for arm in ("base", "candidate"):
+                    attempt = pair[arm]
+                    self.assertEqual(attempt["failure_kind"], "launch_failure")
+                    self.assertFalse(attempt["model_started"])
+                    self.assertEqual(attempt["execution"], "not_run")
+                reports.append({"case_pack_version": "v1", "case_pack_sha256": "pack", "base_revision": "a",
+                                "candidate_revision": "b", "agent_pairs": [pair]})
+
+        counts = replicates.summarize(reports)["cases"][self.case]
+        self.assertEqual(counts["paired"], {"failed → failed": 2})
+        self.assertEqual(live_result(reports[0]["agent_pairs"]), "attempted_no_answer")
+
+        reports[0]["agent_pairs"][0]["base"]["requested_execution"] = "scripted"
+        with self.assertRaisesRegex(ValueError, "first-attempt live runs"):
+            replicates.summarize(reports)

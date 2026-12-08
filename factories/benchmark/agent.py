@@ -281,8 +281,10 @@ def run_attempt(state, prompt, arm, model_cmd=None, execution="not_run", interve
     if execution == "live" and not (isinstance(model_version, str) and model_version.strip()):
         raise ValueError("A live execution needs an explicit model version.")
     if factory_root is not None:
-        return _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_version, timeout_seconds)
-    return _run_unbound(state, prompt, arm, model_cmd, execution, interventions, timeout_seconds)
+        attempt = _run_bound(state, prompt, arm, model_cmd, execution, factory_root, model_version, timeout_seconds)
+    else:
+        attempt = _run_unbound(state, prompt, arm, model_cmd, execution, interventions, timeout_seconds)
+    return {**attempt, "requested_execution": execution}
 
 
 def _run_unbound(state, prompt, arm, model_cmd, execution, interventions, timeout_seconds):

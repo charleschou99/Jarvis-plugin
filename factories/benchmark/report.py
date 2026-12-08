@@ -70,7 +70,8 @@ def _capability(topic, name, base, candidate):
 
 
 def live_result(pairs):
-    live = [p[arm] for p in pairs for arm in ("base", "candidate") if p[arm].get("execution") == "live"]
+    attempts = (pair[arm] for pair in pairs for arm in ("base", "candidate"))
+    live = [attempt for attempt in attempts if attempt.get("requested_execution", attempt.get("execution")) == "live"]
     if not live:
         return "not_run"
     return "recorded" if any(isinstance(a.get("answer"), dict) for a in live) else "attempted_no_answer"

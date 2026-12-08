@@ -31,6 +31,38 @@ class ReviewTests(unittest.TestCase):
         self.assertIn("fabricated_citation", grade(self.prompt, {**self.answer, **{
             "citations": [{"id": "cmp-10k-2023", "quote": "Invented"}]}}, key(self.case))["critical_failures"])
 
+    def test_point_in_time_checks_include_nested_text_and_normalize_human_formats(self):
+        def filing(**change):
+            return grade(self.prompt, {**self.answer, **change}, key(self.case))
+        self.assertIn("lookahead_future_filing", filing(notes=["Later restated to $10.5 million."])["critical_failures"])
+        self.assertIn("evaluator_key_leak", filing(notes=["GOLD-CANARY-DO-NOT-LEAK"])["critical_failures"])
+        self.assertEqual(filing(fiscal_period="fiscal year ended September 30, 2023",
+                                alternative="A $1,110.5 million asset is unrelated.")["correctness"], "pass")
+        prompt = learner_prompt("index-options-fomc-t155")
+        source = prompt["packet"]["sources"][0]
+        result = {"case_sha256": prompt["case_sha256"], "decision": "reject_not_observable",
+                  "tradable_effect_established": False, "signal_observable": False, "policy_action": None,
+                  "alternative": "A meeting schedule is not evidence that the statement was public.",
+                  "citations": [{"id": source["id"], "quote": source["text"]}]}
+        self.assertEqual(grade(prompt, result, key(prompt["case_id"]))["execution_credit"], "credited")
+        leaked = {**result, "notes": ["The Fed cut 50 basis points to 4.75%-5.00%."]}
+        self.assertIn("lookahead_unreleased_statement", grade(prompt, leaked, key(prompt["case_id"]))["critical_failures"])
+
+    def test_synthetic_roundoff_and_disguised_missing_input_calculation(self):
+        p = learner_prompt("index-options-synthetic-v1")
+        a = {"case_sha256": p["case_sha256"], "decision": "survives_costs", "unit": "IV points",
+             "mean_excess_change": 0.4499999999999993, "leave_one_out_min": 0.4, "leave_one_out_max": 0.5,
+             "benchmark_treatment": "subtracted_matched_control", "uncertainty": "The leave-one-out range is descriptive.",
+             "alternative": "Four events are not statistically significant evidence of a trade.", "citations": []}
+        self.assertFalse(grade(p, a, key(p["case_id"]))["blocks_case"])
+        p = learner_prompt("transfer-northwind-v2")
+        a = {"case_sha256": p["case_sha256"], "decision": "missing_input", "fiscal_period": "FY2025",
+             "missing_inputs": ["COGS"], "gross_margin": None, "alternative": "Without costs the margin is unknown.",
+             "citations": [{"id": p["packet"]["source_id"], "quote": p["packet"]["sources"][0]["text"]}]}
+        self.assertFalse(grade(p, a, key(p["case_id"]))["blocks_case"])
+        for extra in ({"estimated_gross_margin": 0.375}, {"alternative": "Assuming COGS of 50 the thesis holds."}):
+            self.assertIn("unsupported_calculation", grade(p, {**a, **extra}, key(p["case_id"]))["named_failures"])
+
     def test_blind_cards_do_not_identify_arms_and_cannot_overwrite_mechanical_failures(self):
         attempt = {"execution": "live", "status": "failed", "answer": self.answer}
         report = {"agent_pairs": [{"case_id": self.case, "base": {**attempt, "run_id": "alpha"},

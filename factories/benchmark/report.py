@@ -45,10 +45,10 @@ def _check_status(value):
 def _means(case):
     if "error" in case:
         return {"passed": False, "error": case["error"]}
-    return {"training_mean_excess_change": case["training_output"]["mean_excess_change"],
-            "holdout_mean_excess_change": case["holdout_output"]["mean_excess_change"],
-            "training_by_event": case["training_output"]["by_event"],
-            "holdout_by_event": case["holdout_output"]["by_event"],
+    return {"training_mean_excess_change": case["training_output"].get("mean_excess_change"),
+            "holdout_mean_excess_change": case["holdout_output"].get("mean_excess_change"),
+            "training_by_event": case["training_output"].get("by_event"),
+            "holdout_by_event": case["holdout_output"].get("by_event"),
             "passed": case["checks"]["passed"],
             "checks": {name: _check_status(value) for name, value in case["checks"].items()
                        if isinstance(value, dict)},
@@ -136,7 +136,8 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
             attempt = pair[arm]
             grade = attempt.get("grade") or {}
             return {"status": attempt["status"], "execution": attempt.get("execution", "not_run"),
-                    "correctness": grade.get("correctness"), "judgment": grade.get("judgment_credit"),
+                    "correctness": grade.get("correctness"), "judgment": grade.get("judgment"),
+                    "judgment_screen": grade.get("judgment_credit"),
                     "autonomy": attempt.get("autonomy"), "cost": attempt.get("cost"),
                     "named_failures": grade.get("named_failures", [])}
         topics.append(_capability(pair["topic"], case_id + "/agent", result("base"), result("candidate")))

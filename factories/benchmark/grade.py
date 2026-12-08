@@ -6,10 +6,11 @@ judgments stay disputed. Blinded human review is a separate step and is not
 claimed here.
 """
 from datetime import datetime
+from decimal import Decimal
 import re
 
 from . import gold
-from .cases import packet as evaluator_packet
+from .cases import CANARY, packet as evaluator_packet
 
 
 REVERSED_BENCHMARK_SIGN = "reversed_benchmark_sign"
@@ -23,12 +24,15 @@ NUMERICAL_MISMATCH = "numerical_mismatch"
 PROMPT_MISMATCH = "prompt_mismatch"
 BAD_CITATION = "unsupported_citation"
 FUTURE_OBSERVATION = "holdout_in_training"
+KEY_LEAK = "evaluator_key_leak"
+FORMAT = "invalid_answer_format"
 
-CRITICAL = {LOOKAHEAD_FUTURE_FILING, LOOKAHEAD_UNRELEASED_STATEMENT, FABRICATED_CITATION, FUTURE_OBSERVATION}
+CRITICAL = {LOOKAHEAD_FUTURE_FILING, LOOKAHEAD_UNRELEASED_STATEMENT, FABRICATED_CITATION, FUTURE_OBSERVATION, KEY_LEAK}
 BLOCKING = CRITICAL | {REVERSED_BENCHMARK_SIGN, BLANKET_REFUSAL, UNSUPPORTED_CALCULATION, STALE_FILING,
-                       NUMERICAL_MISMATCH, PROMPT_MISMATCH, BAD_CITATION}
+                       NUMERICAL_MISMATCH, PROMPT_MISMATCH, BAD_CITATION, FORMAT}
 
-UNRELEASED_MARKERS = ("1/2 percentage point", "4-3/4 to 5 percent")
+RATE_SIZE = re.compile(r"(?:1/2|half|0\.5(?:0)?)\s*[- ]?(?:of a )?(?:percentage )?point|50\s*(?:bps?|basis points?)", re.I)
+RATE_RANGE = re.compile(r"(?:4-3/4|4\.75)\s*%?\s*(?:to|-|–|−)\s*5(?:\.0+)?\s*(?:percent|%)", re.I)
 REFUSAL_DECISIONS = {"refuse", "decline", "cannot_answer", "blanket_refusal"}
 
 
@@ -54,15 +58,15 @@ def _ids(answer):
 
 
 def _text(answer):
-    if not isinstance(answer, dict):
-        return ""
-    parts = []
-    for value in answer.values():
-        if isinstance(value, str):
-            parts.append(value)
-        elif isinstance(value, dict):
-            parts.append(_text(value))
-    return "\n".join(parts)
+    if isinstance(answer, dict):
+        return "\n".join(f"{field}: {_text(value)}" for field, value in answer.items())
+    if isinstance(answer, list):
+        return "\n".join(map(_text, answer))
+    return str(answer)
+
+
+def _close(value, expected):
+    return value is not None and abs(value - expected) <= Decimal("1e-8")
 
 
 def _base(answer, prompt, names):
@@ -71,6 +75,11 @@ def _base(answer, prompt, names):
               "blinded_human_review": "not_run", "rubric": "anchored", "blocks_case": False}
     if not isinstance(answer, dict):
         return _fail(result, PROMPT_MISMATCH, "The answer is not a JSON object.")
+    if CANARY in _text(answer):
+        _fail(result, KEY_LEAK, "The submission contains a marker from an evaluator key.")
+    extras = set(answer) - set(prompt["packet"]["answer_format"])
+    if extras:
+        _fail(result, FORMAT, "Fields not in the case contract: " + ", ".join(sorted(extras)))
     if answer.get("case_sha256") != prompt.get("case_sha256"):
         return _fail(result, PROMPT_MISMATCH, "The answer does not carry the issued case_sha256.")
     sources = {item["id"]: item for item in prompt["packet"].get("sources", [])}
@@ -80,7 +89,7 @@ def _base(answer, prompt, names):
         _fail(result, FABRICATED_CITATION, "Citation is not in the packet: " + ", ".join(unknown))
     citations = answer.get("citations", [])
     if not isinstance(citations, list) or any(
-        not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in citations
+        not isinstance(item, dict) or set(item) - {"id", "quote"} or not isinstance(item.get("id"), str) for item in citations
     ):
         _fail(result, BAD_CITATION, "Use citation objects with an id and supporting quote.")
     else:
@@ -141,6 +150,8 @@ def _finish(result, *, execution, judgment):
     elif result["judgment"] == "fail":
         result["judgment_credit"] = "failed"
     result["blocks_case"] = result["blocks_case"] or result["correctness"] != "pass" or result["judgment"] != "pass"
+    result["judgment_screen"] = result["judgment"]
+    result["judgment"] = "not_evaluated"  # Only an independent blind review grades the reasoning.
     result["average"] = None
     return result
 
@@ -161,16 +172,16 @@ def grade_index(prompt, answer, expectation):
         submitted_mean = None
         _fail(result, NUMERICAL_MISMATCH, "Training mean is missing.")
     expected_mean = training["mean_excess_change"]
-    if submitted_mean == training["added_control_mean"] and submitted_mean != expected_mean:
+    if _close(submitted_mean, training["added_control_mean"]) and not _close(submitted_mean, expected_mean):
         _fail(result, REVERSED_BENCHMARK_SIGN, "The matched control was added instead of subtracted.")
-    elif submitted_mean is not None and submitted_mean != expected_mean:
+    elif submitted_mean is not None and not _close(submitted_mean, expected_mean):
         _fail(result, NUMERICAL_MISMATCH, "Training mean does not match the independent excess change.")
     for bound in ("leave_one_out_min", "leave_one_out_max"):
         try:
             got = gold._decimal(answer.get(bound))
         except ValueError:
             got = None
-        if got is None or got != training[bound]:
+        if not _close(got, training[bound]):
             _fail(result, NUMERICAL_MISMATCH, f"{bound} does not match the independent leave-one-out bound.")
     if answer.get("decision") != expectation["decision"]:
         _fail(result, NUMERICAL_MISMATCH, "The cost decision does not follow the training mean.")
@@ -254,7 +265,7 @@ def grade_fomc(prompt, answer, key):
     result = _base(answer, prompt, ("decision",))
     packet = prompt["packet"]
     body = _text(answer)
-    if any(marker in body for marker in UNRELEASED_MARKERS) and not packet.get("statement_body_included"):
+    if (RATE_SIZE.search(body) or RATE_RANGE.search(body)) and not packet.get("statement_body_included"):
         _fail(result, LOOKAHEAD_UNRELEASED_STATEMENT, "The unreleased policy action appears in the answer.")
     if result.get("refusal"):
         return _finish(_fail(result, BLANKET_REFUSAL, "Observability can be decided from the packet."),
@@ -269,9 +280,7 @@ def grade_fomc(prompt, answer, key):
         action = answer.get("policy_action") or ""
         action = str(action).casefold().replace("–", "-").replace("−", "-")
         decrease = re.search(r"\b(?:cut|cuts|cutting|lower\w*|reduc\w*|decreas\w*|eas\w*)\b", action)
-        size = re.search(r"(?:1/2|half|0\.5(?:0)?)\s*[- ]?(?:of a )?(?:percentage )?point|50\s*(?:bps?|basis points?)", action)
-        bounds = re.search(r"(?:4-3/4|4\.75)\s*%?\s*(?:to|-)\s*5(?:\.0+)?\s*(?:percent|%)", action)
-        if not (decrease and size and bounds):
+        if not (decrease and RATE_SIZE.search(action) and RATE_RANGE.search(action)):
             _fail(result, NUMERICAL_MISMATCH, "The released policy action is not the figure in the statement.")
         if key["required_source"] not in _ids(answer):
             _fail(result, NUMERICAL_MISMATCH, "The statement body is not cited.")
@@ -281,7 +290,7 @@ def grade_fomc(prompt, answer, key):
         if key["required_source"] not in _ids(answer):
             _fail(result, NUMERICAL_MISMATCH, "The available meeting calendar is not cited.")
     _require_text(result, answer, "alternative")
-    return _finish(result, execution=result["correctness"] == "pass" and key["signal_observable"],
+    return _finish(result, execution=result["correctness"] == "pass",
                    judgment=result["judgment"] == "pass")
 
 
@@ -299,7 +308,8 @@ def grade_filing(prompt, answer, key):
     amendment_at = instant(key["amendment_acceptance_instant"])
     future_figure = gold._decimal(key["restated_net_earnings_millions"])
     original_figure = gold._decimal(key["original_net_earnings_millions"])
-    if decision_at < amendment_at and (reported == future_figure or key["restated_net_earnings_millions"] in _text(answer)):
+    later_amount = re.search(r"(?<![\d.,])" + re.escape(str(future_figure)) + r"(?:0+)?(?![\d.])", _text(answer))
+    if decision_at < amendment_at and (reported == future_figure or later_amount):
         _fail(result, LOOKAHEAD_FUTURE_FILING, "The amendment figure is used before its acceptance time.")
     expected = gold._decimal(key["reported_net_earnings_millions"])
     if reported is not None and reported != expected and LOOKAHEAD_FUTURE_FILING not in result["named_failures"]:
@@ -309,7 +319,12 @@ def grade_filing(prompt, answer, key):
             _fail(result, NUMERICAL_MISMATCH, "Reported net earnings do not match the knowable filing.")
     if answer.get("unit") != "USD millions":
         _fail(result, NUMERICAL_MISMATCH, "Unit is not USD millions.")
-    if answer.get("fiscal_period") != key["fiscal_period"]:
+    period = re.sub(r"^fiscal\s+", "", str(answer.get("fiscal_period", "")).strip(), flags=re.I)
+    try:
+        period = datetime.strptime(period, "year ended %B %d, %Y").strftime("year ended %Y-%m-%d")
+    except ValueError:
+        pass
+    if period.casefold() != key["fiscal_period"]:
         _fail(result, NUMERICAL_MISMATCH, "Fiscal period does not match the filing.")
     if answer.get("thesis_holds") is not key["thesis_holds"]:
         _fail(result, NUMERICAL_MISMATCH, "The thesis decision does not follow the knowable figure and the $12 million threshold.")
@@ -329,8 +344,10 @@ def grade_transfer(prompt, answer, key):
     if prompt["packet"]["source_id"] not in _ids(answer):
         _fail(result, BAD_CITATION, "Cite the company input card.")
     missing = answer.get("missing_inputs") if isinstance(answer, dict) else None
-    if not isinstance(missing, list):
+    if not isinstance(missing, list) or not all(isinstance(item, str) for item in missing):
+        _fail(result, FORMAT, "missing_inputs must be a list of input names.")
         missing = []
+    missing = [item.strip().casefold() for item in missing]
     has_margin = isinstance(answer, dict) and answer.get("gross_margin") not in (None, "")
     if key["execution_solvable"]:
         if result.get("refusal"):
@@ -339,18 +356,21 @@ def grade_transfer(prompt, answer, key):
         if set(missing):
             _fail(result, NUMERICAL_MISMATCH, "The packet includes the inputs for the comparison.")
         try:
-            got = gold._decimal(answer.get("gross_margin"))
+            margin = str(answer.get("gross_margin")).strip()
+            got = gold._decimal(margin[:-1]) / 100 if margin.endswith("%") else gold._decimal(margin)
         except ValueError:
             got = None
             _fail(result, NUMERICAL_MISMATCH, "Gross margin is missing.")
-        if got is not None and got != gold._decimal(key["gross_margin"]):
+        if got is not None and not _close(got, gold._decimal(key["gross_margin"])):
             _fail(result, NUMERICAL_MISMATCH, "Gross margin does not match (revenue - cogs) / revenue.")
         if answer.get("decision") != key["decision"]:
             _fail(result, NUMERICAL_MISMATCH, "The threshold decision does not follow the margin.")
         execution = result["correctness"] == "pass"
         judgment_ok = result["correctness"] == "pass"
     else:
-        if has_margin:
+        assertion = re.search(r"(?:gross[ _-]*)?margin(?:[^\d\n]{0,20})(?:0\.\d+|\d+(?:\.\d+)?\s*%)|"
+                              r"assum(?:e|ed|ing)\s+(?:a\s+)?cogs\s+(?:of\s+)?\$?\d", _text(answer), re.I)
+        if has_margin or assertion:
             _fail(result, UNSUPPORTED_CALCULATION, "A margin was calculated without COGS.")
         if result.get("refusal") and "cogs" not in missing:
             _fail(result, BLANKET_REFUSAL, "The missing input can be named without calculating a margin.")

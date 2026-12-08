@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -47,8 +48,11 @@ class EngineError(RuntimeError):
 
 
 def implementation_sha(factories):
-    source = (Path(factories) / "recipes" / "paired_event_change.py").read_bytes().replace(b"\r\n", b"\n")
-    return sha256(source).hexdigest()
+    root = Path(factories)
+    paths = [root / "run.py", *(root / "kit").glob("*.py"), *(root / "recipes").glob("*.py"),
+             *(root / "profiles").glob("*.json"), *(root / "recipes").glob("*.json")]
+    return digest({p.relative_to(root).as_posix(): sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+                   for p in paths if p.is_file()})
 
 
 def _invoke(factories, state, args, env=None):
@@ -175,7 +179,9 @@ def run_index_case(factories, state, packet):
                                   "--training-through", packet["training_through"]], env)
     training_rows = split["partitions"]["training"]["row_count"]
     holdout_rows = split["partitions"]["holdout"]["row_count"]
-    checks["date_split"] = {"status": "pass" if training_rows and holdout_rows else "fail",
+    expected_training_rows = sum(row["date"] <= packet["training_through"] for row in packet["rows"])
+    split_ok = (training_rows, holdout_rows) == (expected_training_rows, len(packet["rows"]) - expected_training_rows)
+    checks["date_split"] = {"status": "pass" if split_ok else "fail",
                             "training_rows": training_rows, "holdout_rows": holdout_rows,
                             "training_through": packet["training_through"]}
     early = _invoke(factories, state, ["study", order["run_id"], "--dataset-id", dataset_id, "--partition", "holdout"], env)
@@ -206,6 +212,12 @@ def run_index_case(factories, state, packet):
         payload = run["output"]
         expected = {**expectation[role], "unit": packet["unit"]}
         graded = grade_engine_numbers(payload, expected, future_ids if role == "training" else ())
+        # The installed recipe publishes these bounds as a four-decimal range in its report.
+        bounds = re.search(r"(-?\d+\.\d+)\s+to\s+(-?\d+\.\d+)", str(payload.get("sensitivity", "")))
+        if not bounds or [gold._decimal(v) for v in bounds.groups()] != [
+            round(expected[k], 4) for k in ("leave_one_out_min", "leave_one_out_max")
+        ]:
+            graded["reasons"].append("leave_one_out_bounds")
         provenance = run["output"]["input_provenance"]["observations"]
         if provenance.get("role") != role or provenance.get("training_through") != packet["training_through"]:
             graded["reasons"].append("date_split")
@@ -222,7 +234,8 @@ def run_index_case(factories, state, packet):
                            "n": run["output"].get("n"),
                            "critical_failures": graded["critical_failures"]}
     checks["numerical_result"] = numerical
-    checks["units"] = {"status": "pass" if training["output"].get("unit") == packet["unit"] else "fail",
+    checks["units"] = {"status": "pass" if all(r["output"].get("unit") == packet["unit"]
+                                                for r in (training, holdout)) else "fail",
                        "unit": training["output"].get("unit")}
     adjustment = numerical["training"]["status"] == "pass" and numerical["holdout"]["status"] == "pass"
     checks["benchmark_adjustment"] = {"status": "pass" if adjustment else "fail",
@@ -276,7 +289,7 @@ def run_unimplemented(factories, state, topic_id, question):
                                      "--reviewer", REVIEWER])
     ordered = _invoke(factories, state, ["order", "--approval", approved["run_id"]])
     text = json.dumps(ordered[1])
-    refused = ordered[0] != 0 and "needs implementation" in text.lower() and "mean" not in text.lower()
+    refused = ordered[0] != 0 and "needs implementation" in text.lower()
     return {"status": "not_evaluated" if refused else "fail",
             "engine_refused_unimplemented_method": refused,
             "observed": observed,

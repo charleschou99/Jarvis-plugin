@@ -32,6 +32,18 @@ jobs:
             --base "$BASE_SHA" \
             --candidate "$CANDIDATE_SHA" \
             --report "${{ github.workspace }}/benchmark-report.json"
+      - name: Summarize the comparison
+        if: always() && hashFiles('benchmark-report.json') != ''
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("benchmark-report.json"))
+          print("## Jarvis research benchmark")
+          print("Engine gold:", "pass" if r["candidate_matches_independent_gold"] else "fail")
+          print("\nDeterministic rerun:", r["deterministic_rerun"])
+          print("\nCritical failures:", len(r["critical_failures"]))
+          print("\nLive researcher comparison:", r["live_model_run"])
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

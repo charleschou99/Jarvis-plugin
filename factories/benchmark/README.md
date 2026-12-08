@@ -68,6 +68,8 @@ Free-text reasoning is not declared sound just because the JSON is well formed. 
 
 A new look-ahead error or a fabricated citation is a critical failure. The named seeded faults also block the case they hit.
 
+The learner packet includes its JSON answer contract; cite a source with its ID and an actual passage from the packet. Return only declared fields. Synthetic training means and sensitivity bounds accept an absolute rounding error of `1e-8`; engine outputs are compared at the precision the recipe reports. Unknown fields or malformed citations fail the contract. These checks catch specific known errors, not every possible fabricated claim: the free-text reasoning still needs review.
+
 ## Public evidence
 
 Provenance for the FOMC statement and the Compass Minerals filings is in `cases/evidence/`. The packets quote the passages used for grading. Full filings and full HTML pages are not vendored. SHA-256 values are of the bytes retrieved on 2026-12-08 from the URLs in those files.

@@ -11,8 +11,13 @@ def summarize(reports):
     design = None
     for report in reports:
         pairs = report["agent_pairs"]
+        if not pairs or any(not p["base"].get("model_version") or
+                            p["base"].get("model_version") != p["candidate"].get("model_version") for p in pairs):
+            raise ValueError("Both arms must record the same model version.")
         signature = (report["case_pack_version"], report["base_revision"], report["candidate_revision"],
-                     sorted((p["case_id"], p.get("case_sha256", p.get("prompt_sha256"))) for p in pairs))
+                     report["case_pack_sha256"],
+                     sorted((p["case_id"], p["prompt_sha256"], p["base"]["model_version"],
+                             p["base"].get("adapter_sha256"), p["candidate"].get("adapter_sha256")) for p in pairs))
         if None in signature[:3] or (design is not None and signature != design):
             raise ValueError("Use the same pinned revisions, case pack, model and common tasks.")
         if len(pairs) != len({p["case_id"] for p in pairs}):

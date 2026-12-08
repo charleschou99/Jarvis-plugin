@@ -97,11 +97,12 @@ class ReviewTests(unittest.TestCase):
     def test_cost_tie_and_replicate_identity(self):
         self.assertEqual(gold.cost_decision(".3", ".30"), "does_not_survive_costs")
         def experiment(i):
-            attempt = {"execution": "live", "status": "ok", "grade": {"correctness": "pass"}}
+            attempt = {"execution": "live", "model_version": "test-version", "status": "ok", "grade": {"correctness": "pass"}}
             pair = {"case_id": self.case, "prompt_sha256": "same",
                     "base": {**attempt, "run_id": f"base-{i}"},
                     "candidate": {**attempt, "run_id": f"candidate-{i}", "status": "failed"}}
-            return {"case_pack_version": "v1", "base_revision": "a", "candidate_revision": "b", "agent_pairs": [pair]}
+            return {"case_pack_version": "v1", "case_pack_sha256": "pack", "base_revision": "a",
+                    "candidate_revision": "b", "agent_pairs": [pair]}
         counts = replicates.summarize([experiment(0), experiment(1)])["cases"][self.case]
         self.assertEqual(counts["paired"], {"pass → failed": 2})
         with self.assertRaises(ValueError):

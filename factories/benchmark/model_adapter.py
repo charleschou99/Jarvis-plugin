@@ -64,7 +64,9 @@ def serve(config, receive, send, call=complete):
 
 if __name__ == "__main__":
     try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+        sys.stdout.reconfigure(encoding="utf-8", errors="strict")
         serve(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")), lambda: json.loads(input()),
-              lambda item: print(json.dumps(item), flush=True))
+              lambda item: print(json.dumps(item, ensure_ascii=False), flush=True))
     except Exception as exc:
         sys.exit(f"Benchmark provider adapter failed ({type(exc).__name__}).")

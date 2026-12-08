@@ -7,19 +7,21 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
+from unittest.mock import patch
 
 FACTORIES = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(FACTORIES))
 
-from benchmark.agent import (absolute_adapter, absolute_factories, bound_task, revision_material, run_attempt,
-                             run_case_pair)
+from benchmark.agent import (ProtocolError, _converse, absolute_adapter, absolute_factories, bound_task,
+                             learner_prompt, revision_material, run_attempt, run_case_pair)
 from benchmark.cli import main
 from kit.store import Journal
 
 
 CASE = "index-options-synthetic-v1"
-MARKER = "BENCH-SKILL-MARKER-CANDIDATE"
+MARKER = "BENCH-SKILL-MARKER-CANDIDATE 東京 🧪"
 
 
 def _adapter(source, path):
@@ -106,13 +108,13 @@ class AgentRunnerTests(unittest.TestCase):
                 from pathlib import Path
                 log = Path("received.jsonl")
                 def receive():
-                    line = sys.stdin.readline()
+                    line = sys.stdin.buffer.readline().decode("utf-8")
                     with log.open("a", encoding="utf-8") as handle:
                         handle.write(line)
                     return json.loads(line)
                 def send(message):
-                    sys.stdout.write(json.dumps(message) + "\\n")
-                    sys.stdout.flush()
+                    sys.stdout.buffer.write((json.dumps(message, ensure_ascii=False) + "\\n").encode("utf-8"))
+                    sys.stdout.buffer.flush()
                 task = receive()
                 send({"type": "tool_call", "id": "1", "name": "jarvis_get_skill", "arguments": {"name": "study"}})
                 skill = receive()
@@ -126,7 +128,8 @@ class AgentRunnerTests(unittest.TestCase):
                       "arguments": {"order_id": order, "dataset_id": dataset, "partition": "training"}})
                 study = receive()
                 send({"type": "final", "answer": {"case_sha256": task["task"]["case_sha256"],
-                      "decision": "observed", "mean_excess_change": study["output"]["output"]["mean_excess_change"]}})
+                      "decision": "observed", "mean_excess_change": study["output"]["output"]["mean_excess_change"],
+                      "unicode_echo": "東京 🧪" if "東京 🧪" in json.dumps(skill, ensure_ascii=False) else ""}})
             """, root / "adapter.py")
             pair = run_case_pair(root / "journals", CASE, base_root=FACTORIES, candidate_root=candidate,
                                  model_cmd=command, execution="scripted", model="fixture", timeout_seconds=90)
@@ -153,6 +156,7 @@ class AgentRunnerTests(unittest.TestCase):
                 self.assertEqual(names, ["jarvis_get_skill", "jarvis_list_runs", "jarvis_list_datasets", "jarvis_run_study"])
             self.assertEqual(json.loads(logs[0].splitlines()[0]), json.loads(logs[1].splitlines()[0]))
             self.assertIn(MARKER, logs[1])
+            self.assertEqual(pair["candidate"]["answer"]["unicode_echo"], "東京 🧪")
             self.assertNotIn(MARKER, logs[0])
             self.assertIn('"mean_excess_change": "0.45"', logs[0])
             self.assertIn('"mean_excess_change": "1.45"', logs[1])
@@ -193,6 +197,73 @@ class AgentRunnerTests(unittest.TestCase):
             self.assertEqual(timed["status"], "failed")
             self.assertTrue(timed["first_attempt_retained"])
             self.assertIsNone(timed["autonomy"]["score"])
+
+    def test_pipe_write_deadlines_hold_with_inherited_pipes(self):
+        large_value = "x" * (2 * 1024 * 1024)
+        hold_pipes = """\
+            import subprocess, sys
+            from pathlib import Path
+
+            # Keep both pipe handles open even after the direct adapter is killed.
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"],
+                                     stdin=sys.stdin, stdout=sys.stdout, cwd=Path(sys.executable).parent)
+            Path("stalling").touch()
+            child.wait()
+        """
+        tool_call = """\
+            import json, sys
+            sys.stdin.readline()
+            print(json.dumps({"type": "tool_call", "name": "jarvis_get_skill", "id": "1"}), flush=True)
+        """
+        scripts = {
+            "initial envelope": hold_pipes,
+            "tool result": textwrap.dedent(tool_call) + textwrap.dedent(hold_pipes),
+            "one-shot": hold_pipes,
+        }
+        for stage, source in scripts.items():
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                command = _adapter(source, root / "stall.py")
+                start = time.monotonic()
+                if stage == "one-shot":
+                    prompt = learner_prompt("equity-fundamentals-d20231201")
+                    prompt["large_value"] = large_value
+                    attempt = run_attempt(root / "arm", prompt, "candidate", command, "scripted", timeout_seconds=1.5)
+                    self.assertEqual(attempt["failure_kind"], "timeout")
+                    self.assertTrue(attempt["first_attempt_retained"])
+                    session = root / "arm" / "session"
+                else:
+                    visible = {"task": large_value if stage == "initial envelope" else "small"}
+                    with patch("benchmark.agent._note"), patch("benchmark.agent._tool", return_value=large_value) as tool:
+                        with self.assertRaises(ProtocolError) as error:
+                            _converse("run", command, root, visible, {"state": root}, 1.5)
+                    self.assertEqual(error.exception.kind, "timeout")
+                    self.assertEqual(tool.call_count, int(stage == "tool result"))
+                    session = root
+                self.assertLess(time.monotonic() - start, 4)
+                self.assertTrue((session / "stalling").exists())
+
+    def test_invalid_utf8_is_retained_as_a_malformed_response(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = _adapter("""\
+                import sys
+                sys.stdin.buffer.readline()
+                sys.stdout.buffer.write(b"\\xff\\n")
+                sys.stdout.buffer.flush()
+            """, root / "invalid.py")
+            case_id = "equity-fundamentals-d20231201"
+            for mode, prompt, kwargs in (
+                ("bound", bound_task(case_id), {"factory_root": FACTORIES}),
+                ("one-shot", learner_prompt(case_id), {}),
+            ):
+                with self.subTest(mode=mode):
+                    state = root / mode
+                    attempt = run_attempt(state, prompt, "candidate", command, "scripted", **kwargs)
+                    self.assertEqual(attempt["failure_kind"], "malformed_response")
+                    self.assertTrue(attempt["first_attempt_retained"])
+                    with self.assertRaisesRegex(ValueError, "already retained"):
+                        run_attempt(state, prompt, "candidate", command, "scripted", **kwargs)
 
     def test_an_interrupted_attempt_is_not_replaced(self):
         with tempfile.TemporaryDirectory() as temp:

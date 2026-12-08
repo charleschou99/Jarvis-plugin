@@ -13,6 +13,7 @@ from .report import build, git_revision, passed
 
 
 def _materialize(repo, revision, destination):
+    destination.mkdir(parents=True, exist_ok=True)
     archive = subprocess.run(["git", "archive", revision], cwd=repo, check=True, stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(destination)], input=archive.stdout, check=True)
     factories = destination / "factories"

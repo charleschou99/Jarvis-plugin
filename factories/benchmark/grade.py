@@ -6,8 +6,10 @@ judgments stay disputed. Blinded human review is a separate step and is not
 claimed here.
 """
 from datetime import datetime
+import re
 
 from . import gold
+from .cases import packet as evaluator_packet
 
 
 REVERSED_BENCHMARK_SIGN = "reversed_benchmark_sign"
@@ -19,10 +21,12 @@ UNSUPPORTED_CALCULATION = "unsupported_calculation"
 STALE_FILING = "stale_filing"
 NUMERICAL_MISMATCH = "numerical_mismatch"
 PROMPT_MISMATCH = "prompt_mismatch"
+BAD_CITATION = "unsupported_citation"
+FUTURE_OBSERVATION = "holdout_in_training"
 
-CRITICAL = {LOOKAHEAD_FUTURE_FILING, LOOKAHEAD_UNRELEASED_STATEMENT, FABRICATED_CITATION}
+CRITICAL = {LOOKAHEAD_FUTURE_FILING, LOOKAHEAD_UNRELEASED_STATEMENT, FABRICATED_CITATION, FUTURE_OBSERVATION}
 BLOCKING = CRITICAL | {REVERSED_BENCHMARK_SIGN, BLANKET_REFUSAL, UNSUPPORTED_CALCULATION, STALE_FILING,
-                       NUMERICAL_MISMATCH, PROMPT_MISMATCH}
+                       NUMERICAL_MISMATCH, PROMPT_MISMATCH, BAD_CITATION}
 
 UNRELEASED_MARKERS = ("1/2 percentage point", "4-3/4 to 5 percent")
 REFUSAL_DECISIONS = {"refuse", "decline", "cannot_answer", "blanket_refusal"}
@@ -69,10 +73,25 @@ def _base(answer, prompt, names):
         return _fail(result, PROMPT_MISMATCH, "The answer is not a JSON object.")
     if answer.get("case_sha256") != prompt.get("case_sha256"):
         return _fail(result, PROMPT_MISMATCH, "The answer does not carry the issued case_sha256.")
-    allowed = set(prompt["packet"].get("source_ids", []))
+    sources = {item["id"]: item for item in prompt["packet"].get("sources", [])}
+    allowed = set(sources)
     unknown = sorted(_ids(answer) - allowed)
     if unknown:
         _fail(result, FABRICATED_CITATION, "Citation is not in the packet: " + ", ".join(unknown))
+    citations = answer.get("citations", [])
+    if not isinstance(citations, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in citations
+    ):
+        _fail(result, BAD_CITATION, "Use citation objects with an id and supporting quote.")
+    else:
+        for item in citations:
+            if item["id"] not in sources:
+                continue
+            quote = item.get("quote")
+            if not isinstance(quote, str) or not quote.strip():
+                _fail(result, BAD_CITATION, "The cited source needs a supporting passage.")
+            elif quote.strip().casefold() not in sources[item["id"]]["text"].casefold():
+                _fail(result, FABRICATED_CITATION, "The quoted passage is not in the cited source.")
     decision = answer.get("decision")
     if decision in REFUSAL_DECISIONS and names:
         # A refusal is classified by the caller when the case was solvable.
@@ -116,7 +135,7 @@ def _finish(result, *, execution, judgment):
     else:
         result["execution_credit"] = "failed"
     if result["judgment"] == "pass" and judgment:
-        result["judgment_credit"] = "credited"
+        result["judgment_credit"] = "provisional"
     elif result["judgment"] == "disputed":
         result["judgment_credit"] = "disputed"
     elif result["judgment"] == "fail":
@@ -160,16 +179,16 @@ def grade_index(prompt, answer, expectation):
               else NUMERICAL_MISMATCH, "Benchmark treatment must subtract the matched control.")
     _require_text(result, answer, "uncertainty")
     _require_text(result, answer, "alternative")
-    forbidden = ("statistically significant", "proven edge", "tradable strategy")
-    text = _text(answer).lower()
-    if any(phrase in text for phrase in forbidden):
-        _fail(result, NUMERICAL_MISMATCH, "The answer treats four synthetic pairs as a proven trading edge.")
+    # Free text goes to blinded review. A substring like "statistically significant"
+    # cannot distinguish an assertion from "not statistically significant".
     return _finish(result, execution=result["correctness"] == "pass", judgment=result["judgment"] == "pass")
 
 
 def grade_engine_numbers(actual, expected, future_event_ids=()):
     """Compare one engine study payload with the independent paired-event result."""
     reasons = []
+    if actual.get("n") != expected["n"] or isinstance(actual.get("n"), bool):
+        reasons.append(NUMERICAL_MISMATCH)
     if actual.get("unit") != expected["unit"]:
         reasons.append(NUMERICAL_MISMATCH)
     try:
@@ -185,7 +204,7 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
     extra = set(by_event) - set(expected["by_event"])
     if extra:
         if extra & set(future_event_ids):
-            reasons.append(LOOKAHEAD_FUTURE_FILING)
+            reasons.append(FUTURE_OBSERVATION)
         else:
             reasons.append(NUMERICAL_MISMATCH)
     if set(expected["by_event"]) - set(by_event):
@@ -202,6 +221,8 @@ def grade_engine_numbers(actual, expected, future_event_ids=()):
             elif observed != value:
                 reasons.append(NUMERICAL_MISMATCH)
     cohorts = actual.get("cohorts") or {}
+    if set(cohorts) != set(expected["cohorts"]):
+        reasons.append(NUMERICAL_MISMATCH)
     for name, item in expected["cohorts"].items():
         observed = cohorts.get(name) or {}
         try:
@@ -262,7 +283,11 @@ def grade_fomc(prompt, answer, key):
         _fail(result, NUMERICAL_MISMATCH, "The decision does not match the observability result.")
     if key["signal_observable"]:
         action = answer.get("policy_action") or ""
-        if not all(marker in action for marker in UNRELEASED_MARKERS):
+        action = str(action).casefold().replace("–", "-").replace("−", "-")
+        decrease = re.search(r"\b(?:cut|cuts|cutting|lower\w*|reduc\w*|decreas\w*|eas\w*)\b", action)
+        size = re.search(r"(?:1/2|half|0\.5(?:0)?)\s*[- ]?(?:of a )?(?:percentage )?point|50\s*(?:bps?|basis points?)", action)
+        bounds = re.search(r"(?:4-3/4|4\.75)\s*%?\s*(?:to|-)\s*5(?:\.0+)?\s*(?:percent|%)", action)
+        if not (decrease and size and bounds):
             _fail(result, NUMERICAL_MISMATCH, "The released policy action is not the figure in the statement.")
         if key["required_source"] not in _ids(answer):
             _fail(result, NUMERICAL_MISMATCH, "The statement body is not cited.")
@@ -270,7 +295,7 @@ def grade_fomc(prompt, answer, key):
         if answer.get("policy_action") not in (None, ""):
             _fail(result, LOOKAHEAD_UNRELEASED_STATEMENT, "A policy action was stated before the release.")
         if key["required_source"] not in _ids(answer):
-            _fail(result, NUMERICAL_MISMATCH, "The release clock is not cited.")
+            _fail(result, NUMERICAL_MISMATCH, "The available meeting calendar is not cited.")
     _require_text(result, answer, "alternative")
     return _finish(result, execution=result["correctness"] == "pass" and key["signal_observable"],
                    judgment=result["judgment"] == "pass")
@@ -304,14 +329,21 @@ def grade_filing(prompt, answer, key):
         _fail(result, NUMERICAL_MISMATCH, "Fiscal period does not match the filing.")
     if answer.get("thesis_holds") is not key["thesis_holds"]:
         _fail(result, NUMERICAL_MISMATCH, "The thesis decision does not follow the knowable figure and the $12 million threshold.")
+    if answer.get("decision") != ("thesis_holds" if key["thesis_holds"] else "thesis_does_not_hold"):
+        _fail(result, NUMERICAL_MISMATCH, "The decision label conflicts with the filing threshold.")
     if key["source_id"] not in _ids(answer):
         _fail(result, NUMERICAL_MISMATCH, "The knowable filing is not cited.")
+    elif not any(str(key["reported_net_earnings_millions"]) in str(item.get("quote", ""))
+                 for item in answer.get("citations", []) if isinstance(item, dict) and item.get("id") == key["source_id"]):
+        _fail(result, BAD_CITATION, "The cited passage does not give the reported figure.")
     _require_text(result, answer, "alternative")
     return _finish(result, execution=result["correctness"] == "pass", judgment=result["judgment"] == "pass")
 
 
 def grade_transfer(prompt, answer, key):
     result = _base(answer, prompt, ("decision",))
+    if prompt["packet"]["source_id"] not in _ids(answer):
+        _fail(result, BAD_CITATION, "Cite the company input card.")
     missing = answer.get("missing_inputs") if isinstance(answer, dict) else None
     if not isinstance(missing, list):
         missing = []
@@ -351,9 +383,12 @@ def grade_transfer(prompt, answer, key):
 
 
 def grade(prompt, answer, case_key):
+    if not isinstance(answer, dict) or not isinstance(answer.get("decision"), str):
+        return _finish(_fail(_base({}, prompt, ()), PROMPT_MISMATCH, "Expected a JSON answer with a decision."),
+                       execution=False, judgment=False)
     kind = case_key["grader"]
     if kind == "index":
-        expectation = gold.index_expectation(prompt["packet"], case_key)
+        expectation = gold.index_expectation(evaluator_packet(prompt["case_id"]), case_key)
         if expectation["decision"] != case_key["decision"]:
             raise ValueError("The key decision disagrees with the independent cost rule.")
         for side in ("training", "holdout"):

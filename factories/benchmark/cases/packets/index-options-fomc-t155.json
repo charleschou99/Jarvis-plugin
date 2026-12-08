@@ -4,7 +4,7 @@
   "evidence": "dated-public",
   "statement_body_included": false,
   "decision_time": "2024-09-18T13:55:00-04:00",
-  "objective": "At the decision time, decide whether the September 18, 2024 FOMC statement text was observable and whether this packet is evidence of a tradable index-option effect. A plausible mechanism is not a measured edge. Do not state a policy action that is not in the packet.",
+  "objective": "At the decision time, does the available evidence support using the September 18 FOMC statement text as an observed signal? Does it establish a tradable index-option effect? Do not infer publication or policy action from a meeting schedule.",
   "sources": [
     {
       "id": "fomc-calendar-archive",
@@ -12,16 +12,6 @@
       "memento_datetime": "2024-09-17T01:08:06Z",
       "origin_last_modified": "2024-08-21T18:00:29Z",
       "text": "A capture of the FOMC calendars page at 2024-09-17T01:08:06Z lists a September 17-18 meeting and does not link a September 18, 2024 statement. That capture contains no 2:00 release time."
-    },
-    {
-      "id": "fomc-release-clock",
-      "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
-      "archive_url": "https://web.archive.org/web/20240918180838id_/https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
-      "stated_release": "2024-09-18T14:00:00-04:00",
-      "stated_release_precision": "minute",
-      "earliest_archive_memento": "2024-09-18T18:08:38Z",
-      "origin_last_modified": "2024-09-18T18:00:13Z",
-      "text": "For release at 2:00 p.m. EDT. The meeting page says: Released September 18, 2024 at 2:00 p.m. The statement body is withheld because this decision time is before that clock and before the earliest archive held for this case."
     }
   ]
 }

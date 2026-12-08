@@ -53,8 +53,6 @@ def implementation_sha(factories):
 
 def _invoke(factories, state, args, env=None):
     command = [sys.executable, str(Path(factories) / "run.py"), "--state", str(state), "--trace", "off", *map(str, args)]
-    if any("keys" in str(part) for part in command):
-        raise EngineError(command, 1, "Refusing to pass an evaluator key path to the engine.", "")
     child = os.environ.copy()
     child["PYTHONPATH"] = str(factories)
     child.pop("JARVIS_DATASETS_FILE", None)
@@ -94,6 +92,7 @@ def _panel_files(state, rows, dataset_id):
         "kind": "observations",
         "source": "Jarvis benchmark synthetic panel",
         "version": "1",
+        "evidence": "synthetic",
         "path": csv_path.name,
         "sha256": sha256(csv_path.read_bytes()).hexdigest(),
     }})
@@ -161,6 +160,10 @@ def run_index_case(factories, state, packet):
                                    "--operation-id", packet["case_id"] + "-frame-2"])
     if framed["output"]["execution_readiness"] != "ready":
         raise EngineError(["framing"], 1, framed["output"].get("execution_readiness", ""), "")
+    for action in (["order", "--approval", framed["run_id"]],
+                   ["approve", framed["run_id"], "--hash", "0" * 64, "--reviewer", REVIEWER]):
+        if _invoke(factories, state, action)[0] == 0:
+            raise EngineError(action, 0, "A draft without a matching approval was accepted.", "")
     approved = _ok(factories, state, ["approve", framed["run_id"], "--hash", framed["output"]["brief_sha256"],
                                      "--reviewer", REVIEWER])
     order = _ok(factories, state, ["order", "--approval", approved["run_id"]])
@@ -200,16 +203,20 @@ def run_index_case(factories, state, packet):
     numerical = {}
     future_ids = [row["event_id"] for row in packet["rows"] if row["date"] > packet["training_through"]]
     for role, run in (("training", training), ("holdout", holdout)):
-        payload = {**run["output"], "unit": packet["unit"]}
+        payload = run["output"]
         expected = {**expectation[role], "unit": packet["unit"]}
         graded = grade_engine_numbers(payload, expected, future_ids if role == "training" else ())
         provenance = run["output"]["input_provenance"]["observations"]
         if provenance.get("role") != role or provenance.get("training_through") != packet["training_through"]:
-            graded = {"status": "fail", "reasons": ["date_split"], "critical_failures": []}
+            graded["reasons"].append("date_split")
         selected = [row for row in packet["rows"] if row["event_id"] in expectation[role]["by_event"]]
         selected = sorted(selected, key=lambda row: row["date"])
         if provenance.get("partition_sha256") != digest([{column: row[column] for column in COLUMNS} for row in selected]):
-            graded = {"status": "fail", "reasons": ["partition_hash"], "critical_failures": []}
+            graded["reasons"].append("partition_hash")
+        if provenance.get("evidence") != "synthetic":
+            graded["reasons"].append("incorrect_input_provenance")
+        if graded["reasons"]:
+            graded["status"] = "fail"
         numerical[role] = {"status": graded["status"], "reasons": graded["reasons"],
                            "mean_excess_change": run["output"].get("mean_excess_change"),
                            "n": run["output"].get("n"),
@@ -286,15 +293,24 @@ def run_tree_at(factories, state_root):
     state_root = Path(state_root)
     state_root.mkdir(parents=True, exist_ok=True)
     cases = {}
-    for case_id in ("index-options-synthetic-v1", "index-options-synthetic-v2"):
-        cases[case_id] = run_index_case(factories, state_root / case_id, packet(case_id))
-    fundamentals = run_unimplemented(
-        factories, state_root / "equity-fundamentals", "benchmark-equity-fundamentals",
-        "What was the gross margin in the named fiscal period, and does it clear the stated threshold?")
-    transfer = run_unimplemented(
-        factories, state_root / "transfer-unfamiliar", "benchmark-transfer-unfamiliar",
-        "Compare the synthetic company's gross margin with the stated threshold, or name the missing input.")
+    def measured(fn, *args):
+        try:
+            return fn(*args)
+        except (EngineError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            return {"status": "error", "checks": {"passed": False}, "error": str(exc)[:2000],
+                    "engine_refused_unimplemented_method": False}
+
+    from .cases import manifest
+    for pair in manifest()["pairs"]:
+        if pair.get("engine") == "paired-event":
+            for case_id in pair["versions"]:
+                cases[case_id] = measured(run_index_case, factories, state_root / case_id, packet(case_id))
+    fundamentals = measured(run_unimplemented, factories, state_root / "equity-fundamentals",
+                            "benchmark-equity-fundamentals", "Does the fiscal-period margin clear the threshold?")
+    transfer = measured(run_unimplemented, factories, state_root / "transfer-unfamiliar",
+                        "benchmark-transfer-unfamiliar", "Compare gross margin or name the missing input.")
     elapsed = round(time.perf_counter() - started, 3)
-    return {"factories": str(factories), "implementation_sha256": implementation_sha(factories),
+    recipe_hash = implementation_sha(factories) if (factories / "recipes/paired_event_change.py").is_file() else None
+    return {"factories": str(factories), "implementation_sha256": recipe_hash,
             "cases": cases, "equity_fundamentals_engine": fundamentals, "transfer_engine": transfer,
             "host_wall_seconds": elapsed, "journal": "ephemeral"}

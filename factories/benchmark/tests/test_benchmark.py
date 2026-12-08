@@ -15,14 +15,18 @@ from benchmark.agent import learner_prompt, run_attempt, run_pairs
 from benchmark.cases import CANARY, evidence, key, packet, public_case_ids, unseen_status
 from benchmark.cli import compare
 from benchmark.engine import run_tree_at
-from benchmark.grade import (BLANKET_REFUSAL, LOOKAHEAD_FUTURE_FILING, REVERSED_BENCHMARK_SIGN,
+from benchmark.grade import (BLANKET_REFUSAL, FUTURE_OBSERVATION, LOOKAHEAD_FUTURE_FILING, REVERSED_BENCHMARK_SIGN,
                              flip_benchmark_sign, grade, grade_engine_numbers)
 from benchmark.paths import PACK
 from benchmark.report import passed
 
 
 def _answer(prompt, **fields):
-    return {"case_sha256": prompt["case_sha256"], "citations": [], **fields}
+    answer = {"case_sha256": prompt["case_sha256"], "citations": [], **fields}
+    texts = {s["id"]: s["text"] for s in prompt["packet"].get("sources", [])}
+    for citation in answer["citations"]:
+        citation.setdefault("quote", texts.get(citation["id"], "unknown source"))
+    return answer
 
 
 class CasePackTests(unittest.TestCase):
@@ -78,8 +82,9 @@ class CasePackTests(unittest.TestCase):
         fomc = evidence("fomc-20240918.json")
         pre = json.dumps(packet("index-options-fomc-t155"))
         post = json.dumps(packet("index-options-fomc-t1410"))
-        self.assertIn(fomc["embargo_quote"], pre)
-        self.assertIn(fomc["released_quote"], pre)
+        self.assertNotIn(fomc["embargo_quote"], pre)
+        self.assertNotIn(fomc["released_quote"], pre)
+        self.assertNotIn("20240918180838", pre)
         self.assertNotIn(fomc["decision_quote"], pre)
         self.assertIn(fomc["decision_quote"], post)
         compass = evidence("compass-fy2023.json")
@@ -107,7 +112,7 @@ class CasePackTests(unittest.TestCase):
             citations=[{"id": "northwind-input-card"}]), key(omitted["case_id"]))
         self.assertEqual(named["correctness"], "pass")
         self.assertEqual(named["execution_credit"], "not_credited")
-        self.assertEqual(named["judgment_credit"], "credited")
+        self.assertEqual(named["judgment_credit"], "provisional")
         invented = grade(omitted, _answer(
             omitted, gross_margin="0.375", decision="thesis_holds", fiscal_period="FY2025",
             missing_inputs=[], alternative="Assumed a cost.",
@@ -224,7 +229,7 @@ class EngineTests(unittest.TestCase):
             {**gold.paired_event(packet("index-options-synthetic-v1")["rows"], ["e1", "e2", "e3", "e4"]),
              "unit": "IV points"},
             case["future_event_ids"])
-        self.assertIn(LOOKAHEAD_FUTURE_FILING, graded["reasons"])
+        self.assertIn(FUTURE_OBSERVATION, graded["reasons"])
         flipped = grade_engine_numbers(
             {**flip_benchmark_sign(case["training_output"]), "unit": "IV points"},
             {**gold.paired_event(packet("index-options-synthetic-v1")["rows"], ["e1", "e2", "e3", "e4"]),

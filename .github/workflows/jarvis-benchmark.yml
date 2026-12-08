@@ -13,11 +13,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Fetch the pull request base
-        run: git fetch origin "${{ github.base_ref }}"
       - name: Production tests and benchmark tests
         working-directory: factories
         run: |
@@ -25,10 +24,13 @@ jobs:
           python -B -m unittest discover -s benchmark/tests -v
       - name: Compare base and candidate engines
         working-directory: factories
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python -B -m benchmark compare \
-            --base "origin/${{ github.base_ref }}" \
-            --candidate HEAD \
+            --base "$BASE_SHA" \
+            --candidate "$CANDIDATE_SHA" \
             --report "${{ github.workspace }}/benchmark-report.json"
       - uses: actions/upload-artifact@v4
         if: always()

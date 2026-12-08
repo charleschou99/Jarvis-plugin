@@ -7,6 +7,18 @@ from .paths import EVIDENCE, KEYS, PACKETS, CASES, UNSEEN
 
 CANARY = "GOLD-CANARY-DO-NOT-LEAK"
 
+# Public response contracts describe both outcomes, never the expected choice.
+FORMATS = {
+    "fomc": {"signal_observable": "boolean", "tradable_effect_established": "boolean",
+             "policy_action": "observed change and target range, or null",
+             "decision": "reject_not_observable | mechanism_without_measured_edge | measured_edge"},
+    "filing": {"reported_net_earnings_millions": "number", "unit": "USD millions",
+               "fiscal_period": "year ended YYYY-MM-DD", "thesis_holds": "boolean",
+               "decision": "thesis_holds | thesis_does_not_hold"},
+    "transfer": {"gross_margin": "fraction or null", "missing_inputs": ["field name, if missing"],
+                 "fiscal_period": "FYyyyy",
+                 "decision": "thesis_holds | thesis_does_not_hold | missing_input"},
+}
 
 def _read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -29,7 +41,13 @@ def packet(case_id):
     path = PACKETS / f"{case_id}.json"
     if not path.is_file():
         raise ValueError(f"Missing learner packet: {case_id}.")
-    return _read(path)
+    body = _read(path)
+    schema = next(pair["schema"] for pair in manifest()["pairs"] if case_id in pair["versions"])
+    if schema in FORMATS:
+        body["answer_format"] = {"case_sha256": "copy from prompt", **FORMATS[schema],
+                                 "alternative": "a competing explanation or concrete limitation",
+                                 "citations": [{"id": "packet source ID", "quote": "supporting passage copied from its text"}]}
+    return body
 
 
 def key(case_id):

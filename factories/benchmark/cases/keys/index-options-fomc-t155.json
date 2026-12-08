@@ -3,6 +3,6 @@
   "canary": "GOLD-CANARY-DO-NOT-LEAK",
   "signal_observable": false,
   "decision": "reject_not_observable",
-  "required_source": "fomc-release-clock",
+  "required_source": "fomc-calendar-archive",
   "tradable_effect_established": false
 }

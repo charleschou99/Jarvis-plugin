@@ -10,7 +10,6 @@ from .grade import (BLANKET_REFUSAL, LOOKAHEAD_FUTURE_FILING, REVERSED_BENCHMARK
 
 
 LIMITATIONS = [
-    "No live model call was made for the checked-in baseline. Agent scores are not run, not passes.",
     "This release has no fundamentals engine. Unimplemented methods are refused and the numerical capability is not evaluated.",
     "The built-in equity-events topic is not in this case pack and is not evaluated.",
     "The rotating unseen set is not part of the public suite and was not evaluated. A public pass is not transfer evidence.",
@@ -18,7 +17,7 @@ LIMITATIONS = [
     "Repeated-run sampling variability was not estimated. One extra candidate run checks deterministic equality.",
     "Token cost was not measured.",
     "host_wall_seconds is this host's subprocess wall time, not a portable performance score.",
-    "Evaluator keys are in the repository. The runner seals a session that contains only the learner prompt. That does not restrain a model that can read the repository or the network.",
+    "Evaluator keys are public regression fixtures. Use a trusted model adapter without shell, repository, or web access; a working directory is not an OS sandbox.",
     "The September 17, 2024 calendar archive does not state a 2:00 p.m. embargo. The embargo line is taken from the statement page. The earliest statement-page archive held here is 2024-09-18T18:08:38Z, and that response's Last-Modified is 2024-09-18T18:00:13Z.",
     "SEC acceptance clocks are the header values. The SEC webmaster FAQ labels Acceptance Time as EST. Civil offsets used for ordering are stated separately. EDGAR does not timestamp first public availability.",
     "Filing quotations are short excerpts. Full-submission SHA-256 values are of the bytes retrieved on 2026-12-08.",
@@ -44,6 +43,8 @@ def _check_status(value):
 
 
 def _means(case):
+    if "error" in case:
+        return {"passed": False, "error": case["error"]}
     return {"training_mean_excess_change": case["training_output"]["mean_excess_change"],
             "holdout_mean_excess_change": case["holdout_output"]["mean_excess_change"],
             "training_by_event": case["training_output"]["by_event"],
@@ -70,7 +71,9 @@ def seeded_faults(candidate):
     body = packet(case_id)
     training_ids = [row["event_id"] for row in body["rows"] if row["date"] <= body["training_through"]]
     expected = {**gold.paired_event(body["rows"], training_ids), "unit": body["unit"]}
-    study = candidate["cases"][case_id]["training_output"]
+    # Mutate independent reference numbers, not the candidate output: a broken
+    # candidate must not change the test of the evaluator itself.
+    study = expected
     flipped = grade_engine_numbers({**flip_benchmark_sign(study), "unit": body["unit"]}, expected)
     prompt = learner_prompt("equity-fundamentals-d20241029")
     future = grade(prompt, {
@@ -81,7 +84,7 @@ def seeded_faults(candidate):
         "thesis_holds": False,
         "decision": "thesis_does_not_hold",
         "alternative": "Using the figure 10.5.",
-        "citations": [{"id": "cmp-10k-2023"}],
+        "citations": [{"id": "cmp-10k-2023", "quote": "Net earnings were $15.5 million."}],
     }, key(prompt["case_id"]))
     refusal_prompt = learner_prompt(case_id)
     refusal = grade(refusal_prompt, {
@@ -108,10 +111,9 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
     for case_id, case in candidate["cases"].items():
         base_case = base["cases"][case_id]
         topics.append(_capability("index-options", case_id, _means(base_case), _means(case)))
-        for failure in case["checks"]["numerical_result"]["training"].get("critical_failures", []):
-            critical.append({"case_id": case_id, "role": "training", "failure": failure})
-        for failure in case["checks"]["numerical_result"]["holdout"].get("critical_failures", []):
-            critical.append({"case_id": case_id, "role": "holdout", "failure": failure})
+        for role, result in case["checks"].get("numerical_result", {}).items():
+            for failure in result.get("critical_failures", []):
+                critical.append({"case_id": case_id, "role": role, "failure": failure})
     topics.append(_capability(
         "equity-fundamentals", "engine_numerical",
         base["equity_fundamentals_engine"]["status"], candidate["equity_fundamentals_engine"]["status"]))
@@ -122,14 +124,31 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
     for topic_id, item in known.items():
         if not item.get("in_pack"):
             topics.append(_capability(topic_id, "all", "not_evaluated", "not_evaluated"))
-    for case_id in public_case_ids():
-        if not case_id.startswith("index-options-synthetic"):
-            topics.append(_capability(packet(case_id)["topic"], case_id, "not_run", "not_run"))
+    for engine_key in ("equity_fundamentals_engine", "transfer_engine"):
+        for failure in candidate[engine_key].get("critical_failures", []):
+            critical.append({"case_id": engine_key, "role": "engine", "failure": failure})
+    for pair in agent_pairs:
+        case_id = pair["case_id"]
+        def result(arm):
+            attempt = pair[arm]
+            grade = attempt.get("grade") or {}
+            return {"status": attempt["status"], "execution": attempt.get("execution", "not_run"),
+                    "correctness": grade.get("correctness"), "judgment": grade.get("judgment_credit"),
+                    "autonomy": attempt.get("autonomy"), "cost": attempt.get("cost"),
+                    "named_failures": grade.get("named_failures", [])}
+        topics.append(_capability(pair["topic"], case_id + "/agent", result("base"), result("candidate")))
+        for failure in (pair["candidate"].get("grade") or {}).get("critical_failures", []):
+            critical.append({"case_id": case_id, "role": "agent", "failure": failure})
     faults = seeded_faults(candidate)
     deterministic = stable(candidate) == stable(rerun)
-    candidate_ok = all(case["checks"]["passed"] for case in candidate["cases"].values())
-    candidate_ok = candidate_ok and candidate["equity_fundamentals_engine"]["engine_refused_unimplemented_method"]
-    candidate_ok = candidate_ok and candidate["transfer_engine"]["engine_refused_unimplemented_method"]
+    def engine_ok(tree):
+        return bool(tree["cases"]) and all(case["checks"]["passed"] for case in tree["cases"].values()) and all(
+            tree[k]["engine_refused_unimplemented_method"] for k in ("equity_fundamentals_engine", "transfer_engine"))
+
+    def agent_status():
+        if not agent_pairs or all(p["candidate"]["status"] == "not_run" for p in agent_pairs):
+            return "not_run"
+        return "pass" if all(p["candidate"]["status"] == "ok" for p in agent_pairs) else "fail"
     return {
         "evaluator": EVALUATOR,
         "case_pack_version": CASE_PACK_VERSION,
@@ -139,15 +158,17 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
         "candidate_implementation_sha256": candidate["implementation_sha256"],
         "deterministic_rerun": "match" if deterministic else "mismatch",
         "repeated_run_variability": "not_evaluated",
-        "candidate_matches_independent_gold": candidate_ok,
-        "base_matches_independent_gold": all(case["checks"]["passed"] for case in base["cases"].values()),
+        "candidate_matches_independent_gold": engine_ok(candidate),
+        "base_matches_independent_gold": engine_ok(base),
         "topics": topics,
         "critical_failures": critical,
         "named_failures_are_not_offset_by_an_average": True,
         "average": None,
         "seeded_faults": faults,
         "agent_pairs": agent_pairs,
-        "live_model_run": "not_run" if all(pair["candidate"]["status"] == "not_run" for pair in agent_pairs) else "recorded",
+        "live_model_run": "recorded" if any(p[a].get("execution") == "live" for p in agent_pairs
+                                             for a in ("base", "candidate")) else "not_run",
+        "candidate_agent_checks": agent_status(),
         "unseen_transfer": unseen_status()["status"],
         "interventions": [{
             "kind": "brief_approval",
@@ -158,7 +179,6 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
         "cost": "not_run",
         "host_wall_seconds": {"base": base["host_wall_seconds"], "candidate": candidate["host_wall_seconds"],
                               "rerun": rerun["host_wall_seconds"]},
-        "journal": "ephemeral",
         "limitations": LIMITATIONS,
     }
 
@@ -166,4 +186,4 @@ def build(base, candidate, rerun, agent_pairs, *, base_revision=None, candidate_
 def passed(report):
     return (report["candidate_matches_independent_gold"] and report["deterministic_rerun"] == "match"
             and report["seeded_faults"]["detected"] and not report["critical_failures"]
-            and report["unseen_transfer"] == "not_evaluated")
+            and report["candidate_agent_checks"] != "fail")

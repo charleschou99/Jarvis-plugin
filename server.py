@@ -42,7 +42,7 @@ Row = dict[str, str | int | float]
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.4.0", instructions=(
+mcp = MCPServer("Jarvis", version="0.4.1", instructions=(
     "Use Jarvis for equity and index research. Start with jarvis_list_topics. "
     "To create a research topic, follow the jarvis-create-topic guide. "
     "Each research idea has its own versioned profile. Follow jarvis-create-profile to set it up. "

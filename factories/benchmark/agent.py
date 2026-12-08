@@ -6,6 +6,8 @@ journal. A missing model command is not run. It is never a pass. The first
 attempt for a schedule is claimed before the adapter is started and is kept,
 including a timeout, a launch failure, or a malformed response.
 """
+from concurrent.futures import Future
+from contextlib import suppress
 import csv
 from hashlib import sha256
 import json
@@ -306,14 +308,12 @@ def _run_unbound(state, prompt, arm, model_cmd, execution, interventions, timeou
                                    autonomy=autonomy("not_run", execution, []), interventions=[])
         session = seal_session(prompt, state / "session")
         try:
-            proc = subprocess.run(model_cmd, cwd=session, input=json.dumps(prompt), text=True,
-                                  capture_output=True, timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            return _fail_unbound(db, run_id, schedule_id, prompt, execution, "timeout", "The adapter timed out.")
-        except OSError as exc:
-            return _fail_unbound(db, run_id, schedule_id, prompt, execution, "launch_failure",
-                                 f"The adapter failed to launch: {exc.__class__.__name__}.")
-        raw = proc.stdout.strip()
+            with _AdapterProcess(model_cmd, session, timeout_seconds) as adapter:
+                proc = adapter.proc
+                stdout = adapter.exchange(prompt)
+        except ProtocolError as exc:
+            return _fail_unbound(db, run_id, schedule_id, prompt, execution, exc.kind, str(exc))
+        raw = stdout.strip()
         try:
             answer = json.loads(raw) if raw else None
         except json.JSONDecodeError:
@@ -585,9 +585,10 @@ def _invoke(factories, state, args, dataset_file=None, timeout=90):
     for name in ("JARVIS_DATASETS_FILE", "JARVIS_API_KEY", "DEEPSEEK_API_KEY"):
         env.pop(name, None)
     env["PYTHONPATH"] = str(factories)
+    env["PYTHONIOENCODING"] = "utf-8"
     if dataset_file:
         env["JARVIS_DATASETS_FILE"] = str(Path(dataset_file).resolve())
-    proc = subprocess.run(command, cwd=str(factories), env=env, text=True, capture_output=True, timeout=timeout)
+    proc = subprocess.run(command, cwd=str(factories), env=env, encoding="utf-8", capture_output=True, timeout=timeout)
     stdout = proc.stdout.strip()
     try:
         payload = json.loads(stdout) if stdout else {}
@@ -602,18 +603,12 @@ def _invoke(factories, state, args, dataset_file=None, timeout=90):
 def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
     env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
            "HOME": os.environ.get("HOME", ""), "TMPDIR": os.environ.get("TMPDIR", "/tmp")}
-    try:
-        proc = subprocess.Popen(model_cmd, cwd=session, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True)
-    except OSError as exc:
-        raise ProtocolError("launch_failure", f"The adapter failed to launch: {exc.__class__.__name__}.") from exc
-    deadline = time.monotonic() + timeout_seconds
-    started = True
     tool_use = []
-    try:
-        _send(proc, visible)
+    with _AdapterProcess(model_cmd, session, timeout_seconds, env=env) as adapter:
+        proc = adapter.proc
+        adapter.send(visible)
         for round_number in range(BOUND_ROUNDS + 1):
-            message = _receive(proc, deadline)
+            message = adapter.receive()
             if not isinstance(message, dict) or message.get("type") not in ("tool_call", "final"):
                 raise ProtocolError("malformed_response", "The adapter response is not a tool call or a final answer.")
             if message["type"] == "final":
@@ -623,7 +618,7 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
                 _note(context["state"], run_id, "final_answer", {"case_sha256": answer.get("case_sha256")})
                 proc.stdin.close()
                 try:
-                    exit_code = proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+                    exit_code = proc.wait(timeout=max(0, adapter.deadline - time.monotonic()))
                 except subprocess.TimeoutExpired as exc:
                     raise ProtocolError("timeout", "The adapter did not exit after its final answer.") from exc
                 if exit_code:
@@ -632,7 +627,7 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
                 fields = ("prompt_tokens", "completion_tokens")
                 counts = ({k: usage[k] for k in fields} if isinstance(usage, dict) and
                           all(type(usage.get(k)) is int and usage[k] >= 0 for k in fields) else None)
-                return answer, tool_use, started, counts
+                return answer, tool_use, True, counts
             if round_number == BOUND_ROUNDS:
                 raise ProtocolError("budget_exhausted", "The tool-call budget was exhausted.")
             name = message.get("name")
@@ -649,20 +644,8 @@ def _converse(run_id, model_cmd, session, visible, context, timeout_seconds):
                 tool_use.append(public)
             _note(context["state"], run_id, "tool_call", {"id": public["id"], "name": name, "ok": result["ok"],
                                                           "output_sha256": digest(result["output"])})
-            _send(proc, {"protocol": PROTOCOL, "type": "tool_result", "id": message.get("id"), **result})
+            adapter.send({"protocol": PROTOCOL, "type": "tool_result", "id": message.get("id"), **result})
         raise ProtocolError("malformed_response", "The adapter exceeded the tool round limit without a final answer.")
-    finally:
-        if proc.stdin is not None:
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=2)
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                stream.close()
 
 
 def _note(state, run_id, kind, details):
@@ -673,37 +656,91 @@ def _note(state, run_id, kind, details):
         db.db.close()
 
 
-def _send(proc, message):
-    if proc.poll() is not None or proc.stdin is None:
-        raise ProtocolError("malformed_response", "The adapter exited before the next message.")
-    try:
-        proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
-        proc.stdin.flush()
-    except (BrokenPipeError, OSError) as exc:
-        raise ProtocolError("malformed_response", "The adapter stopped reading protocol messages.") from exc
+class _AdapterProcess:
+    def __init__(self, command, session, timeout_seconds, *, env=None):
+        child_env = (os.environ if env is None else env).copy()
+        child_env["PYTHONIOENCODING"] = "utf-8"
+        if "SystemRoot" in os.environ:
+            child_env["SystemRoot"] = os.environ["SystemRoot"]
+        try:
+            self.proc = subprocess.Popen(command, cwd=session, env=child_env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise ProtocolError("launch_failure", f"The adapter failed to launch: {exc.__class__.__name__}.") from exc
+        self.deadline = time.monotonic() + timeout_seconds
+        self._pending = None
 
+    def __enter__(self):
+        return self
 
-def _receive(proc, deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise ProtocolError("timeout", "The adapter timed out.")
-    box = []
+    def __exit__(self, *_):
+        proc = self.proc
+        if proc.poll() is None:
+            with suppress(ProcessLookupError):
+                proc.kill()
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=2)
+        streams = (proc.stdin, proc.stdout)
+        if self._pending is not None:
+            future, busy_streams = self._pending
+            # A descendant can keep a pipe open after the adapter has been reaped.
+            # Let the worker close any pipe it still owns when it finishes.
+            future.add_done_callback(lambda _: self._close(busy_streams))
+            streams = tuple(stream for stream in streams if stream not in busy_streams)
+        self._close(streams)
 
-    def read():
-        box.append(proc.stdout.readline() if proc.stdout is not None else "")
+    @staticmethod
+    def _close(streams):
+        for stream in streams:
+            if stream is not None:
+                with suppress(OSError):
+                    stream.close()
 
-    thread = threading.Thread(target=read, daemon=True)
-    thread.start()
-    thread.join(remaining)
-    if thread.is_alive():
-        raise ProtocolError("timeout", "The adapter timed out.")
-    line = box[0] if box else ""
-    if not line:
-        raise ProtocolError("malformed_response", "The adapter closed its output without a JSON message.")
-    try:
-        return json.loads(line)
-    except json.JSONDecodeError as exc:
-        raise ProtocolError("malformed_response", "The adapter response is not JSON.") from exc
+    def _io(self, operation, *streams):
+        if time.monotonic() >= self.deadline:
+            raise ProtocolError("timeout", "The adapter timed out.")
+        result = Future()
+
+        def run():
+            try:
+                result.set_result(operation())
+            except Exception as exc:
+                result.set_exception(exc)
+
+        threading.Thread(target=run, daemon=True).start()
+        try:
+            return result.result(timeout=max(0, self.deadline - time.monotonic()))
+        except TimeoutError as exc:
+            self._pending = (result, streams)
+            raise ProtocolError("timeout", "The adapter timed out.") from exc
+        except UnicodeError as exc:
+            raise ProtocolError("malformed_response", "The adapter protocol requires UTF-8.") from exc
+        except OSError as exc:
+            raise ProtocolError("malformed_response", "The adapter closed a protocol pipe.") from exc
+
+    def send(self, message):
+        def write():
+            self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+
+        self._io(write, self.proc.stdin)
+
+    def receive(self):
+        line = self._io(lambda: self.proc.stdout.readline().decode("utf-8"), self.proc.stdout)
+        if not line:
+            raise ProtocolError("malformed_response", "The adapter closed its output without a JSON message.")
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ProtocolError("malformed_response", "The adapter response is not JSON.") from exc
+
+    def exchange(self, message):
+        def communicate():
+            payload = json.dumps(message, ensure_ascii=False).encode("utf-8")
+            stdout, _ = self.proc.communicate(payload)
+            return stdout.decode("utf-8")
+
+        return self._io(communicate, self.proc.stdin, self.proc.stdout)
 
 
 def _tool(name, arguments, context):

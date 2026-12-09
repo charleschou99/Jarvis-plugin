@@ -5,16 +5,19 @@ import hmac
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import re
 import secrets
 from urllib.parse import parse_qs
 
+from factories.kit.calculations import FIELDS as CALCULATION_FIELDS
 from review_queue import ReviewConflict
 
 UI_PORT = 8772
 TIMEOUT = 10
 REVIEW_PATH = re.compile(r"/review/([a-f0-9]{32})(/brief\.json)?")
 RECIPE_PATH = re.compile(r"/recipe-review/([a-f0-9]{32})(?:/(configuration\.json|implementation\.py|change\.diff))?")
+MATH_SCRIPTS = {"/assets/katex.min.js": "katex.min.js", "/assets/review-math.js": "review-math.js"}
 STYLE = """
 body{font:16px system-ui,sans-serif;color:#172327;background:#edf1ee;margin:0}
 main{max-width:760px;margin:auto;padding:32px 20px}
@@ -22,6 +25,7 @@ section,form{background:#fff;border:1px solid #d0d8d3;border-radius:8px;padding:
 h1,h2{line-height:1.2;margin-top:0}h2{font-size:1.2rem}
 dt{font-weight:650;margin-top:10px}dd{margin:2px 0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
 pre,code{overflow-wrap:anywhere;white-space:pre-wrap}label{display:block;margin-bottom:7px}
+[data-math]{overflow-x:auto}
 input,textarea{box-sizing:border-box;max-width:100%;font:inherit;padding:6px;margin-bottom:10px}textarea{width:100%}
 button{font:inherit;cursor:pointer;padding:8px 14px;border:1px solid #22534b;border-radius:5px;background:#fff;color:#22534b}
 button.primary{background:#22534b;color:white}.error{border-color:#963733;color:#963733}
@@ -55,7 +59,8 @@ class LocalHandler(BaseHTTPRequestHandler):
         # Keep native same-origin form POSTs from sending an opaque Origin.
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+                         "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -76,17 +81,19 @@ class LocalHandler(BaseHTTPRequestHandler):
         return self.rfile.read(int(sizes[0])).decode("utf-8")
 
 
-def page(title, content):
+def page(title, content, *, math=False):
+    scripts = "".join(f'<script defer src="{path}"></script>' for path in MATH_SCRIPTS) if math else ""
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{escape(title)}</title><style>{STYLE}</style><main>{content}</main></html>'
+        f'<title>{escape(title)}</title><style>{STYLE}</style><main>{content}</main>{scripts}</html>'
     )
 
 
 def review_page(data, csrf, canonical, reviewer, error=None):
     request = data["request"]
     brief = request["brief"]
+    calculation = brief.get("test_calculation")
     labels = {
         "hypothesis": "Hypothesis", "analysis_method": "Analysis method", "profile_id": "Research idea",
         "revision": "Profile revision", "topic_id": "Topic", "implementation_requirements": "Method implementation requirements",
@@ -115,6 +122,25 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     def field(key):
         label = escape(labels.get(key, key.replace("_", " ").capitalize()))
         value = brief[key]
+        if key == "test" and isinstance(calculation, dict):
+            details = []
+            for name in CALCULATION_FIELDS:
+                item = calculation.get(name)
+                if not item:
+                    continue
+                if name == "latex":
+                    details.append(f'<dt>Formula</dt><dd><div data-math><div></div>'
+                                   f'<p>LaTeX <code>{display(item)}</code></p></div></dd>')
+                    continue
+                if isinstance(item, dict):
+                    rendered = "<br>".join(f"<code>{escape(symbol)}</code> · {display(mapping)}"
+                                           for symbol, mapping in sorted(item.items()))
+                elif isinstance(item, list):
+                    rendered = "<br>".join("– " + display(choice) for choice in item)
+                else:
+                    rendered = display(item)
+                details.append(f'<dt>{escape(name.replace("_", " ").capitalize())}</dt><dd>{rendered}</dd>')
+            return f"<dt>{label}</dt><dd><p>{display(value)}</p><dl>{''.join(details)}</dl></dd>"
         if key == "analysis_method" and isinstance(value, dict):
             # Jarvis writes an installed method's name and description from the module that runs.
             installed = bool(value.get("implementation_sha256"))
@@ -124,7 +150,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
             if value.get("method") and (installed or value.get("name")):
                 lines.append(display(value["method"]))
             for name, setting in value.items():
-                if name not in ("name", "method", "module", "implementation_sha256"):
+                if name not in ("name", "method", "module", "implementation_sha256", "calculation"):
                     lines.append(f"{escape(name.replace('_', ' ').capitalize())} · {parameter(setting)}")
             return f"<dt>{label}</dt><dd>{'<br>'.join(lines)}</dd>"
         if key == "benchmark" and isinstance(value, dict):
@@ -138,7 +164,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                "window", "metric", "benchmark", "analysis_method", "test", "risk", "deliverable",
                "implementation_requirements", "open_questions")
     fields = "".join(field(key) for key in primary if key in brief)
-    provenance = "".join(field(key) for key in brief if key not in primary)
+    provenance = "".join(field(key) for key in brief if key not in primary and key != "test_calculation")
     previous = ""
     if data["prior_request"]:
         before = json.dumps(data["prior_request"]["brief"], ensure_ascii=False, indent=2, sort_keys=True)
@@ -178,7 +204,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                 f'<p><a href="/review/{escape(request["draft_id"])}/brief.json">Open exact brief JSON</a></p>'
                 f'<details><summary>Source and draft details</summary><dl>{provenance}</dl></details>'
                 f'<details><summary>Exact canonical brief</summary><pre>{escape(canonical(brief))}</pre></details></section>'
-                f'{previous}{decision}')
+                f'{previous}{decision}', math=isinstance(calculation, dict) and bool(calculation.get("latex")))
 
 
 def recipe_review_page(run_id, recipe, canonical):
@@ -224,6 +250,10 @@ def reviewer_handler(load_review, decide, reviewer, check_request, canonical, lo
                 self.check_host()
                 if post and self.headers.get_all("Origin") != [f"http://{self.host}"]:
                     raise PermissionError("Open the review directly on this computer.")
+                if not post and self.path in MATH_SCRIPTS:
+                    script = Path(__file__).with_name("review_assets") / MATH_SCRIPTS[self.path]
+                    self.send(200, script.read_text(encoding="utf-8"), "text/javascript")
+                    return
                 if self.path == "/" and not post:
                     self.send(200, page("Jarvis review", "<h1>Jarvis review</h1><p>Open the review link from your Jarvis chat on this computer.</p>"), "text/html")
                     return

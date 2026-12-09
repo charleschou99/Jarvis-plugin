@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import uuid
 
+from . import calculations
 from .store import digest, encode, read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,7 +281,7 @@ def create_profile(state, topic_id, research, operation_id, selected=None, topic
     value = {"schema_version": 2, "profile_id": profile_id, "revision": 1, "topic_id": topic_id,
              "original_question": research["question"], "topic_snapshot": topic, "research": effective,
              "discovery": selected, "operation_id": operation_id, "request_sha256": request_hash,
-             "previous_sha256": None}
+             "previous_sha256": None, "method_calculation": method_calculation(effective)}
     value["profile_sha256"] = digest(value)
     publish(first, value)
     return value
@@ -309,7 +310,7 @@ def revise_profile(state, profile_id, changes, expected_revision, operation_id):
         raise ValueError("Supply a research question.")
     value = {**current, "revision": expected_revision + 1, "research": research,
              "operation_id": operation_id, "request_sha256": request_hash,
-             "previous_sha256": current["profile_sha256"]}
+             "previous_sha256": current["profile_sha256"], "method_calculation": method_calculation(research)}
     value.pop("profile_sha256")
     value["profile_sha256"] = digest(value)
     publish(directory / f"{value['revision']}.json", value)
@@ -321,7 +322,7 @@ def analysis_method(value):
     return value.get("analysis_method", value.get("recipe"))
 
 
-def implementation(method):
+def implementation(method, *, include_calculation=False):
     """Read an installed method's name, description and content hash from its own module file."""
     module = method.get("module") if isinstance(method, dict) else None
     if not isinstance(module, str) or not module.isidentifier():
@@ -339,8 +340,17 @@ def implementation(method):
     if not text or not any(isinstance(node, ast.FunctionDef) and node.name == "evaluate" for node in tree.body):
         return None
     name, _, description = text.partition("\n")
-    return {"name": name.strip().rstrip("."), "method": " ".join(description.split()) or name.strip(),
-            "implementation_sha256": hashlib.sha256(source).hexdigest()}
+    result = {"name": name.strip().rstrip("."), "method": " ".join(description.split()) or name.strip(),
+              "implementation_sha256": hashlib.sha256(source).hexdigest()}
+    if include_calculation:
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "REVIEW_CALCULATION"
+                                                    for target in node.targets):
+                try:
+                    result["calculation"] = calculations.formula_fields(ast.literal_eval(node.value))
+                except (ValueError, TypeError, SyntaxError):
+                    pass
+    return result
 
 
 def bind_method(method):
@@ -380,6 +390,16 @@ def execution_readiness(research):
     return "ready"
 
 
+def method_calculation(research):
+    method = research["analysis_method"] or {}
+    installed = implementation(method, include_calculation=True)
+    if not installed or method.get("implementation_sha256") != installed["implementation_sha256"]:
+        return calculations.describe(research, False)
+    describe = calculations.BUILT_INS.get((method["module"], installed["implementation_sha256"]))
+    formula = installed.get("calculation") or (describe(method) if describe else None)
+    return calculations.describe(research, True, formula)
+
+
 def frame(profile):
     from . import research
     validate_profile(profile)
@@ -401,6 +421,12 @@ def frame(profile):
                  implementation_requirements=spec["implementation_requirements"])
     if not spec["hypothesis"].strip():
         brief["open_questions"].append("Specify the hypothesis for this research idea.")
+    calculation = profile.get("method_calculation")
+    if calculation is None:
+        calculation = method_calculation(spec)
+    unresolved = list(dict.fromkeys([*brief["open_questions"], *calculation.get("open_choices", [])]))
+    brief["test_calculation"] = {**calculation, "window": brief["window"], "open_choices": unresolved}
+    brief["test_calculation"].setdefault("benchmark", calculations.benchmark_text(brief["benchmark"]))
     return {"brief": brief, "brief_sha256": digest(brief),
             "readiness": "clarify" if brief["open_questions"] else "review",
             "execution_readiness": execution_readiness(spec),
@@ -410,8 +436,12 @@ def frame(profile):
 
 def bound_profile(profile, brief):
     """Require that a brief is exactly what its named profile revision frames."""
-    if (not isinstance(profile, dict) or profile.get("profile_sha256") != brief.get("profile_sha256")
-            or frame(profile)["brief"] != brief):
+    if not isinstance(profile, dict) or profile.get("profile_sha256") != brief.get("profile_sha256"):
+        raise ValueError("The brief differs from its research profile snapshot.")
+    expected = frame(profile)["brief"]
+    if "method_calculation" not in profile and "test_calculation" not in brief:
+        expected.pop("test_calculation")
+    if expected != brief:
         raise ValueError("The brief differs from its research profile snapshot.")
     return profile
 

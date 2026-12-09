@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from kit import profiles, research
-from kit.store import Journal, encode, read
+from kit.store import Journal, digest, encode, read
 from run import main
 
 
@@ -82,10 +82,24 @@ class ProfileTests(unittest.TestCase):
     def test_profile_revision_binds_approval_and_execution(self):
         original = self.create()
         draft = profiles.frame(original)
+        calculation = draft["brief"]["test_calculation"]
+        self.assertEqual(calculation["entry_point"], "paired_event_change.evaluate")
+        self.assertEqual(calculation["symbols"]["y_(i,before)"], "return_before")
+        self.assertIn("sector_change", calculation["symbols"]["b_i"])
+        self.assertEqual(calculation["window"], draft["brief"]["window"])
         # The brief names its profile revision by hash and does not repeat the profile.
         self.assertNotIn("profile_snapshot", draft["brief"])
         self.assertEqual(draft["brief"]["profile_sha256"], original["profile_sha256"])
         approval = research.approve(draft, draft["brief_sha256"], "Synthetic reviewer", original)
+        for alteration in ("replace", "remove"):
+            forged = deepcopy(draft)
+            if alteration == "replace":
+                forged["brief"]["test_calculation"]["latex"] = "0"
+            else:
+                forged["brief"].pop("test_calculation")
+            forged["brief_sha256"] = digest(forged["brief"])
+            with self.assertRaisesRegex(ValueError, "profile snapshot"):
+                research.approve(forged, forged["brief_sha256"], "Synthetic reviewer", original)
         order = research.work_order(approval, original)
         revised = profiles.revise_profile(self.state, original["profile_id"],
                                           {"hypothesis": "A changed hypothesis"}, 1, "revise")
@@ -112,10 +126,44 @@ class ProfileTests(unittest.TestCase):
         draft = profiles.frame(saved)
         self.assertEqual(draft["readiness"], "review")
         self.assertEqual(draft["execution_readiness"], "Analysis method needs implementation.")
+        calculation = draft["brief"]["test_calculation"]
+        self.assertIn("Historical fill frequency", calculation["benchmark"])
+        self.assertIn("Read daily ranges and calculate fill events", calculation["open_choices"])
+        self.assertIn("Specify the LaTeX formula for this method.", calculation["open_choices"])
         self.assertEqual(profiles.get_profile(self.state, saved["profile_id"]), saved)
         approved = research.approve(draft, draft["brief_sha256"], "Synthetic reviewer", saved)
         with self.assertRaisesRegex(ValueError, "benchmark"):
             research.work_order(approved, saved)
+
+    def test_old_profile_approval_and_new_range_gap_formula(self):
+        old_profile = self.create()
+        old_profile.pop("method_calculation")
+        old_profile.pop("profile_sha256")
+        old_profile["profile_sha256"] = digest(old_profile)
+        old_draft = profiles.frame(old_profile)
+        old_draft["brief"].pop("test_calculation")
+        old_draft["brief_sha256"] = digest(old_draft["brief"])
+        approved = research.approve(old_draft, old_draft["brief_sha256"], "Synthetic reviewer", old_profile)
+        self.assertEqual(research.work_order(approved, old_profile)["approved"], old_draft["brief"])
+
+        request = read(ROOT / "examples/range-gap-request.json")
+        request["analysis_method"]["calculation"] = {
+            "quantity": "Proposed fill rate", "latex": "F = f/n", "symbols": {"f": "Filled gaps", "n": "Eligible gaps"}
+        }
+        proposed = self.create("range-gap", request)
+        formula = profiles.frame(proposed)["brief"]["test_calculation"]
+        self.assertEqual(formula["latex"], "F = f/n")
+        self.assertIn("pending", formula["entry_point"])
+        installed = profiles.revise_profile(
+            self.state, proposed["profile_id"],
+            {"analysis_method": read(ROOT / "recipes/daily-range-gap.json"), "implementation_requirements": []},
+            1, "install-gap-recipe",
+        )
+        formula = profiles.frame(installed)["brief"]["test_calculation"]
+        self.assertEqual(formula["entry_point"], "daily_range_gap.evaluate")
+        self.assertIn("0.30%", formula["threshold"])
+        self.assertIn("1, 5, and 20", formula["grouping"])
+        self.assertEqual(formula["symbols"]["t"], "date")
 
     def test_installed_method_describes_itself_on_every_client(self):
         relabelled = {**read(ROOT / "recipes/equity-events.json"), "name": "Difference-in-differences",
@@ -125,6 +173,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(bound["name"], "Paired event change")
         self.assertIn("after-minus-before", bound["method"])
         self.assertEqual(profiles.frame(saved)["brief"]["analysis_method"], bound)
+        # Rebinding a replacement module under the same name requires its own formula.
+        replacement = {**profiles.implementation(bound), "implementation_sha256": "0" * 64}
+        with patch("kit.profiles.implementation", return_value=replacement):
+            revised = profiles.revise_profile(self.state, saved["profile_id"], {}, 1, "same-module")
+            self.assertNotIn("latex", profiles.frame(revised)["brief"]["test_calculation"])
+            self.assertIn("latex", profiles.frame(saved)["brief"]["test_calculation"])
         # A profile whose words differ from the module that runs cannot reach a work order.
         forged = deepcopy(saved)
         forged["research"]["analysis_method"]["name"] = "Difference-in-differences"

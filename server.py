@@ -23,7 +23,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 from factories.kit.cli_output import write_json_result
 from factories.kit.datasets import DEMO_CUTOFF
-from factories.kit import profiles
+from factories.kit import calculations, profiles
 from review_queue import ReviewQueue
 
 
@@ -50,7 +50,8 @@ mcp = MCPServer("Jarvis", version="0.4.1", instructions=(
     "For a new study, follow the jarvis-start guide and show the recorded draft receipt. "
     "Read the research-framing guide before drafting and the study guide before running a study. "
     "Use jarvis_get_skill if your client does not expose the guides as skills. "
-    "Show the exact brief and wait for the researcher's explicit approval before calling jarvis_approve_brief. "
+    "Show the exact brief, including test_markdown in its Test section when supplied. "
+    "Wait for the researcher's explicit approval before calling jarvis_approve_brief. "
     "Pass the displayed draft ID and brief hash. A changed brief needs a new approval. "
     "Use jarvis_request_changes to record review feedback, and read review status before proceeding. "
     "Use server-resolved dataset IDs for studies. "
@@ -81,7 +82,9 @@ class ResearchRequest(BaseModel):
     benchmark_description: str = ""
     analysis_method: dict[str, Any] | None = Field(default=None, description=(
         "For an installed method, give its module and parameters. Jarvis records the module's own name "
-        "and description. For a method that is not installed, give a name and description without a module."))
+        "and description. For a proposed method, give a name and description without a module. "
+        "Record known calculation details in calculation (quantity, latex, explanation, symbols, threshold, "
+        "grouping, aggregation) and unresolved choices in open_questions or implementation_requirements."))
     implementation_requirements: list[str] = Field(default_factory=list)
     clarifications: list[str] = Field(default_factory=list)
     universe: str = ""
@@ -488,7 +491,7 @@ def jarvis_frame_brief(
     To resume, supply profile_id and revision.
     Reuse operation_id on retries. Edit settings through jarvis_revise_profile first.
     Pass prior_draft_id when revising a draft after the reviewer requested changes.
-    Return the brief, open questions and exact brief_sha256 to the researcher.
+    Return the brief, using test_markdown in the Test section, and show the exact brief_sha256.
     """
     selection = []
     if (discovery_id is None) != (candidate is None):
@@ -525,6 +528,7 @@ def jarvis_frame_brief(
         request_path = [write_json(temp, "request.json", request)] if request is not None else []
         result = factory("framing", *request_path, *selection, topic=chosen_topic,
                          profile_id=profile_id, revision=revision)
+    add_test_markdown(result)
     if result["output"]["readiness"] == "review":
         draft_id = result["run_id"]
         try:
@@ -598,7 +602,15 @@ def jarvis_get_run(run_id: RunId) -> dict[str, Any]:
     """Read a run's output, evidence fingerprint, evaluation, open issues and human reviews."""
     if not (state_dir() / "journal.sqlite3").is_file():
         raise ToolError("Unknown run ID.")
-    return factory("show", run_id)
+    result = factory("show", run_id)
+    add_test_markdown(result)
+    return result
+
+
+def add_test_markdown(result):
+    brief = (result.get("output") or {}).get("brief") or {}
+    if calculation := brief.get("test_calculation"):
+        result["test_markdown"] = calculations.markdown(brief["test"], calculation)
 
 
 def main():

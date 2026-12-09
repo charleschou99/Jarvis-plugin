@@ -331,7 +331,10 @@ def prepare_profile(args, db, context, request):
             raise ValueError("Revise the profile before framing changed research settings.")
         return context
     if request is None:
-        raise ValueError("Supply a research question or select an existing profile.")
+        if not saved:
+            raise ValueError("Supply a research question or select an existing profile.")
+        question = run["output"].get("theme") if discovery is not None else None
+        request = {"question": question or context["research"]["question"]}
     selected = None
     source_override = None
     if discovery is not None:

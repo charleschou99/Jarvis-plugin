@@ -107,7 +107,13 @@ class PluginTest(unittest.TestCase):
                     latest = await call("jarvis_get_profile", profile_id=brief["profile_id"])
                     self.assertEqual(latest["revision"], 1)
 
-                self.assertEqual((await call("jarvis_list_profiles"))["total"], 3)
+                switch = {"profile_id": brief["profile_id"], "revision": 1,
+                          "topic": "index-options", "operation_id": "switch-with-only-topic"}
+                switched = await call("jarvis_frame_brief", **switch)
+                self.assertNotEqual(switched["output"]["profile_id"], brief["profile_id"])
+                self.assertEqual(switched["output"]["brief"]["original_question"], brief["question"])
+                self.assertEqual((await call("jarvis_frame_brief", **switch))["run_id"], switched["run_id"])
+                self.assertEqual((await call("jarvis_list_profiles"))["total"], 4)
                 draft = await call("jarvis_frame_brief", **revised, **selection)
                 self.assertEqual(draft["output"]["brief"]["revision"], 2)
                 self.assertEqual(draft["review"]["prior_id"], revised["prior_draft_id"])

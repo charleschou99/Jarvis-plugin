@@ -486,7 +486,8 @@ def jarvis_frame_brief(
     The selected idea uses the discovery run's topic.
     A new question creates its own profile, where a blank setting inherits the topic default.
     To resume, supply profile_id and revision. A different topic or discovery candidate
-    starts its own profile from the supplied research question.
+    starts its own profile. With no new question, it uses the discovery theme for a
+    selected candidate or the selected profile's question for a topic change.
     Reuse operation_id on retries. Edit settings through jarvis_revise_profile first.
     Pass prior_draft_id when revising a draft after the reviewer requested changes.
     Return the brief, open questions and exact brief_sha256 to the researcher.

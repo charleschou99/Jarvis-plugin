@@ -227,13 +227,14 @@ class ProfileTests(unittest.TestCase):
     def test_discovery_candidates_get_separate_profiles_and_lineage(self):
         discovery = self.cli("--topic", "index-options", "discovery", ROOT / "examples/packet.json",
                              "--fixture", ROOT / "examples/discovery-replay.json")
-        lead = self.cli("--topic", "index-options", "framing", ROOT / "examples/index-request.json",
+        request = self.state / "lead.json"
+        request.write_text(encode({"question": "Does close hedging change implied volatility?",
+                                   "risk": "A risk specific to the lead idea"}), encoding="utf-8")
+        lead = self.cli("--topic", "index-options", "framing", request,
                         "--from-run", discovery["run_id"], "--candidate", "lead")
         current_id = lead["output"]["profile_id"]
         current = profiles.get_profile(self.state, current_id)
-        request = self.state / "alternative.json"
-        request.write_text(encode({"question": "Does weight publication resolve uncertainty?"}), encoding="utf-8")
-        command = ("--profile", current_id, "--revision", "1", "framing", request,
+        command = ("--profile", current_id, "--revision", "1", "framing",
                    "--from-run", discovery["run_id"], "--candidate", "alternative",
                    "--operation-id", "switch-candidate")
         alternative = self.cli(*command)
@@ -242,6 +243,10 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("different framing settings", conflict)
         drafts = [lead, alternative]
         self.assertNotEqual(current_id, alternative["output"]["profile_id"])
+        saved = profiles.get_profile(self.state, alternative["output"]["profile_id"])
+        self.assertEqual(saved["original_question"], discovery["output"]["theme"])
+        self.assertEqual(saved["research"]["hypothesis"], saved["discovery"]["idea"]["thesis"])
+        self.assertEqual(saved["research"]["risk"], profiles.get_topic(self.state, "index-options")["defaults"]["risk"])
         self.assertEqual(profiles.get_profile(self.state, current_id), current)
         self.assertEqual(len(profiles.list_profiles(self.state)), 2)
         for draft, candidate in zip(drafts, ("lead", "alternative")):
@@ -271,7 +276,7 @@ class ProfileTests(unittest.TestCase):
         legacy_selection = ("--from-run", legacy["run_id"], "--candidate", "lead")
         legacy_draft = self.cli("framing", request, *legacy_selection)
         self.assertEqual(legacy_draft["output"]["brief"]["topic_id"], "equity-events")
-        command = ("--profile", profile_id, "--revision", "1", "framing", request, *legacy_selection,
+        command = ("--profile", profile_id, "--revision", "1", "framing", *legacy_selection,
                    "--operation-id", "switch-discovery-topic")
         switched = self.cli(*command)
         self.assertEqual(self.cli(*command)["run_id"], switched["run_id"])
@@ -279,11 +284,16 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn(switched["output"]["profile_id"], (profile_id, legacy_draft["output"]["profile_id"]))
 
         command = ("--profile", profile_id, "--revision", "1", "--topic", "equity-events",
-                   "framing", request, "--operation-id", "switch-topic")
+                   "framing", "--operation-id", "switch-topic")
         switched_topic = self.cli(*command)
         self.assertEqual(self.cli(*command)["run_id"], switched_topic["run_id"])
         self.assertEqual(switched_topic["output"]["brief"]["topic_id"], "equity-events")
         self.assertNotEqual(switched_topic["output"]["profile_id"], profile_id)
+        old = profiles.get_profile(self.state, profile_id)
+        saved = profiles.get_profile(self.state, switched_topic["output"]["profile_id"])
+        self.assertEqual(saved["original_question"], old["research"]["question"])
+        self.assertIsNone(saved["discovery"])
+        self.assertEqual(saved["research"]["risk"], profiles.get_topic(self.state, "equity-events")["defaults"]["risk"])
         self.assertEqual(len(profiles.list_profiles(self.state)), 4)
 
     def test_framing_inherits_unregistered_legacy_discovery_context(self):

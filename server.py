@@ -485,7 +485,8 @@ def jarvis_frame_brief(
     You may link a discovery run by passing both its ID and the selected candidate.
     The selected idea uses the discovery run's topic.
     A new question creates its own profile, where a blank setting inherits the topic default.
-    To resume, supply profile_id and revision.
+    To resume, supply profile_id and revision. A different topic or discovery candidate
+    starts its own profile from the supplied research question.
     Reuse operation_id on retries. Edit settings through jarvis_revise_profile first.
     Pass prior_draft_id when revising a draft after the reviewer requested changes.
     Return the brief, open questions and exact brief_sha256 to the researcher.
@@ -505,10 +506,12 @@ def jarvis_frame_brief(
             prior_profile = profile_result(profiles.get_profile, prior_profile_id, old_brief["revision"])
             try:
                 discovery = stored_discovery_selection(discovery_id, candidate) if discovery_id else None
-                profiles.validate_framing_selection(prior_profile, chosen_topic, discovery)
             except (ValueError, OSError, sqlite3.Error) as exc:
                 raise ToolError(str(exc)) from exc
-            if profile_id is None:
+            if not profiles.matches_framing_selection(prior_profile, chosen_topic, discovery):
+                profile_id, revision = prior_profile_id, old_brief["revision"]
+                prior_draft_id = None
+            elif profile_id is None:
                 if request is None:
                     raise ToolError("Supply revised research settings or a revised profile.")
                 # A resent request states what changed. Its blank fields leave the saved settings alone.

@@ -79,18 +79,35 @@ class PluginTest(unittest.TestCase):
                 await call("jarvis_request_changes", draft_id=draft["run_id"],
                            brief_sha256=draft["output"]["brief_sha256"], feedback="Clarify the risk.")
                 revised = {"prior_draft_id": draft["run_id"], "request": {**request, "risk": "Timing uncertainty"}}
-                for mismatch, message in (
-                    ({"topic": "index-options"}, "another topic"),
-                    ({"desk": "index-options"}, "another topic"),
-                    ({"topic": "equity-events", "desk": "index-options"}, "single topic"),
-                    ({**selection, "candidate": "alternative"}, "distinct profile"),
+                refused = await client.call_tool("jarvis_frame_brief", {
+                    **revised, "topic": "equity-events", "desk": "index-options",
+                })
+                self.assertTrue(refused.is_error)
+                self.assertIn("single topic", refused.content[0].text)
+
+                for mismatch, topic in (
+                    ({"topic": "index-options"}, "index-options"),
+                    ({**selection, "candidate": "alternative"}, "equity-events"),
                 ):
-                    refused = await client.call_tool("jarvis_frame_brief", {**revised, **mismatch})
+                    switched = {**revised, **mismatch, "operation_id": f"switch-to-{topic}"}
+                    new_draft = await call("jarvis_frame_brief", **switched)
+                    new_brief = new_draft["output"]["brief"]
+                    self.assertEqual(new_brief["topic_id"], topic)
+                    self.assertNotEqual(new_brief["profile_id"], brief["profile_id"])
+                    self.assertEqual(new_brief["revision"], 1)
+                    self.assertIsNone(new_draft["review"].get("prior_id"))
+                    retry = await call("jarvis_frame_brief", **switched)
+                    self.assertEqual(retry["run_id"], new_draft["run_id"])
+                    self.assertEqual(retry["output"], new_draft["output"])
+                    refused = await client.call_tool("jarvis_frame_brief", {
+                        **switched, "request": {**request, "question": "A different original question"},
+                    })
                     self.assertTrue(refused.is_error)
-                    self.assertIn(message, refused.content[0].text)
+                    self.assertIn("different framing settings", refused.content[0].text)
                     latest = await call("jarvis_get_profile", profile_id=brief["profile_id"])
                     self.assertEqual(latest["revision"], 1)
 
+                self.assertEqual((await call("jarvis_list_profiles"))["total"], 3)
                 draft = await call("jarvis_frame_brief", **revised, **selection)
                 self.assertEqual(draft["output"]["brief"]["revision"], 2)
                 self.assertEqual(draft["review"]["prior_id"], revised["prior_draft_id"])

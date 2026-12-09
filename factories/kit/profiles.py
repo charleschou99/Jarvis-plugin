@@ -130,15 +130,9 @@ def discovery_selection(run_id, candidate, inputs, output):
     }
 
 
-def validate_framing_selection(profile, topic_id, discovery=None):
-    if topic_id is not None and topic_id != profile["topic_id"]:
-        raise ValueError("The profile belongs to another topic.")
-    if discovery is not None:
-        discovery_topic, selected = discovery
-        if discovery_topic != profile["topic_id"]:
-            raise ValueError("The discovery run belongs to another topic.")
-        if selected != profile["discovery"]:
-            raise ValueError("Create a distinct profile for the selected research idea.")
+def matches_framing_selection(profile, topic_id, discovery=None):
+    return (topic_id is None or topic_id == profile["topic_id"]) and (
+        discovery is None or discovery == (profile["topic_id"], profile["discovery"]))
 
 
 def topic_from_legacy(topic_id, value):

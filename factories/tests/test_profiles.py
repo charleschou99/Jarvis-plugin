@@ -193,13 +193,16 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("still running", message)
 
     def test_interrupted_framing_recovers_profile_and_receipt(self):
-        args = ("--topic", "equity-events", "framing", ROOT / "examples/equity-request.json", "--operation-id", "retry")
+        current = self.create()
+        args = ("--profile", current["profile_id"], "--topic", "index-options", "framing",
+                ROOT / "examples/index-request.json", "--operation-id", "retry")
         with patch("kit.profiles.frame", side_effect=RuntimeError("Interrupted after profile save")):
             failed = self.cli(*args, success=False)
         self.assertIn("Interrupted", failed["output"]["error"])
         draft = self.cli(*args)
         self.assertEqual(self.cli(*args)["run_id"], draft["run_id"])
-        self.assertEqual(len(profiles.list_profiles(self.state)), 1)
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
+        self.assertEqual(profiles.get_profile(self.state, current["profile_id"]), current)
         saved = profiles.get_profile(self.state, draft["output"]["profile_id"])
         read_back = self.cli("--profile", saved["profile_id"], "--revision", "1", "get-profile")
         self.assertEqual(read_back, saved)
@@ -207,9 +210,10 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(by_file["output"]["brief_sha256"], draft["output"]["brief_sha256"])
 
     def test_concurrent_framing_returns_one_receipt(self):
+        current = self.create()
         command = [sys.executable, "-B", str(ROOT / "run.py"), "--state", str(self.state), "--trace", "off",
-                   "--topic", "equity-events", "framing", str(ROOT / "examples/equity-request.json"),
-                   "--operation-id", "concurrent"]
+                   "--profile", current["profile_id"], "--topic", "index-options", "framing",
+                   str(ROOT / "examples/index-request.json"), "--operation-id", "concurrent"]
         def invoke(_):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -217,15 +221,29 @@ class ProfileTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(invoke, range(2)))
         self.assertEqual(results[0]["run_id"], results[1]["run_id"])
+        self.assertNotEqual(results[0]["output"]["profile_id"], current["profile_id"])
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
 
     def test_discovery_candidates_get_separate_profiles_and_lineage(self):
         discovery = self.cli("--topic", "index-options", "discovery", ROOT / "examples/packet.json",
                              "--fixture", ROOT / "examples/discovery-replay.json")
-        drafts = []
-        for candidate in ("lead", "alternative"):
-            drafts.append(self.cli("--topic", "index-options", "framing", ROOT / "examples/index-request.json",
-                                   "--from-run", discovery["run_id"], "--candidate", candidate))
-        self.assertNotEqual(drafts[0]["output"]["profile_id"], drafts[1]["output"]["profile_id"])
+        lead = self.cli("--topic", "index-options", "framing", ROOT / "examples/index-request.json",
+                        "--from-run", discovery["run_id"], "--candidate", "lead")
+        current_id = lead["output"]["profile_id"]
+        current = profiles.get_profile(self.state, current_id)
+        request = self.state / "alternative.json"
+        request.write_text(encode({"question": "Does weight publication resolve uncertainty?"}), encoding="utf-8")
+        command = ("--profile", current_id, "--revision", "1", "framing", request,
+                   "--from-run", discovery["run_id"], "--candidate", "alternative",
+                   "--operation-id", "switch-candidate")
+        alternative = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], alternative["run_id"])
+        conflict = self.cli(*command[:-3], "lead", *command[-2:], success=False)
+        self.assertIn("different framing settings", conflict)
+        drafts = [lead, alternative]
+        self.assertNotEqual(current_id, alternative["output"]["profile_id"])
+        self.assertEqual(profiles.get_profile(self.state, current_id), current)
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
         for draft, candidate in zip(drafts, ("lead", "alternative")):
             profile = profiles.get_profile(self.state, draft["output"]["profile_id"])
             self.assertEqual(profile["discovery"]["candidate"], candidate)
@@ -253,8 +271,20 @@ class ProfileTests(unittest.TestCase):
         legacy_selection = ("--from-run", legacy["run_id"], "--candidate", "lead")
         legacy_draft = self.cli("framing", request, *legacy_selection)
         self.assertEqual(legacy_draft["output"]["brief"]["topic_id"], "equity-events")
-        refused = self.cli("--profile", profile_id, "--revision", "1", "framing", *legacy_selection, success=False)
-        self.assertIn("another topic", refused["output"]["error"])
+        command = ("--profile", profile_id, "--revision", "1", "framing", request, *legacy_selection,
+                   "--operation-id", "switch-discovery-topic")
+        switched = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], switched["run_id"])
+        self.assertEqual(switched["output"]["brief"]["topic_id"], "equity-events")
+        self.assertNotIn(switched["output"]["profile_id"], (profile_id, legacy_draft["output"]["profile_id"]))
+
+        command = ("--profile", profile_id, "--revision", "1", "--topic", "equity-events",
+                   "framing", request, "--operation-id", "switch-topic")
+        switched_topic = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], switched_topic["run_id"])
+        self.assertEqual(switched_topic["output"]["brief"]["topic_id"], "equity-events")
+        self.assertNotEqual(switched_topic["output"]["profile_id"], profile_id)
+        self.assertEqual(len(profiles.list_profiles(self.state)), 4)
 
     def test_framing_inherits_unregistered_legacy_discovery_context(self):
         context = profiles.legacy_context(ROOT / "profiles/equity-events.json")

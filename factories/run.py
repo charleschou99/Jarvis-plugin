@@ -321,8 +321,8 @@ def prepare_profile(args, db, context, request):
         if run["action"] != "discovery" or run["status"] != "ok":
             raise ValueError("A successful discovery run is required.")
         discovery = profiles.discovery_selection(args.from_run, args.candidate, run["input"], run["output"])
-    if "profile_id" in context:
-        profiles.validate_framing_selection(context, args.topic, discovery)
+    saved = "profile_id" in context
+    if saved and profiles.matches_framing_selection(context, args.topic, discovery):
         # A request sent with a saved profile only confirms it. Blank fields assert nothing.
         stated = {key: value for key, value in (request or {}).items() if not profiles.blank(value)}
         if "analysis_method" in stated:
@@ -333,11 +333,12 @@ def prepare_profile(args, db, context, request):
     if request is None:
         raise ValueError("Supply a research question or select an existing profile.")
     selected = None
+    source_override = None
     if discovery is not None:
         discovery_topic, selected = discovery
         if args.topic and args.topic != discovery_topic:
             raise ValueError("The discovery run belongs to another topic.")
-        if args.profile:
+        if args.profile and not saved:
             if profiles.context_topic_id(context) != discovery_topic:
                 raise ValueError("The discovery run belongs to another topic.")
         else:
@@ -345,11 +346,15 @@ def prepare_profile(args, db, context, request):
             if (discovery_context and discovery_context.get("schema_version") != 2
                     and discovery_topic not in profiles.BUILT_INS):
                 context = discovery_context
+            elif saved and "profile_snapshot" in run["input"]:
+                context = run["input"]["profile_snapshot"]["topic_snapshot"]
+                source_override = context
             else:
                 context = profiles.get_topic(args.state, discovery_topic)
+    elif saved:
+        context = profiles.get_topic(args.state, args.topic)
     if context.get("schema_version") == 2:
         topic = context
-        source_override = None
     else:
         topic = profiles.topic_from_legacy(args.topic or profiles.context_topic_id(context), context)
         source_override = topic

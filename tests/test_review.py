@@ -15,10 +15,11 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from mcp.server.mcpserver.exceptions import ToolError
+from factories.kit import profiles
 from review_http import LocalHTTPServer
 from review_queue import ReviewQueue
 from server import (ResearchRequest, approval_helpers, jarvis_approve_brief, jarvis_frame_brief,
-                    jarvis_get_example, jarvis_list_runs, jarvis_request_changes, jarvis_review_recipe, jarvis_review_status,
+                    jarvis_get_example, jarvis_get_run, jarvis_list_runs, jarvis_request_changes, jarvis_review_recipe, jarvis_review_status,
                     jarvis_revise_profile,
                     jarvis_submit_review, local_review_handler)
 
@@ -87,6 +88,13 @@ class ReviewTest(unittest.TestCase):
             # The reviewer sees the module that runs and the columns it reads.
             self.assertIn("Installed method · Paired event change · module paired_event_change", page)
             self.assertIn("Before · iv_before", page)
+            self.assertIn("paired_event_change.evaluate", page)
+            self.assertIn('data-math', page)
+            self.assertIn(first["output"]["brief"]["test_calculation"]["latex"], page)
+            self.assertEqual(http_call(port, "/assets/katex.min.js")[0], 200)
+            status, script = http_call(port, "/assets/review-math.js")
+            self.assertEqual(status, 200)
+            self.assertIn("output: 'mathml'", script)
             self.assertNotIn('type="password"', page)
             self.assertEqual(http_call(port, path, headers={"Host": "evil.example"})[0], 403)
             csrf = re.search(r'name="csrf" value="([a-f0-9]{64})"', page)[1]
@@ -169,6 +177,13 @@ class ReviewTest(unittest.TestCase):
 
     def test_chat_review_without_browser_configuration(self):
         draft = self.frame()
+        calculation = draft["output"]["brief"]["test_calculation"]
+        markdown = draft["test_markdown"]
+        self.assertIn("$$\n" + calculation["latex"] + "\n$$", markdown)
+        self.assertIn("LaTeX source", markdown)
+        self.assertIn(calculation["explanation"], markdown)
+        self.assertIn("paired_event_change.evaluate", markdown)
+        self.assertEqual(jarvis_get_run(draft["run_id"])["test_markdown"], markdown)
         self.assertNotIn("review_url", draft["review"])
         self.assertEqual(draft["review"]["open_status"], "unavailable")
         self.assertIn(draft["run_id"], draft["review"]["open_action"])
@@ -191,6 +206,24 @@ class ReviewTest(unittest.TestCase):
         partial = self.frame({"question": "Which measure should we use?"})
         with self.assertRaisesRegex(ToolError, "open questions"):
             jarvis_submit_review(partial["run_id"])
+
+    def test_installed_recipe_shows_research_threshold_in_browser_and_chat(self):
+        threshold = "The training mean must strictly exceed 0.425 IV points in round-trip costs."
+        method = profiles.get_topic(self.state, "index-options")["defaults"]["analysis_method"]
+        request = {**self.original, "analysis_method": {
+            **method, "calculation": {"threshold": threshold}
+        }}
+        with (running(local_review_handler("Researcher")) as port,
+              patch("server.webbrowser.open", return_value=True),
+              patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)})):
+            draft = self.frame(request)
+            status, page = http_call(port, f"/review/{draft['run_id']}")
+        calculation = draft["output"]["brief"]["test_calculation"]
+        self.assertEqual(calculation["threshold"], threshold)
+        self.assertIn("descriptive means", calculation["explanation"])
+        self.assertIn(f"**Threshold** {threshold}", draft["test_markdown"])
+        self.assertEqual(status, 200)
+        self.assertIn(f"<dt>Threshold</dt><dd>{threshold}</dd>", page)
 
     def test_new_profile_revision_supersedes_pending_review_and_reports_open_failure(self):
         first = self.frame()

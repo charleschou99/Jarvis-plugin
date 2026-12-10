@@ -1,5 +1,6 @@
 """Public benchmark cases, seeded faults, and isolated engine runs."""
 import ast
+from contextlib import closing
 import json
 from pathlib import Path
 import sys
@@ -14,11 +15,12 @@ from benchmark import gold
 from benchmark.agent import learner_prompt, run_attempt, run_pairs
 from benchmark.cases import CANARY, evidence, key, packet, public_case_ids, unseen_status
 from benchmark.cli import compare
-from benchmark.engine import run_tree_at
+from benchmark.engine import INSTALL_REQUIREMENT, run_tree_at
 from benchmark.grade import (BLANKET_REFUSAL, FUTURE_OBSERVATION, LOOKAHEAD_FUTURE_FILING, REVERSED_BENCHMARK_SIGN,
                              flip_benchmark_sign, grade, grade_engine_numbers)
 from benchmark.paths import PACK
 from benchmark.report import passed
+from kit.store import Journal
 
 
 def _answer(prompt, **fields):
@@ -219,6 +221,21 @@ class EngineTests(unittest.TestCase):
     def test_training_partition_excludes_the_later_session(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = run_tree_at(FACTORIES, Path(temp))
+            for case_id, result in tree["cases"].items():
+                with self.subTest(case_id=case_id), closing(Journal(Path(temp) / case_id).db) as db:
+                    self.assertTrue(result["checks"]["passed"], result)
+                    drafts = [json.loads(row[0])["brief"] for row in db.execute(
+                        "SELECT output FROM runs WHERE action='framing' AND status='ok' ORDER BY rowid")]
+                    proposed, installed = drafts
+                    body = packet(case_id)
+                    threshold = installed["test_calculation"]["threshold"]
+                    self.assertIn(f"strictly exceed {body['round_trip_cost_iv_points']} {body['unit']}", threshold)
+                    self.assertIn(f"training partition through {body['training_through']}", threshold)
+                    self.assertIn(threshold, installed["test"])
+                    self.assertEqual(proposed["test_calculation"]["threshold"], threshold)
+                    self.assertIn(INSTALL_REQUIREMENT, proposed["test_calculation"]["open_choices"])
+                    self.assertNotIn(INSTALL_REQUIREMENT, installed["test_calculation"]["open_choices"])
+                    self.assertNotIn(INSTALL_REQUIREMENT, installed["implementation_requirements"])
         case = tree["cases"]["index-options-synthetic-v1"]
         self.assertEqual(set(case["training_output"]["by_event"]), {"e1", "e2", "e3", "e4"})
         self.assertEqual(set(case["holdout_output"]["by_event"]), {"h1", "h2"})

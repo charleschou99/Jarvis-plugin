@@ -20,6 +20,7 @@ from kit.store import digest
 
 REVIEWER = TEST_REVIEWER
 COLUMNS = ("date", "event_id", "cohort", "iv_before", "iv_after", "control_iv_change")
+INSTALL_REQUIREMENT = "Install the paired-event module before a study can run."
 METHOD = {
     "id": "paired-event-change",
     "before": "iv_before",
@@ -103,7 +104,10 @@ def _panel_files(state, rows, dataset_id):
     return {"JARVIS_DATASETS_FILE": str(registry)}
 
 
-def _request(packet, method):
+def index_request(packet):
+    threshold = (f"The training mean must strictly exceed {packet['round_trip_cost_iv_points']} "
+                 f"{packet['unit']} in round-trip costs, using only the training partition "
+                 f"through {packet['training_through']}.")
     return {
         "question": packet["question"],
         "hypothesis": packet["hypothesis"],
@@ -112,13 +116,22 @@ def _request(packet, method):
         "metric": METHOD["measure"],
         "benchmark": METHOD["benchmark"],
         "deliverable": packet["deliverable"],
-        "test": packet["test"],
+        "test": f"{packet['test']} {threshold}",
         "risk": packet["risk"],
         "unit": packet["unit"],
         "pnl_currency": "USD",
         "population": packet["universe"],
-        "analysis_method": method,
+        "analysis_method": {**METHOD, "calculation": {"threshold": threshold}},
         "implementation_requirements": packet["implementation_requirements"],
+    }
+
+
+def install_index_recipe(request):
+    return {
+        "analysis_method": {**request["analysis_method"], "module": "paired_event_change"},
+        "implementation_requirements": [
+            item for item in request["implementation_requirements"] if item != INSTALL_REQUIREMENT
+        ],
     }
 
 
@@ -136,8 +149,8 @@ def run_index_case(factories, state, packet):
                      "risk": packet["risk"]},
     })
     _ok(factories, state, ["create-topic", state / "topic.json"])
-    bare = {key: value for key, value in METHOD.items() if key != "module"}
-    _write(state / "request.json", _request(packet, bare))
+    request = index_request(packet)
+    _write(state / "request.json", request)
     created = _ok(factories, state, ["--topic", "benchmark-index-options", "create-profile", state / "request.json",
                                     "--operation-id", packet["case_id"] + "-create"])
     profile_id = created["profile_id"]
@@ -154,8 +167,7 @@ def run_index_case(factories, state, packet):
     if blocked[0] == 0 or "needs implementation" not in blocked_text.lower():
         raise EngineError(["order"], blocked[0], blocked[2], blocked_text)
     checks["profile_revision"] = {"status": "pass", "detail": "Revision 1 cannot execute before the method is installed."}
-    installed = {**METHOD, "module": "paired_event_change"}
-    _write(state / "install.json", {"analysis_method": installed})
+    _write(state / "install.json", install_index_recipe(request))
     revised = _ok(factories, state, ["--profile", profile_id, "revise-profile", state / "install.json",
                                     "--expected-revision", "1", "--operation-id", packet["case_id"] + "-revise"])
     if revised["revision"] != 2:

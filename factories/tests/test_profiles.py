@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from kit import profiles, research
-from kit.store import Journal, encode, read
+from kit.store import Journal, digest, encode, read
 from run import main
 
 
@@ -82,10 +82,24 @@ class ProfileTests(unittest.TestCase):
     def test_profile_revision_binds_approval_and_execution(self):
         original = self.create()
         draft = profiles.frame(original)
+        calculation = draft["brief"]["test_calculation"]
+        self.assertEqual(calculation["entry_point"], "paired_event_change.evaluate")
+        self.assertEqual(calculation["symbols"]["y_(i,before)"], "return_before")
+        self.assertIn("sector_change", calculation["symbols"]["b_i"])
+        self.assertEqual(calculation["window"], draft["brief"]["window"])
         # The brief names its profile revision by hash and does not repeat the profile.
         self.assertNotIn("profile_snapshot", draft["brief"])
         self.assertEqual(draft["brief"]["profile_sha256"], original["profile_sha256"])
         approval = research.approve(draft, draft["brief_sha256"], "Synthetic reviewer", original)
+        for alteration in ("replace", "remove"):
+            forged = deepcopy(draft)
+            if alteration == "replace":
+                forged["brief"]["test_calculation"]["latex"] = "0"
+            else:
+                forged["brief"].pop("test_calculation")
+            forged["brief_sha256"] = digest(forged["brief"])
+            with self.assertRaisesRegex(ValueError, "profile snapshot"):
+                research.approve(forged, forged["brief_sha256"], "Synthetic reviewer", original)
         order = research.work_order(approval, original)
         revised = profiles.revise_profile(self.state, original["profile_id"],
                                           {"hypothesis": "A changed hypothesis"}, 1, "revise")
@@ -112,10 +126,44 @@ class ProfileTests(unittest.TestCase):
         draft = profiles.frame(saved)
         self.assertEqual(draft["readiness"], "review")
         self.assertEqual(draft["execution_readiness"], "Analysis method needs implementation.")
+        calculation = draft["brief"]["test_calculation"]
+        self.assertIn("Historical fill frequency", calculation["benchmark"])
+        self.assertIn("Read daily ranges and calculate fill events", calculation["open_choices"])
+        self.assertIn("Specify the LaTeX formula for this method.", calculation["open_choices"])
         self.assertEqual(profiles.get_profile(self.state, saved["profile_id"]), saved)
         approved = research.approve(draft, draft["brief_sha256"], "Synthetic reviewer", saved)
         with self.assertRaisesRegex(ValueError, "benchmark"):
             research.work_order(approved, saved)
+
+    def test_old_profile_approval_and_new_range_gap_formula(self):
+        old_profile = self.create()
+        old_profile.pop("method_calculation")
+        old_profile.pop("profile_sha256")
+        old_profile["profile_sha256"] = digest(old_profile)
+        old_draft = profiles.frame(old_profile)
+        old_draft["brief"].pop("test_calculation")
+        old_draft["brief_sha256"] = digest(old_draft["brief"])
+        approved = research.approve(old_draft, old_draft["brief_sha256"], "Synthetic reviewer", old_profile)
+        self.assertEqual(research.work_order(approved, old_profile)["approved"], old_draft["brief"])
+
+        request = read(ROOT / "examples/range-gap-request.json")
+        request["analysis_method"]["calculation"] = {
+            "quantity": "Proposed fill rate", "latex": "F = f/n", "symbols": {"f": "Filled gaps", "n": "Eligible gaps"}
+        }
+        proposed = self.create("range-gap", request)
+        formula = profiles.frame(proposed)["brief"]["test_calculation"]
+        self.assertEqual(formula["latex"], "F = f/n")
+        self.assertIn("pending", formula["entry_point"])
+        installed = profiles.revise_profile(
+            self.state, proposed["profile_id"],
+            {"analysis_method": read(ROOT / "recipes/daily-range-gap.json"), "implementation_requirements": []},
+            1, "install-gap-recipe",
+        )
+        formula = profiles.frame(installed)["brief"]["test_calculation"]
+        self.assertEqual(formula["entry_point"], "daily_range_gap.evaluate")
+        self.assertIn("0.30%", formula["threshold"])
+        self.assertIn("1, 5, and 20", formula["grouping"])
+        self.assertEqual(formula["symbols"]["t"], "date")
 
     def test_installed_method_describes_itself_on_every_client(self):
         relabelled = {**read(ROOT / "recipes/equity-events.json"), "name": "Difference-in-differences",
@@ -125,6 +173,12 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(bound["name"], "Paired event change")
         self.assertIn("after-minus-before", bound["method"])
         self.assertEqual(profiles.frame(saved)["brief"]["analysis_method"], bound)
+        # Rebinding a replacement module under the same name requires its own formula.
+        replacement = {**profiles.implementation(bound), "implementation_sha256": "0" * 64}
+        with patch("kit.profiles.implementation", return_value=replacement):
+            revised = profiles.revise_profile(self.state, saved["profile_id"], {}, 1, "same-module")
+            self.assertNotIn("latex", profiles.frame(revised)["brief"]["test_calculation"])
+            self.assertIn("latex", profiles.frame(saved)["brief"]["test_calculation"])
         # A profile whose words differ from the module that runs cannot reach a work order.
         forged = deepcopy(saved)
         forged["research"]["analysis_method"]["name"] = "Difference-in-differences"
@@ -193,13 +247,16 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("still running", message)
 
     def test_interrupted_framing_recovers_profile_and_receipt(self):
-        args = ("--topic", "equity-events", "framing", ROOT / "examples/equity-request.json", "--operation-id", "retry")
+        current = self.create()
+        args = ("--profile", current["profile_id"], "--topic", "index-options", "framing",
+                ROOT / "examples/index-request.json", "--operation-id", "retry")
         with patch("kit.profiles.frame", side_effect=RuntimeError("Interrupted after profile save")):
             failed = self.cli(*args, success=False)
         self.assertIn("Interrupted", failed["output"]["error"])
         draft = self.cli(*args)
         self.assertEqual(self.cli(*args)["run_id"], draft["run_id"])
-        self.assertEqual(len(profiles.list_profiles(self.state)), 1)
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
+        self.assertEqual(profiles.get_profile(self.state, current["profile_id"]), current)
         saved = profiles.get_profile(self.state, draft["output"]["profile_id"])
         read_back = self.cli("--profile", saved["profile_id"], "--revision", "1", "get-profile")
         self.assertEqual(read_back, saved)
@@ -207,9 +264,10 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(by_file["output"]["brief_sha256"], draft["output"]["brief_sha256"])
 
     def test_concurrent_framing_returns_one_receipt(self):
+        current = self.create()
         command = [sys.executable, "-B", str(ROOT / "run.py"), "--state", str(self.state), "--trace", "off",
-                   "--topic", "equity-events", "framing", str(ROOT / "examples/equity-request.json"),
-                   "--operation-id", "concurrent"]
+                   "--profile", current["profile_id"], "--topic", "index-options", "framing",
+                   str(ROOT / "examples/index-request.json"), "--operation-id", "concurrent"]
         def invoke(_):
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -217,15 +275,34 @@ class ProfileTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(invoke, range(2)))
         self.assertEqual(results[0]["run_id"], results[1]["run_id"])
+        self.assertNotEqual(results[0]["output"]["profile_id"], current["profile_id"])
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
 
     def test_discovery_candidates_get_separate_profiles_and_lineage(self):
         discovery = self.cli("--topic", "index-options", "discovery", ROOT / "examples/packet.json",
                              "--fixture", ROOT / "examples/discovery-replay.json")
-        drafts = []
-        for candidate in ("lead", "alternative"):
-            drafts.append(self.cli("--topic", "index-options", "framing", ROOT / "examples/index-request.json",
-                                   "--from-run", discovery["run_id"], "--candidate", candidate))
-        self.assertNotEqual(drafts[0]["output"]["profile_id"], drafts[1]["output"]["profile_id"])
+        request = self.state / "lead.json"
+        request.write_text(encode({"question": "Does close hedging change implied volatility?",
+                                   "risk": "A risk specific to the lead idea"}), encoding="utf-8")
+        lead = self.cli("--topic", "index-options", "framing", request,
+                        "--from-run", discovery["run_id"], "--candidate", "lead")
+        current_id = lead["output"]["profile_id"]
+        current = profiles.get_profile(self.state, current_id)
+        command = ("--profile", current_id, "--revision", "1", "framing",
+                   "--from-run", discovery["run_id"], "--candidate", "alternative",
+                   "--operation-id", "switch-candidate")
+        alternative = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], alternative["run_id"])
+        conflict = self.cli(*command[:-3], "lead", *command[-2:], success=False)
+        self.assertIn("different framing settings", conflict)
+        drafts = [lead, alternative]
+        self.assertNotEqual(current_id, alternative["output"]["profile_id"])
+        saved = profiles.get_profile(self.state, alternative["output"]["profile_id"])
+        self.assertEqual(saved["original_question"], discovery["output"]["theme"])
+        self.assertEqual(saved["research"]["hypothesis"], saved["discovery"]["idea"]["thesis"])
+        self.assertEqual(saved["research"]["risk"], profiles.get_topic(self.state, "index-options")["defaults"]["risk"])
+        self.assertEqual(profiles.get_profile(self.state, current_id), current)
+        self.assertEqual(len(profiles.list_profiles(self.state)), 2)
         for draft, candidate in zip(drafts, ("lead", "alternative")):
             profile = profiles.get_profile(self.state, draft["output"]["profile_id"])
             self.assertEqual(profile["discovery"]["candidate"], candidate)
@@ -253,8 +330,25 @@ class ProfileTests(unittest.TestCase):
         legacy_selection = ("--from-run", legacy["run_id"], "--candidate", "lead")
         legacy_draft = self.cli("framing", request, *legacy_selection)
         self.assertEqual(legacy_draft["output"]["brief"]["topic_id"], "equity-events")
-        refused = self.cli("--profile", profile_id, "--revision", "1", "framing", *legacy_selection, success=False)
-        self.assertIn("another topic", refused["output"]["error"])
+        command = ("--profile", profile_id, "--revision", "1", "framing", *legacy_selection,
+                   "--operation-id", "switch-discovery-topic")
+        switched = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], switched["run_id"])
+        self.assertEqual(switched["output"]["brief"]["topic_id"], "equity-events")
+        self.assertNotIn(switched["output"]["profile_id"], (profile_id, legacy_draft["output"]["profile_id"]))
+
+        command = ("--profile", profile_id, "--revision", "1", "--topic", "equity-events",
+                   "framing", "--operation-id", "switch-topic")
+        switched_topic = self.cli(*command)
+        self.assertEqual(self.cli(*command)["run_id"], switched_topic["run_id"])
+        self.assertEqual(switched_topic["output"]["brief"]["topic_id"], "equity-events")
+        self.assertNotEqual(switched_topic["output"]["profile_id"], profile_id)
+        old = profiles.get_profile(self.state, profile_id)
+        saved = profiles.get_profile(self.state, switched_topic["output"]["profile_id"])
+        self.assertEqual(saved["original_question"], old["research"]["question"])
+        self.assertIsNone(saved["discovery"])
+        self.assertEqual(saved["research"]["risk"], profiles.get_topic(self.state, "equity-events")["defaults"]["risk"])
+        self.assertEqual(len(profiles.list_profiles(self.state)), 4)
 
     def test_framing_inherits_unregistered_legacy_discovery_context(self):
         context = profiles.legacy_context(ROOT / "profiles/equity-events.json")

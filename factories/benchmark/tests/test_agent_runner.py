@@ -1,5 +1,6 @@
 """Revision-bound agent arms. These checks fail if both arms share one implementation."""
 import json
+from contextlib import closing
 import os
 from pathlib import Path
 import shutil
@@ -14,9 +15,10 @@ from unittest.mock import patch
 FACTORIES = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(FACTORIES))
 
-from benchmark.agent import (ProtocolError, _converse, absolute_adapter, absolute_factories, bound_task,
+from benchmark.agent import (ProtocolError, _converse, _prepare_arm, absolute_adapter, absolute_factories, bound_task,
                              learner_prompt, revision_material, run_attempt, run_case_pair)
 from benchmark.cli import main
+from benchmark.engine import INSTALL_REQUIREMENT
 from kit.store import Journal
 
 
@@ -35,6 +37,25 @@ def _copy_factories(destination):
 
 
 class AgentRunnerTests(unittest.TestCase):
+    def test_prepared_arm_approves_packet_cost_and_preserves_other_requirements(self):
+        task = bound_task(CASE)
+        task["packet"]["round_trip_cost_iv_points"] = "0.375"
+        other = "Verify how to assign observations with missing cohorts."
+        task["packet"]["implementation_requirements"].append(other)
+        with tempfile.TemporaryDirectory() as temp:
+            _prepare_arm(FACTORIES, Path(temp), task)
+            with closing(Journal(Path(temp)).db) as db:
+                row = db.execute("SELECT output FROM runs WHERE action='approve' AND status='ok'").fetchone()
+                brief = json.loads(row[0])["brief"]
+        calculation = brief["test_calculation"]
+        self.assertIn("strictly exceed 0.375 IV points", calculation["threshold"])
+        self.assertIn("using only the training partition", calculation["threshold"])
+        self.assertIn(calculation["threshold"], brief["test"])
+        self.assertIn("descriptive means", calculation["explanation"])
+        self.assertEqual(brief["implementation_requirements"], [other])
+        self.assertIn(other, calculation["open_choices"])
+        self.assertNotIn(INSTALL_REQUIREMENT, calculation["open_choices"])
+
     def test_dot_root_resolves_when_the_process_later_leaves_that_directory(self):
         previous = Path.cwd()
         try:

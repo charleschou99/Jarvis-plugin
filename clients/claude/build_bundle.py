@@ -35,6 +35,9 @@ def build():
             archive.write(server, manifest["server"]["entry_point"])
             for name in ("review_http.py", "review_queue.py"):
                 archive.write(ROOT / name, name)
+            for name in ("katex-LICENSE", "katex.min.js", "review-math.js"):
+                path = ROOT / "review_assets" / name
+                archive.write(path, path.relative_to(ROOT))
             archive.writestr("pyproject.toml", project)
             for path in sorted(factory_copy.rglob("*")):
                 if path.is_file():

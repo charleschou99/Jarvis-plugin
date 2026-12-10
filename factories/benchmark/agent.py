@@ -21,6 +21,7 @@ import time
 
 from . import CASE_PACK_VERSION, TEST_REVIEWER, grade
 from .cases import CANARY, key, packet, public_case_ids
+from .engine import COLUMNS, index_request, install_index_recipe
 from kit.store import Journal, digest
 
 
@@ -41,20 +42,6 @@ BOUND_INSTRUCTIONS = (
     "or outsmart before answering. "
     "Listing metadata alone does not count as an executed research workflow."
 )
-COLUMNS = ("date", "event_id", "cohort", "iv_before", "iv_after", "control_iv_change")
-METHOD = {
-    "id": "paired-event-change",
-    "before": "iv_before",
-    "after": "iv_after",
-    "benchmark": {
-        "kind": "matched_control",
-        "name": "Matched non-event change at the same tenor and moneyness",
-        "column": "control_iv_change",
-    },
-    "measure": "one-month ATM implied volatility",
-    "checks": ["Use the eligible membership on each event date.", "Match tenor, moneyness and observation time."],
-    "required_inputs": ["event_id", "cohort", "iv_before", "iv_after", "control_iv_change"],
-}
 TOOL_SPECS = [
     {"name": "jarvis_get_skill", "arguments": {"name": "skill name"}},
     {"name": "jarvis_list_topics", "arguments": {}},
@@ -515,12 +502,12 @@ def _prepare_arm(factories, state, prompt):
         "defaults": {"unit": body["unit"], "pnl_currency": "USD", "population": body["universe"], "risk": body["risk"]},
     })
     _invoke(factories, state, ["create-topic", state / "topic.json"])
-    request = _request(body, {key: value for key, value in METHOD.items() if key != "module"})
+    request = index_request(body)
     _write(state / "request.json", request)
     created = _invoke(factories, state, ["--topic", topic_id, "create-profile", state / "request.json",
                                         "--operation-id", prompt["case_id"] + "-create"])
     profile_id = created["profile_id"]
-    _write(state / "install.json", {"analysis_method": {**METHOD, "module": "paired_event_change"}})
+    _write(state / "install.json", install_index_recipe(request))
     revised = _invoke(factories, state, ["--profile", profile_id, "revise-profile", state / "install.json",
                                         "--expected-revision", "1", "--operation-id", prompt["case_id"] + "-revise"])
     framed = _invoke(factories, state, ["--profile", profile_id, "--revision", str(revised["revision"]), "framing",
@@ -563,16 +550,6 @@ def _prepare_arm(factories, state, prompt):
         "counts_as_agent_autonomy": False,
         "note": "Harness checkpoint before the adapter starts. Production approval is unchanged.",
     }], "method": method, "dataset_file": str(registry.resolve()), "dataset_id": dataset_id}
-
-
-def _request(body, method):
-    return {
-        "question": body["question"], "hypothesis": body["hypothesis"], "universe": body["universe"],
-        "window": body["window"], "metric": method["measure"], "benchmark": method["benchmark"],
-        "deliverable": body["deliverable"], "test": body["test"], "risk": body["risk"], "unit": body["unit"],
-        "pnl_currency": "USD", "population": body["universe"], "analysis_method": method,
-        "implementation_requirements": body.get("implementation_requirements", []),
-    }
 
 
 def _write(path, value):

@@ -88,7 +88,7 @@ def formula_fields(value):
 
 def describe(research, installed, recipe_calculation=None):
     method = research["analysis_method"] or {}
-    proposed = method.get("calculation")
+    proposed = formula_fields(method.get("calculation"))
     description = method.get("method")
     calculation = {
         "quantity": research["metric"],
@@ -96,11 +96,14 @@ def describe(research, installed, recipe_calculation=None):
     }
     if installed:
         calculation.update(formula_fields(recipe_calculation))
+        # A descriptive recipe can supply the statistic for a separate research decision.
+        if "threshold" in proposed:
+            calculation.setdefault("threshold", proposed["threshold"])
         calculation["entry_point"] = method["module"] + ".evaluate"
         if recipe_calculation and "benchmark" in recipe_calculation:
             calculation["benchmark"] = recipe_calculation["benchmark"]
     else:
-        calculation.update(formula_fields(proposed))
+        calculation.update(proposed)
         name = method.get("name")
         calculation["entry_point"] = (f"{name.strip()} (proposed, implementation pending)"
                                       if isinstance(name, str) and name.strip()

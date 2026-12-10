@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from mcp.server.mcpserver.exceptions import ToolError
+from factories.kit import profiles
 from review_http import LocalHTTPServer
 from review_queue import ReviewQueue
 from server import (ResearchRequest, approval_helpers, jarvis_approve_brief, jarvis_frame_brief,
@@ -205,6 +206,24 @@ class ReviewTest(unittest.TestCase):
         partial = self.frame({"question": "Which measure should we use?"})
         with self.assertRaisesRegex(ToolError, "open questions"):
             jarvis_submit_review(partial["run_id"])
+
+    def test_installed_recipe_shows_research_threshold_in_browser_and_chat(self):
+        threshold = "The training mean must strictly exceed 0.425 IV points in round-trip costs."
+        method = profiles.get_topic(self.state, "index-options")["defaults"]["analysis_method"]
+        request = {**self.original, "analysis_method": {
+            **method, "calculation": {"threshold": threshold}
+        }}
+        with (running(local_review_handler("Researcher")) as port,
+              patch("server.webbrowser.open", return_value=True),
+              patch.dict(os.environ, {"JARVIS_REVIEW_UI_PORT": str(port)})):
+            draft = self.frame(request)
+            status, page = http_call(port, f"/review/{draft['run_id']}")
+        calculation = draft["output"]["brief"]["test_calculation"]
+        self.assertEqual(calculation["threshold"], threshold)
+        self.assertIn("descriptive means", calculation["explanation"])
+        self.assertIn(f"**Threshold** {threshold}", draft["test_markdown"])
+        self.assertEqual(status, 200)
+        self.assertIn(f"<dt>Threshold</dt><dd>{threshold}</dd>", page)
 
     def test_new_profile_revision_supersedes_pending_review_and_reports_open_failure(self):
         first = self.frame()

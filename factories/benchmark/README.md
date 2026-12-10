@@ -45,13 +45,13 @@ python -B -m benchmark compare \
 
 The command runs each tree's `run.py` in its own temporary journal. It exercises profile revision, brief approval, the date split, the holdout gate, training freeze, and the paired-event numbers. It then reruns the candidate and requires the graded numbers to match. Seeded faults — a reversed benchmark sign, a future filing figure, and a blanket refusal on a solvable case — must fail for those reasons.
 
-`baseline/comparison.json` is the output of one run of that command. Reproduce it with the revisions named in the file. Wall-clock seconds and attempt run ids are from the host that produced the file. They are not a portable score and will not match byte for byte.
+The examples write a fresh JSON report to `var/comparison.json`.
 
 ## Agent pairs
 
 Both arms receive the same point-in-time task and tool budget. What differs is the Jarvis revision under test. The public packets and evaluator keys are for regression, not a secret test. Use a trusted adapter that exposes only the supplied session protocol to the model. A working directory is not a sandbox. See [the adapter protocol](ADAPTER.md).
 
-If no model command is configured, every arm is **not run**. A missing run is never stored as a pass. To exercise the path with a local fixture, pass `--execution scripted` and a command that reads the prompt JSON on stdin. `--execution live` is the only label for a real model command. This repository's baseline did not make a live model call.
+If no model command is configured, every arm is **not run**. A missing run is never stored as a pass. To exercise the path with a local fixture, pass `--execution scripted` and a command that reads the prompt JSON on stdin. `--execution live` is the only label for a real model command.
 
 ```shell
 python -B -m benchmark compare \
@@ -64,7 +64,7 @@ python -B -m benchmark compare \
 
 No token or dollar cost is inferred from host time. The ordinary comparison is a single paired schedule, not an estimate of stochastic variability. For repeated independent live schedules on the same commits, run `python -m benchmark.replicates run1.json run2.json` to see the paired outcome counts. Do not select only successful runs.
 
-Free-text reasoning is not declared sound just because the JSON is well formed. Mechanical judgment credit is **provisional**. After a live run use `python -m benchmark.review prepare comparison.json cards.json`. Give only the randomized cards to a reviewer. They rate claim support, the competing explanation and limits to inference, with a note. `python -m benchmark.review score comparison.json cards.json` joins ratings back to the arms without overwriting mechanical failures. The checked-in baseline has no live answers or human ratings.
+Free-text reasoning is not declared sound just because the JSON is well formed. Mechanical judgment credit is **provisional**. After a live run use `python -m benchmark.review prepare comparison.json cards.json`. Give only the randomized cards to a reviewer. They rate claim support, the competing explanation and limits to inference, with a note. `python -m benchmark.review score comparison.json cards.json` joins ratings back to the arms without overwriting mechanical failures.
 
 A new look-ahead error or a fabricated citation is a critical failure. The named seeded faults also block the case they hit.
 

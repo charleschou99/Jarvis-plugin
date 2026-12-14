@@ -1,0 +1,10 @@
+{
+  "desk": "Equity events",
+  "scope": "listed equity event studies",
+  "outside_scope": "outside the listed-equity event desk",
+  "unit": "percentage points",
+  "pnl_currency": "USD",
+  "population": "equities eligible on each event date",
+  "risk": "Overlapping sector moves can obscure event-specific effects.",
+  "recipe": "../recipes/equity-events.json"
+}

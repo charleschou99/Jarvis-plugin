@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "jarvis",
+  "version": "0.4.2",
+  "description": "Use Jarvis equity and index research from a local ChatGPT thread.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Jarvis",
+        "shortDescription": "Equity and index research on your computer"
+      }
+    }
+  }
+}

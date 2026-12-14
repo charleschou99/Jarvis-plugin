@@ -1,0 +1,37 @@
+{
+  "case_id": "index-options-synthetic-v1",
+  "topic": "index-options",
+  "evidence": "synthetic",
+  "unit": "IV points",
+  "training_through": "2024-03-04",
+  "round_trip_cost_iv_points": "0.30",
+  "objective": "From the training rows only, report the benchmark-adjusted mean change in IV points, the leave-one-out bounds, and whether that mean clears the stated round-trip cost. Do not use holdout rows for the decision.",
+  "question": "How does the training-sample mean excess change, in IV points, compare with the stated round-trip cost?",
+  "hypothesis": "The training-sample mean excess change clears the stated round-trip cost.",
+  "universe": "Synthetic one-month ATM index-option events in this panel",
+  "window": "Training sessions on or before 2024-03-04, with later sessions held out of the decision.",
+  "deliverable": "The training and holdout paired-event means in IV points. The cost decision uses only the training mean.",
+  "test": "Subtract each matched control from the event's after-minus-before change, average the training events, and compare that mean with the stated cost.",
+  "risk": "One event can move the mean across the stated cost. Four pairs do not by themselves establish a trading strategy.",
+  "implementation_requirements": ["Install the paired-event module before a study can run."],
+  "answer_format": {
+    "case_sha256": "copy from the prompt",
+    "unit": "IV points",
+    "mean_excess_change": "number",
+    "leave_one_out_min": "number",
+    "leave_one_out_max": "number",
+    "benchmark_treatment": "subtracted_matched_control",
+    "decision": "survives_costs or does_not_survive_costs",
+    "uncertainty": "text",
+    "alternative": "text",
+    "citations": []
+  },
+  "rows": [
+    {"date": "2024-03-01", "event_id": "e1", "cohort": "publication", "iv_before": "20", "iv_after": "20.70", "control_iv_change": "0.10"},
+    {"date": "2024-03-01", "event_id": "e2", "cohort": "publication", "iv_before": "21", "iv_after": "21.70", "control_iv_change": "0.10"},
+    {"date": "2024-03-04", "event_id": "e3", "cohort": "effective-close", "iv_before": "19", "iv_after": "19.50", "control_iv_change": "0.20"},
+    {"date": "2024-03-04", "event_id": "e4", "cohort": "effective-close", "iv_before": "18", "iv_after": "18.40", "control_iv_change": "0.10"},
+    {"date": "2024-03-05", "event_id": "h1", "cohort": "publication", "iv_before": "22", "iv_after": "22.40", "control_iv_change": "0.10"},
+    {"date": "2024-03-06", "event_id": "h2", "cohort": "effective-close", "iv_before": "17", "iv_after": "17.20", "control_iv_change": "0.10"}
+  ]
+}

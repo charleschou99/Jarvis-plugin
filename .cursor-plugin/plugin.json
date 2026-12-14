@@ -1,0 +1,7 @@
+{
+  "name": "jarvis",
+  "displayName": "Jarvis",
+  "description": "Use Jarvis equity and index research from Cursor.",
+  "version": "0.4.2",
+  "mcpServers": "./.mcp.json"
+}

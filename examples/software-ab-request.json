@@ -1,0 +1,18 @@
+{
+  "question": "Does variant B improve conversion compared with variant A?",
+  "hypothesis": "Variant B increases conversion compared with variant A.",
+  "population": "Users assigned to the experiment",
+  "universe": "Experiment participants",
+  "window": "During the experiment",
+  "metric": "conversion rate",
+  "benchmark": {
+    "kind": "control_group",
+    "column": "variant",
+    "control": "A",
+    "treatment": "B"
+  },
+  "test": "Compare conversion rates between treatment B and control A.",
+  "risk": "Assignment and measurement quality can affect interpretation.",
+  "deliverable": "Conversion rates and their difference",
+  "unit": "percentage points"
+}

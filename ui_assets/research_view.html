@@ -1,0 +1,1160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Jarvis Research Evidence</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --paper: #ffffff;
+    --ink: #17243a;
+    --muted: #47566b;
+    --line: #d2ddeb;
+    --accent: #1758cc;
+    --on-accent: #ffffff;
+    --focus: var(--accent);
+    --up: #2563d6;
+    --down: #9f1239;
+    --zero: #47566b;
+    --cost: #9a3412;
+    --soft: #eff6ff;
+    --changed: #e3efff;
+    --shadow: 0 1px 0 rgba(23, 36, 58, 0.05);
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111827;
+      --paper: #182338;
+      --ink: #f1f5ff;
+      --muted: #b9c7dd;
+      --line: #394967;
+      --accent: #8fbcff;
+      --on-accent: #102344;
+      --up: #79aeff;
+      --down: #fda4af;
+      --zero: #b9c7dd;
+      --cost: #fdba74;
+      --soft: #23334f;
+      --changed: #263d63;
+      --shadow: none;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111827;
+    --paper: #182338;
+    --ink: #f1f5ff;
+    --muted: #b9c7dd;
+    --line: #394967;
+    --accent: #8fbcff;
+    --on-accent: #102344;
+    --up: #79aeff;
+    --down: #fda4af;
+    --zero: #b9c7dd;
+    --cost: #fdba74;
+    --soft: #23334f;
+    --changed: #263d63;
+    --shadow: none;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; overflow-x: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+    font-size: 16px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  button, input { font: inherit; color: inherit; }
+  .shell { max-width: 1120px; margin: 0 auto; padding: 20px 16px 36px; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 1.55rem; letter-spacing: -0.02em; line-height: 1.2; }
+  h2 { font-size: 1.05rem; margin-bottom: 8px; }
+  .eyebrow { color: var(--muted); font-size: 0.78rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+  .question { margin-top: 6px; }
+  .badges, .status-row, .tablist, .legend, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .badges, .status-row { margin-top: 12px; }
+  .badge, .pill {
+    display: inline-flex; align-items: center; min-height: 28px; padding: 2px 10px;
+    border-radius: 999px; font-size: 0.75rem; font-weight: 750; letter-spacing: 0.06em;
+    border: 2px solid transparent;
+  }
+  .badge.synthetic { background: #92400e; color: #fff; }
+  .badge.real { background: #065f46; color: #fff; }
+  .badge.training { background: var(--accent); color: var(--on-accent); }
+  .badge.holdout { background: var(--soft); color: var(--accent); border-style: dashed; border-color: var(--accent); }
+  .cost-line { stroke: var(--cost); }
+  .cost-label { fill: var(--cost); }
+  .pill { background: var(--soft); color: var(--ink); letter-spacing: 0; font-weight: 650; }
+  .pill.down { color: var(--down); }
+  .pill.up { color: var(--up); }
+  .preliminary {
+    margin-top: 14px; padding: 12px 14px; border: 2px solid var(--accent); background: var(--soft); color: var(--ink);
+    font-weight: 750;
+  }
+  .card {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px; box-shadow: var(--shadow); margin-top: 14px;
+  }
+  .tablist { margin-top: 16px; }
+  [role="tab"] {
+    background: transparent; border: 1px solid var(--line); border-radius: 999px;
+    padding: 8px 12px; min-height: 44px; cursor: pointer;
+  }
+  [role="tab"][aria-selected="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+  :focus { outline: none; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  [role="tabpanel"] { margin-top: 4px; }
+  .hero { display: grid; gap: 14px; }
+  .delta { display: flex; flex-direction: column; justify-content: center; min-height: 112px; }
+  .delta strong { font-size: 2.4rem; letter-spacing: -0.04em; line-height: 1; }
+  .delta span, .muted { color: var(--muted); }
+  .legend { margin: 8px 0 4px; color: var(--muted); font-size: 0.92rem; }
+  .swatch { width: 18px; height: 0; border-top-width: 3px; border-top-style: solid; display: inline-block; }
+  .swatch.cost { border-top-style: dashed; border-top-color: var(--cost); }
+  .swatch.full { border-top-color: var(--ink); }
+  .swatch.up { border-top-color: var(--up); }
+  .swatch.down { border-top-color: var(--down); }
+  svg { display: block; max-width: 100%; height: auto; color: var(--ink); overflow: hidden; }
+  h1, h2, h3, p, li, button, .pill, .badge, .mono { overflow-wrap: anywhere; }
+  .card, .hero, .delta, td, th { min-width: 0; }
+  svg text { fill: currentColor; font-family: inherit; }
+  .bar.up { fill: var(--up); }
+  .bar.down { fill: var(--down); }
+  .bar.flat { fill: var(--zero); }
+  .chart-point { cursor: pointer; }
+  .chart-hit { fill: transparent; rx: 4px; }
+  .chart-point:hover .chart-hit,
+  .chart-point:focus-visible .chart-hit,
+  .chart-point[aria-pressed="true"] .chart-hit {
+    stroke: var(--focus); stroke-width: 2; vector-effect: non-scaling-stroke;
+  }
+  .chart-point:focus-visible { outline: none; }
+  .chart-detail {
+    margin-top: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--soft); color: var(--ink); font-size: 0.9rem;
+  }
+  .equity { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .dd { fill: var(--down); opacity: 0.35; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.95rem; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+  th { color: var(--muted); font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; }
+  .cell-label { display: none; }
+  tr.changed { background: var(--changed); }
+  .mono { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
+  .citation, .text-button {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+    min-height: 44px; cursor: pointer; text-align: left; color: var(--accent);
+  }
+  .fallback {
+    white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+    font-size: 0.86rem; line-height: 1.5; margin: 0;
+  }
+  .footer { margin-top: 18px; }
+  .warn { color: var(--down); }
+  ul { margin: 8px 0 0; padding-left: 18px; }
+  @media (min-width: 960px) {
+    .hero { grid-template-columns: minmax(0, 1.45fr) minmax(220px, 0.7fr); align-items: stretch; }
+    .shell { padding: 28px 24px 48px; }
+  }
+  @media (max-width: 420px) {
+    .shell { padding: 12px 10px 28px; }
+    h1 { font-size: 1.3rem; }
+    .delta strong { font-size: 2rem; }
+    th, td { padding: 7px 4px; }
+  }
+  @media (max-width: 520px) {
+    thead { display: none; }
+    table, tbody, tr { display: block; width: 100%; }
+    tr { padding: 8px 0 2px; }
+    td {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      width: auto; padding: 3px 0; border-bottom: 0;
+    }
+    .cell-label {
+      display: block; flex: 0 0 46%; color: var(--muted); font-size: 0.72rem;
+      font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+    }
+    .cell-value { flex: 1 1 auto; min-width: 0; text-align: right; overflow-wrap: break-word; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="shell">
+  <p class="eyebrow">Jarvis</p>
+  <h1>Research evidence</h1>
+  <p class="muted" id="host-status" data-host-status="waiting" role="status" aria-live="polite">Waiting for a verified study record.</p>
+</div>
+<script>
+const PROTOCOL = "2026-01-26";
+const CALL_WAIT_MS = 2500;
+const embedded = window.parent !== window;
+let rpcId = 1;
+let initialized = false;
+let lastSize = "";
+let resultTimer = 0;
+let renderCount = 0;
+const pending = new Map();
+
+function esc(value) {
+  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[ch]);
+}
+
+function cellText(cell) {
+  if (cell == null) return "Missing / N/A";
+  if (typeof cell === "string") return cell;
+  if (typeof cell === "number" && Number.isFinite(cell)) return String(cell);
+  if (typeof cell === "boolean") return cell ? "true" : "false";
+  return "Missing / N/A";
+}
+
+function finite(value) {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string" || !/^[+-]?(?:\d+\.\d+|\d+)$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function clipChars(value, max) {
+  const chars = Array.from(String(value == null ? "" : value));
+  if (chars.length <= max) return chars.join("");
+  return chars.slice(0, Math.max(1, max - 1)).join("") + "…";
+}
+
+function domId(prefix, value) {
+  let safe = "";
+  const raw = String(value);
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index);
+    const ok = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 45 || code === 95;
+    safe += ok ? raw[index] : "-" + code.toString(16) + "-";
+  }
+  return prefix + (safe || "view");
+}
+
+function post(message) {
+  if (embedded) window.parent.postMessage(message, "*");
+}
+
+function reply(id, result, error) {
+  const message = {jsonrpc: "2.0", id};
+  if (error) message.error = error;
+  else message.result = result == null ? {} : result;
+  post(message);
+}
+
+function notifySize() {
+  if (!initialized) return;
+  // The document's scrollHeight includes the old iframe height after a tab shrinks.
+  const height = Math.ceil(document.body.getBoundingClientRect().height);
+  const width = Math.ceil(document.documentElement.clientWidth);
+  const key = width + "x" + height;
+  if (key === lastSize) return;
+  lastSize = key;
+  post({jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {width, height}});
+}
+
+function toolErrorText(params) {
+  const blocks = params && Array.isArray(params.content) ? params.content : [];
+  const lines = [];
+  blocks.forEach((block) => {
+    if (block && typeof block.text === "string" && block.text.trim()) lines.push(block.text.trim());
+  });
+  return lines.join(" ");
+}
+
+function showHostStatus(kind, title, detail) {
+  const root = document.getElementById("app");
+  const keep = root.querySelector('[role="tablist"]');
+  let status = document.getElementById("host-status");
+  let more = document.getElementById("host-status-detail");
+  if (!keep) {
+    root.replaceChildren();
+    const eyebrow = document.createElement("p");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = "Jarvis";
+    const heading = document.createElement("h1");
+    heading.textContent = "Research evidence";
+    status = document.createElement("p");
+    status.id = "host-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    more = document.createElement("p");
+    more.id = "host-status-detail";
+    more.className = "muted";
+    root.append(eyebrow, heading, status, more);
+  } else if (!status) {
+    status = document.createElement("p");
+    status.id = "host-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    more = document.createElement("p");
+    more.id = "host-status-detail";
+    more.className = "muted";
+    root.insertBefore(status, root.firstChild);
+    status.insertAdjacentElement("afterend", more);
+  }
+  status.className = kind === "waiting" ? "muted" : "warn";
+  status.dataset.hostStatus = kind;
+  status.textContent = title;
+  if (more) more.textContent = detail || "";
+  document.documentElement.dataset.viewState = kind;
+  notifySize();
+}
+
+function armResultTimer() {
+  clearTimeout(resultTimer);
+  resultTimer = setTimeout(() => {
+    if (document.documentElement.dataset.viewState === "ready") return;
+    showHostStatus("timeout", "The host did not return a tool result.", "");
+  }, CALL_WAIT_MS);
+}
+
+function sendInitialize() {
+  const id = rpcId++;
+  pending.set(id, (message) => {
+    if (message.error || !message.result || typeof message.result !== "object") {
+      const detail = message.error && message.error.message ? message.error.message : "";
+      showHostStatus("error", "The host did not complete initialization.", detail);
+      return;
+    }
+    finishInitialize(message.result);
+  });
+  post({
+    jsonrpc: "2.0",
+    id,
+    method: "ui/initialize",
+    params: {
+      protocolVersion: PROTOCOL,
+      appInfo: {name: "Jarvis Research Evidence", version: "0.6.2"},
+      appCapabilities: {}
+    }
+  });
+}
+
+function finishInitialize(result) {
+  if (initialized) return;
+  initialized = true;
+  applyHost(result && result.hostContext);
+  post({jsonrpc: "2.0", method: "ui/notifications/initialized"});
+  notifySize();
+}
+
+function applyHost(context) {
+  if (!context || typeof context !== "object") return;
+  if (context.theme === "dark" || context.theme === "light") {
+    document.documentElement.setAttribute("data-theme", context.theme);
+  }
+  const variables = context.styles && context.styles.variables;
+  if (!variables || typeof variables !== "object") return;
+  Object.keys(variables).forEach((key) => {
+    const value = variables[key];
+    if (!/^--[a-zA-Z0-9-]+$/.test(key)) return;
+    if (typeof value !== "string" || value.length > 80 || !/^[#a-zA-Z0-9 .,()%+-]+$/.test(value)) return;
+    document.documentElement.style.setProperty(key, value);
+  });
+}
+
+function extractPayload(params) {
+  if (!params || typeof params !== "object") return null;
+  if (params.view_spec || params.openui_lang || params.selected_view) return params;
+  if (params.structuredContent && typeof params.structuredContent === "object") return params.structuredContent;
+  const content = Array.isArray(params.content) ? params.content : [];
+  for (const block of content) {
+    if (block && typeof block.text === "string") {
+      try {
+        const parsed = JSON.parse(block.text);
+        if (parsed && typeof parsed === "object") return parsed;
+      } catch (error) { /* The next block may still be JSON. */ }
+    }
+  }
+  return null;
+}
+
+/* @openuidev/lang-core 0.4.1, parse (esbuild 0.25.12)
+The MIT License (MIT)
+
+Copyright (c) 2011-2024 Thesys Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+*/
+var OpenUI=(()=>{var T=Object.defineProperty;var re=Object.getOwnPropertyDescriptor;var ie=Object.getOwnPropertyNames;var oe=Object.prototype.hasOwnProperty;var se=(e,n)=>{for(var t in n)T(e,t,{get:n[t],enumerable:!0})},ae=(e,n,t,r)=>{if(n&&typeof n=="object"||typeof n=="function")for(let i of ie(n))!oe.call(e,i)&&i!==t&&T(e,i,{get:()=>n[i],enumerable:!(r=re(n,i))||r.enumerable});return e};var ue=e=>ae(T({},"__esModule",{value:!0}),e);var Le={};se(Le,{parse:()=>X});var Qe=Symbol.for("@openuidev/lang-core/telemetry/v1");function _(e,n){if(!n||e==null)return;if(!n.includes("."))return e[n];let t=e;for(let r of n.split(".")){if(t==null)return;t=t[r]}return t}function m(e){if(typeof e=="number")return e;if(typeof e=="string"){let n=Number(e);return isNaN(n)?0:n}return typeof e=="boolean"&&e?1:0}var ce={Count:{name:"Count",signature:"Count(array) \u2192 number",description:"Returns array length",fn:e=>Array.isArray(e)?e.length:0},First:{name:"First",signature:"First(array) \u2192 element",description:"Returns first element of array",fn:e=>Array.isArray(e)?e[0]??null:null},Last:{name:"Last",signature:"Last(array) \u2192 element",description:"Returns last element of array",fn:e=>Array.isArray(e)?e[e.length-1]??null:null},Sum:{name:"Sum",signature:"Sum(numbers[]) \u2192 number",description:"Sum of numeric array",fn:e=>Array.isArray(e)?e.reduce((n,t)=>n+m(t),0):0},Avg:{name:"Avg",signature:"Avg(numbers[]) \u2192 number",description:"Average of numeric array",fn:e=>Array.isArray(e)&&e.length?e.reduce((n,t)=>n+m(t),0)/e.length:0},Min:{name:"Min",signature:"Min(numbers[]) \u2192 number",description:"Minimum value in array",fn:e=>Array.isArray(e)&&e.length?e.reduce((n,t)=>Math.min(n,m(t)),m(e[0])):0},Max:{name:"Max",signature:"Max(numbers[]) \u2192 number",description:"Maximum value in array",fn:e=>Array.isArray(e)&&e.length?e.reduce((n,t)=>Math.max(n,m(t)),m(e[0])):0},Sort:{name:"Sort",signature:"Sort(array, field, direction?) \u2192 sorted array",description:'Sort array by field. Direction: "asc" (default) or "desc"',fn:(e,n,t)=>{if(!Array.isArray(e))return e;let r=String(n??""),i=String(t??"asc")==="desc";return[...e].sort((o,a)=>{let s=r?_(o,r):o,l=r?_(a,r):a,c=typeof s=="number"||typeof s=="string"&&!isNaN(Number(s))&&s!=="",p=typeof l=="number"||typeof l=="string"&&!isNaN(Number(l))&&l!=="";if(c&&p){let u=m(s)-m(l);return i?-u:u}let d=String(s??"").localeCompare(String(l??""));return i?-d:d})}},Filter:{name:"Filter",signature:'Filter(array, field, operator: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains", value) \u2192 filtered array',description:"Filter array by field value",fn:(e,n,t,r)=>{if(!Array.isArray(e))return[];let i=String(n??""),o=String(t??"==");return e.filter(a=>{let s=i?_(a,i):a;switch(o){case"==":return s==r;case"!=":return s!=r;case">":return m(s)>m(r);case"<":return m(s)<m(r);case">=":return m(s)>=m(r);case"<=":return m(s)<=m(r);case"contains":return String(s??"").includes(String(r??""));default:return!1}})}},Round:{name:"Round",signature:"Round(number, decimals?) \u2192 number",description:"Round to N decimal places (default 0)",fn:(e,n)=>{let t=m(e),r=n!=null?m(n):0,i=Math.pow(10,r);return Math.round(t*i)/i}},Abs:{name:"Abs",signature:"Abs(number) \u2192 number",description:"Absolute value",fn:e=>Math.abs(m(e))},Floor:{name:"Floor",signature:"Floor(number) \u2192 number",description:"Round down to nearest integer",fn:e=>Math.floor(m(e))},Ceil:{name:"Ceil",signature:"Ceil(number) \u2192 number",description:"Round up to nearest integer",fn:e=>Math.ceil(m(e))}},V=new Set(["Each"]);var le={Run:"run",ToAssistant:"continue_conversation",OpenUrl:"open_url",Set:"set",Reset:"reset"},fe=new Set(["Action",...Object.keys(le)]),pe=new Set([...Object.keys(ce),...V,...fe]);function A(e){return pe.has(e)}var b={Query:"Query",Mutation:"Mutation"};function R(e){return e in b}function j(e){if(!e||typeof e!="object"||Array.isArray(e))return!1;let n=e;return n.type==="element"&&typeof n.typeName=="string"&&typeof n.props=="object"&&n.props!==null&&typeof n.partial=="boolean"}function me(e){switch(e.k){case"StateRef":case"RuntimeRef":case"BinOp":case"UnaryOp":case"Ternary":case"Member":case"Index":case"Assign":return!0;default:return!1}}var de=new Set(["Comp","Ref","StateRef","RuntimeRef","BinOp","UnaryOp","Ternary","Member","Index","Assign","Str","Num","Bool","Null","Arr","Obj","Ph"]);function M(e){return!e||typeof e!="object"||Array.isArray(e)?!1:de.has(e.k)}function he(e,n){let t=r=>{switch(n(r),r.k){case"Comp":r.args.forEach(t),Object.values(r.mappedProps??{}).forEach(t);break;case"Arr":r.els.forEach(t);break;case"Obj":r.entries.forEach(([,i])=>t(i));break;case"BinOp":t(r.left),t(r.right);break;case"UnaryOp":t(r.operand);break;case"Ternary":t(r.cond),t(r.then),t(r.else);break;case"Member":t(r.obj);break;case"Index":t(r.obj),t(r.index);break;case"Assign":t(r.value);break}};t(e)}var ge=1,U=2,x=3,E=4,$=5,I=6,O=7,F=8,ye=9;function be(e){let n=0,t=()=>e[n]??{t:13},r=()=>{let u=t();return n++,u},i=u=>{t().t===u&&n++};function o(u){switch(u.t){case 34:return ge;case 32:return U;case 31:return x;case 25:case 26:return E;case 27:case 28:case 29:case 30:return $;case 20:case 21:return I;case 22:case 23:case 24:return O;case 19:case 3:return ye;default:return 0}}function a(u=0){let f=s();for(;o(t())>u;)f=l(f);return f}function s(){let u=t();if(u.t===14)return r(),{k:"Str",v:u.v};if(u.t===15)return r(),{k:"Num",v:u.v};if(u.t===10)return r(),{k:"Bool",v:!0};if(u.t===11)return r(),{k:"Bool",v:!1};if(u.t===12)return r(),{k:"Null"};if(u.t===3)return p();if(u.t===5)return d();if(u.t===18){let f=u.v;return r(),t().t===9?(r(),{k:"Assign",target:f,value:a(0)}):{k:"StateRef",n:f}}if(u.t===17){let f=u.v;return e[n+1]?.t===1&&(!A(f)||f==="Action")?c():(r(),{k:"Ref",n:f})}if(u.t===35)return e[n+1]?.t===1?c():(r(),{k:"Ref",n:u.v});if(u.t===16)return r(),{k:"Ref",n:u.v};if(u.t===33)return r(),{k:"UnaryOp",op:"!",operand:a(F)};if(u.t===21)return r(),{k:"UnaryOp",op:"-",operand:a(F)};if(u.t===1){r();let f=a(0);return i(2),f}return r(),{k:"Null"}}function l(u){let f=t();if(f.t===20)return r(),{k:"BinOp",op:"+",left:u,right:a(I)};if(f.t===21)return r(),{k:"BinOp",op:"-",left:u,right:a(I)};if(f.t===22)return r(),{k:"BinOp",op:"*",left:u,right:a(O)};if(f.t===23)return r(),{k:"BinOp",op:"/",left:u,right:a(O)};if(f.t===24)return r(),{k:"BinOp",op:"%",left:u,right:a(O)};if(f.t===25)return r(),{k:"BinOp",op:"==",left:u,right:a(E)};if(f.t===26)return r(),{k:"BinOp",op:"!=",left:u,right:a(E)};if(f.t===27)return r(),{k:"BinOp",op:">",left:u,right:a($)};if(f.t===28)return r(),{k:"BinOp",op:"<",left:u,right:a($)};if(f.t===29)return r(),{k:"BinOp",op:">=",left:u,right:a($)};if(f.t===30)return r(),{k:"BinOp",op:"<=",left:u,right:a($)};if(f.t===31)return r(),{k:"BinOp",op:"&&",left:u,right:a(x)};if(f.t===32)return r(),{k:"BinOp",op:"||",left:u,right:a(U)};if(f.t===34){r();let h=a(0);return i(8),{k:"Ternary",cond:u,then:h,else:a(0)}}if(f.t===19){r();let h=t();return{k:"Member",obj:u,field:h.t===16||h.t===17||h.t===14||h.t===15?(r(),String(h.v)):h.t===18?(r(),h.v.replace(/^\$/,"")):(r(),"?")}}if(f.t===3){r();let h=a(0);return i(4),{k:"Index",obj:u,index:h}}return u}function c(){let u=t().v;r(),i(1);let f=[];for(;t().t!==2&&t().t!==13;)f.push(a(0)),t().t===7&&r();return i(2),{k:"Comp",name:u,args:f}}function p(){r();let u=[];for(;t().t!==4&&t().t!==13;)u.push(a(0)),t().t===7&&r();return i(4),{k:"Arr",els:u}}function d(){r();let u=[];for(;t().t!==6&&t().t!==13;){let f=t(),h=f.t===16||f.t===14||f.t===17||f.t===15?(r(),String(f.v)):f.t===18?(r(),f.v.replace(/^\$/,"")):(r(),"?");i(8),u.push([h,a(0)]),t().t===7&&r()}return i(6),{k:"Obj",entries:u}}return a(0)}function Se(e){let n=[],t=0,r=e.length;for(;t<r;){for(;t<r&&(e[t]===" "||e[t]==="	"||e[t]==="\r");)t++;if(t>=r)break;let i=e[t];if(i===`
+`){n.push({t:0}),t++;continue}if(i==="("){n.push({t:1}),t++;continue}if(i===")"){n.push({t:2}),t++;continue}if(i==="["){n.push({t:3}),t++;continue}if(i==="]"){n.push({t:4}),t++;continue}if(i==="{"){n.push({t:5}),t++;continue}if(i==="}"){n.push({t:6}),t++;continue}if(i===","){n.push({t:7}),t++;continue}if(i===":"){n.push({t:8}),t++;continue}if(i==="="){t+1<r&&e[t+1]==="="?(n.push({t:25}),t+=2):(n.push({t:9}),t++);continue}if(i==="!"){t+1<r&&e[t+1]==="="?(n.push({t:26}),t+=2):(n.push({t:33}),t++);continue}if(i===">"){t+1<r&&e[t+1]==="="?(n.push({t:29}),t+=2):(n.push({t:27}),t++);continue}if(i==="<"){t+1<r&&e[t+1]==="="?(n.push({t:30}),t+=2):(n.push({t:28}),t++);continue}if(i==="&"){t+1<r&&e[t+1]==="&"?(n.push({t:31}),t+=2):(n.push({t:31}),t++);continue}if(i==="|"){t+1<r&&e[t+1]==="|"?(n.push({t:32}),t+=2):(n.push({t:32}),t++);continue}if(i==="."){n.push({t:19}),t++;continue}if(i==="?"){n.push({t:34}),t++;continue}if(i==="+"){n.push({t:20}),t++;continue}if(i==="*"){n.push({t:22}),t++;continue}if(i==="/"){n.push({t:23}),t++;continue}if(i==="%"){n.push({t:24}),t++;continue}if(i==='"'){let s=t;t++;let l=!1;for(;t<r;)if(e[t]==="\\")t+=2;else if(e[t]==='"'){t++,l=!0;break}else t++;let c=e.slice(s,t);try{let p=l?c:c+'"';n.push({t:14,v:JSON.parse(p)})}catch{let p=c.replace(/^"|"$/g,"");n.push({t:14,v:p})}continue}if(i==="'"){t++;let s="";for(;t<r;)if(e[t]==="\\"){if(t++,t<r){let l=e[t];l==="'"?s+="'":l==="\\"?s+="\\":l==="n"?s+=`
+`:l==="t"?s+="	":s+=l,t++}}else if(e[t]==="'"){t++;break}else s+=e[t],t++;n.push({t:14,v:s});continue}if(i==="-"){let s=n.length>0?n[n.length-1]:null;if(!(!(s!=null&&(s.t===15||s.t===14||s.t===16||s.t===17||s.t===2||s.t===4||s.t===10||s.t===11||s.t===12||s.t===18||s.t===35))&&t+1<r&&e[t+1]>="0"&&e[t+1]<="9")){n.push({t:21}),t++;continue}}let o=i>="0"&&i<="9",a=i==="-"&&t+1<r&&e[t+1]>="0"&&e[t+1]<="9";if(o||a){let s=t;for(e[t]==="-"&&t++;t<r&&e[t]>="0"&&e[t]<="9";)t++;if(t<r&&e[t]==="."&&t+1<r&&e[t+1]>="0"&&e[t+1]<="9")for(t++;t<r&&e[t]>="0"&&e[t]<="9";)t++;if(t<r&&(e[t]==="e"||e[t]==="E"))for(t++,t<r&&(e[t]==="+"||e[t]==="-")&&t++;t<r&&e[t]>="0"&&e[t]<="9";)t++;n.push({t:15,v:+e.slice(s,t)});continue}if(i==="$"&&t+1<r&&(e[t+1]>="a"&&e[t+1]<="z"||e[t+1]>="A"&&e[t+1]<="Z"||e[t+1]==="_")){let s=t;for(t++;t<r&&(e[t]>="a"&&e[t]<="z"||e[t]>="A"&&e[t]<="Z"||e[t]>="0"&&e[t]<="9"||e[t]==="_");)t++;n.push({t:18,v:e.slice(s,t)});continue}if(i>="a"&&i<="z"||i>="A"&&i<="Z"||i==="_"){let s=t;for(;t<r&&(e[t]>="a"&&e[t]<="z"||e[t]>="A"&&e[t]<="Z"||e[t]>="0"&&e[t]<="9"||e[t]==="_");)t++;let l=e.slice(s,t);if(l==="true"){n.push({t:10});continue}if(l==="false"){n.push({t:11});continue}if(l==="null"){n.push({t:12});continue}let c=i>="A"&&i<="Z"?17:16;n.push({t:c,v:l});continue}if(i==="@"&&t+1<r&&(e[t+1]>="a"&&e[t+1]<="z"||e[t+1]>="A"&&e[t+1]<="Z"||e[t+1]==="_")){t++;let s=t;for(;t<r&&(e[t]>="a"&&e[t]<="z"||e[t]>="A"&&e[t]<="Z"||e[t]>="0"&&e[t]<="9"||e[t]==="_");)t++;n.push({t:35,v:e.slice(s,t)});continue}t++}return n.push({t:13}),n}var ve=["string","number","boolean"],$e={},Ae=[];function P(e){return Array.isArray(e)?"array":typeof e}function z(e){return typeof e.$ref=="string"?e.$ref.split("/").pop():void 0}function K(e){return"$ref"in e||"anyOf"in e||"oneOf"in e||"allOf"in e}function Y(e){if(Array.isArray(e.enum))return{enumValues:e.enum};if("const"in e)return{enumValues:[e.const]};switch(e.type){case"string":return{expectedType:"string"};case"number":case"integer":return{expectedType:"number"};case"boolean":return{expectedType:"boolean"};default:return{}}}function B(e){if(!(!e||typeof e!="object"||Array.isArray(e)))return e.default}function we(e){if(!e||typeof e!="object"||Array.isArray(e))return;let n=e,t=z(n);if(t)return t;let r=Y(n);return r.enumValues?r.enumValues.map(i=>JSON.stringify(i)).join("|"):r.expectedType?r.expectedType:typeof n.type=="string"?n.type:void 0}function Oe(e,n){return`${e}(${n.map(t=>{let r=we(t.schema),i=t.required?`${t.name}*`:t.name;return r?`${i}: ${r}`:i}).join(", ")})`}function ke(e,n){let t=typeof e;return n.enumValues?!ve.includes(t)||n.enumValues.includes(e)?null:{expected:`one of [${n.enumValues.map(r=>JSON.stringify(r)).join(", ")}]`,actual:JSON.stringify(e)}:n.expectedType&&n.expectedType!==t?{expected:n.expectedType,actual:P(e)}:null}function Re(e,n,t){switch(t.code){case"type-mismatch":return`field "${n}" expects ${t.expected} but got ${t.actual}`;case"missing-required":return`missing required field "${n}"${t.signature?` \u2014 signature: ${t.signature}`:""}`;case"null-required":return`required field "${n}" cannot be null${t.signature?` \u2014 signature: ${t.signature}`:""}`;case"unknown-component":return`Unknown component "${e}" \u2014 not found in catalog or builtins${t.available?.length?`. Available components: ${t.available.join(", ")}`:""}`;case"inline-reserved":return`${e}() must be declared as a top-level statement, not used inline as a value`;case"excess-args":return`${e} takes ${t.declared} arg(s), got ${t.got} (${t.got-t.declared} excess dropped)`}}function y(e,n,t,r){e.errors.push({code:r.code,component:n,path:t,message:Re(n,t,r),statementId:e.currentStatementId})}function W(e,n,t,r){return r!==void 0?(e[n]=r,!1):t?!0:(delete e[n],!1)}function je(e,n,t,r,i){return K(n)?!1:typeof n.type=="string"||Array.isArray(n.enum)||"const"in n?(y(i,t,r,{code:"type-mismatch",expected:typeof n.type=="string"?n.type:"a literal value",actual:`component "${e.typeName}"`}),!0):!1}function G(e){return(e.anyOf??e.oneOf??[e]).map(z)}function Te(e,n){let t=G(e);return t.length>0&&t.every(r=>r!==void 0&&n.cat?.has(r))}function _e(e,n,t,r,i){if(typeof e!="object"||Array.isArray(e))return y(i,t,r,{code:"type-mismatch",expected:"object",actual:P(e)}),!0;let o=e,a=n.properties&&typeof n.properties=="object"?n.properties:$e,s=Array.isArray(n.required)?n.required:Ae,l=!1;if(!i.partial)for(let c of s){let p=c in o;if(!p||o[c]==null){let d=B(a[c]);if(d!==void 0){o[c]=d;continue}y(i,t,`${r}/${c}`,{code:p?"null-required":"missing-required"}),l=!0}}for(let c of Object.keys(a))if(c in o){let p=a[c];q(o[c],p,t,`${r}/${c}`,i)&&W(o,c,s.includes(c),B(p))&&(l=!0)}return l}function Ee(e,n,t,r,i){if(!Array.isArray(e))return y(i,t,r,{code:"type-mismatch",expected:"array",actual:P(e)}),!0;let o=n.items;if(!o||typeof o!="object"||Array.isArray(o))return!1;let a;for(let s=0;s<e.length;s++)q(e[s],o,t,`${r}/${s}`,i)&&(a??=[]).push(s);if(a)for(let s=a.length-1;s>=0;s--)e.splice(a[s],1);return!1}function Ie(e,n,t,r,i){let o=Y(n);if(o.expectedType==null&&o.enumValues==null||o.enumValues&&i.partial)return!1;let a=ke(e,o);return a?(y(i,t,r,{code:"type-mismatch",...a}),!0):!1}function q(e,n,t,r,i){if(!n||typeof n!="object"||Array.isArray(n))return!1;let o=n;if(e==null||M(e))return!1;if(j(e))return je(e,o,t,r,i);if(K(o))return Te(o,i)?(y(i,t,r,{code:"type-mismatch",expected:G(o).join(" | "),actual:Array.isArray(e)?"array":typeof e=="object"?"plain object":typeof e}),!0):!1;let a=o.type;return a==="object"?_e(e,o,t,r,i):a==="array"?Ee(e,o,t,r,i):Ie(e,o,t,r,i)}function k(e){return e==null||typeof e!="object"?!1:M(e)?!0:Array.isArray(e)?e.some(k):j(e)?Object.values(e.props).some(k):Object.values(e).some(k)}function H(e,n,t){if(n.visited.has(e))return n.unres.push(e),t==="expr"?{k:"Ph",n:e}:null;if(!n.syms.has(e))return n.unres.push(e),t==="expr"?{k:"Ph",n:e}:null;let r=n.syms.get(e);if(n.unreached?.delete(e),r.k==="Comp"&&R(r.name))return{k:"RuntimeRef",n:e,refType:r.name===b.Mutation?"mutation":"query"};n.visited.add(e);let i=n.currentStatementId;n.currentStatementId=e;try{let o=t==="value"?v(r,n):N(r,n);return t==="value"&&j(o)&&(o.statementId=e),o}finally{n.currentStatementId=i,n.visited.delete(e)}}function J(e,n,t){if(!V.has(e.name)||e.args.length<3)return null;let r=e.args[1],i=r.k==="Ref"?r.n:r.k==="Str"?r.v:null;if(!i)return null;let o=new Set(t);o.add(i);let a=e.args.map((s,l)=>l===1?s:g(s,n,o));return{...e,args:a}}function g(e,n,t){switch(e.k){case"Ref":return t.has(e.n)?e:H(e.n,n,"expr");case"Ph":return e;case"Comp":{let r=J(e,n,t);if(r)return r;let i=e.args.map(a=>g(a,n,t));if(A(e.name)||R(e.name))return{...e,args:i};let o=n.cat?.get(e.name);if(o){let a={};for(let s=0;s<o.params.length&&s<i.length;s++)a[o.params[s].name]=i[s];return{...e,args:i,mappedProps:a}}return y(n,e.name,"",{code:"unknown-component",available:n.cat&&[...n.cat.keys()]}),{...e,args:i}}case"Arr":return{...e,els:e.els.map(r=>g(r,n,t))};case"Obj":return{...e,entries:e.entries.map(([r,i])=>[r,g(i,n,t)])};case"BinOp":return{...e,left:g(e.left,n,t),right:g(e.right,n,t)};case"UnaryOp":return{...e,operand:g(e.operand,n,t)};case"Ternary":return{...e,cond:g(e.cond,n,t),then:g(e.then,n,t),else:g(e.else,n,t)};case"Member":return{...e,obj:g(e.obj,n,t)};case"Index":return{...e,obj:g(e.obj,n,t),index:g(e.index,n,t)};case"Assign":return{...e,value:g(e.value,n,t)};default:return e}}function N(e,n){return g(e,n,new Set)}function v(e,n){switch(e.k){case"Ref":return H(e.n,n,"value");case"Str":return e.v;case"Num":return e.v;case"Bool":return e.v;case"Null":return null;case"Ph":return null;case"Arr":{let t=[];for(let r of e.els){if(r.k==="Ph")continue;let i=v(r,n);i===null&&(r.k==="Comp"||r.k==="Ref")||t.push(i)}return t}case"Obj":{let t={};for(let[r,i]of e.entries)t[r]=v(i,n);return t}case"Comp":{let{name:t,args:r}=e;if(A(t)){let s=J(e,n,new Set);return s||{...e,args:r.map(l=>N(l,n))}}if(R(t))return y(n,t,"",{code:"inline-reserved"}),null;let i=n.cat?.get(t),o={};if(i){let s=!1;for(let c=0;c<i.params.length&&c<r.length;c++){let p=i.params[c],d=v(r[c],n);o[p.name]=d,p.schema!==void 0&&q(d,p.schema,t,`/${p.name}`,n)&&W(o,p.name,p.required,p.defaultValue)&&(s=!0)}r.length>i.params.length&&y(n,t,"",{code:"excess-args",declared:i.params.length,got:r.length});let l=i.params.filter(c=>c.required&&(!(c.name in o)||o[c.name]===null));if(l.length){let c=l.filter(p=>p.defaultValue!==void 0?(o[p.name]=p.defaultValue,!1):!0);if(c.length){for(let p of c)y(n,t,`/${p.name}`,{code:p.name in o?"null-required":"missing-required",signature:Oe(t,i.params)});return null}}if(s)return null}else if(!A(t)&&!R(t))return y(n,t,"",{code:"unknown-component",available:n.cat&&[...n.cat.keys()]}),null;let a=Object.values(o).some(s=>k(s));return{type:"element",typeName:t,props:o,partial:n.partial,hasDynamicProps:a}}default:return me(e)?N(e,n):e}}function Ne(e){let n=[],t=!1,r=!1;for(let o=0;o<e.length;o++){let a=e[o];if(r){r=!1;continue}if(a==="\\"&&t){r=!0;continue}if(t){a===t&&(t=!1);continue}if(a==='"'||a==="'"){t=a;continue}a==="("||a==="["||a==="{"?n.push(a):(a===")"&&n[n.length-1]==="("||a==="]"&&n[n.length-1]==="["||a==="}"&&n[n.length-1]==="{")&&n.pop()}if(!(t||n.length>0))return{text:e,wasIncomplete:!1};let i=e;t&&(r&&(i+="\\"),i+=t);for(let o=n.length-1;o>=0;o--)i+=n[o]==="("?")":n[o]==="["?"]":"}";return{text:i,wasIncomplete:!0}}function Ce(e){let n=[],t=0;for(;t<e.length;){for(;t<e.length&&e[t].t===0;)t++;if(t>=e.length||e[t].t===13)break;let r=e[t];if(r.t!==16&&r.t!==17&&r.t!==18){for(;t<e.length&&e[t].t!==0&&e[t].t!==13;)t++;continue}let i=r.v,o=r.t;if(t++,t>=e.length||e[t].t!==9){for(;t<e.length&&e[t].t!==0&&e[t].t!==13;)t++;continue}t++;let a=[],s=0,l=0;for(;t<e.length&&e[t].t!==13;){let c=e[t].t;if(c===0&&s<=0&&l<=0){let p=t+1;for(;p<e.length&&e[p].t===0;)p++;let d=p<e.length?e[p].t:13;if(d===34||d===8&&l>0){t++;continue}break}if(c===0){t++;continue}c===1||c===3||c===5?s++:(c===2||c===4||c===6)&&s>0?s--:c===34&&s===0?l++:c===8&&s===0&&l>0&&l--,a.push(e[t++])}a.length&&n.push({id:i,idTokenType:o,tokens:a})}return n}function C(e=!0){return{root:null,meta:{incomplete:e,unresolved:[],orphaned:[],statementCount:0,errors:[]},stateDeclarations:{},queryStatements:[],mutationStatements:[]}}function Z(e){if(!M(e))return[];let n=new Set;return he(e,t=>{t.k==="StateRef"&&n.add(t.n)}),[...n]}function Me(e,n){if(n.k==="Comp"&&n.name===b.Query){let t=Z(n.args[1]);return{kind:"query",id:e.id,call:{callee:b.Query,args:n.args},expr:n,deps:t.length>0?t:void 0}}return n.k==="Comp"&&n.name===b.Mutation?{kind:"mutation",id:e.id,call:{callee:b.Mutation,args:n.args},expr:n}:e.idTokenType===18?{kind:"state",id:e.id,init:n}:{kind:"value",id:e.id,expr:n}}function Pe(e,n){let t={},r=[],i=[];for(let o of e)switch(o.kind){case"state":t[o.id]=v(o.init,n);break;case"query":r.push({statementId:o.id,toolAST:o.call.args[0]??null,argsAST:o.call.args[1]??null,defaultsAST:o.call.args[2]??null,refreshAST:o.call.args[3]??null,deps:o.deps,complete:!0});break;case"mutation":i.push({statementId:o.id,toolAST:o.call.args[0]??null,argsAST:o.call.args[1]??null});break}for(let o of e){let a=o.kind==="state"?[o.init]:o.kind==="value"?[o.expr]:o.kind==="query"||o.kind==="mutation"?o.call.args:[];for(let s of a)for(let l of Z(s))l in t||(t[l]=null)}return{stateDeclarations:t,queryStatements:r,mutationStatements:i}}var L="root";function D(e){return e.kind==="value"&&e.expr.k==="Comp"&&!A(e.expr.name)&&e.expr.name!==b.Query&&e.expr.name!==b.Mutation}function qe(e,n,t,r){if(e.has(L))return L;if(r&&e.has(r))return r;let i=r?n.find(o=>D(o)&&o.expr.name===r):void 0;return i?i.id:n.find(D)?.id??t}function Ue(e,n,t,r,i,o,a){let s=qe(e,n,t,a);if(!e.has(s))return C(r);let l=new Map;for(let[w,S]of e)l.set(w,S.kind==="state"?S.init:S.expr);let c=[],p=[],d=new Set;for(let[w,S]of e)w!==s&&(S.kind==="state"||S.kind==="query"||S.kind==="mutation"||d.add(w));let u={syms:l,cat:o,errors:p,unres:c,visited:new Set,partial:r,currentStatementId:s,unreached:d},f=v(l.get(s),u),h=j(f)?f:null;h&&(h.statementId=s);let{stateDeclarations:ee,queryStatements:te,mutationStatements:ne}=Pe(n,u);return{root:h,meta:{incomplete:r,unresolved:c,orphaned:[...d],statementCount:i,errors:p},stateDeclarations:ee,queryStatements:te,mutationStatements:ne}}function Q(e,n){if(e[n]!=='"')return n;let t=n+1;for(;t<e.length;){let r=e[t];if(r==="\\")t+=2;else{if(r==='"')return t+1;t++}}return t}function xe(e){let n=[],t=0;for(;t<e.length;){let r=-1;for(;t<e.length;){let s=Q(e,t);if(s>t){t=s;continue}if(e[t]==="`"&&t+1<e.length&&e[t+1]==="`"&&t+2<e.length&&e[t+2]==="`"){r=t;break}t++}if(r===-1)break;let i=r+3;for(;i<e.length&&e[i]!==`
+`;)i++;if(i>=e.length){n.push(e.slice(r+3).replace(/^[^\n]*\n?/,"")),t=e.length;break}i++;let o=-1,a=i;for(;a<e.length;){let s=Q(e,a);if(s>a){a=s;continue}if(e[a]==="`"&&a+1<e.length&&e[a+1]==="`"&&a+2<e.length&&e[a+2]==="`"){o=a;break}a++}o!==-1?(n.push(e.slice(i,o)),t=o+3):(n.push(e.slice(i)),t=e.length)}if(n.length>0)return n.join(`
+`);if(e.startsWith("```")){let r=3;for(;r<e.length&&e[r]!==`
+`;)r++;let i=r<e.length?r+1:3,o=e.slice(i),a=o.lastIndexOf("```");return a!==-1?o.slice(0,a):o}return e}function Fe(e){let n=!1;return e.split(`
+`).map(t=>{for(let r=0;r<t.length;r++){let i=t[r];if(n){if(i==="\\"&&r+1<t.length){r++;continue}i===n&&(n=!1);continue}if(i==='"'||i==="'"){n=i;continue}if(i==="/"&&t[r+1]==="/"||i==="#")return t.substring(0,r).trimEnd()}return t}).join(`
+`)}function Be(e){return Fe(xe(e.trim())).trim()}function X(e,n,t){let r=Be(e);if(!r)return C();let{text:i,wasIncomplete:o}=Ne(r),a=Ce(Se(i));if(!a.length)return C(o);let s=new Map,l="";for(let c of a){let p=Me(c,be(c.tokens));s.set(c.id,p),l||(l=c.id)}return Ue(s,[...s.values()],l,o,s.size,n,t)}return ue(Le);})();
+
+const PANELS = new Map([
+  ["GenericMetrics", ["generic_metrics", genericPanel]],
+  ["HistoricalComparison", ["historical_comparison", historicalPanel]],
+  ["CohortBreakdown", ["cohort_breakdown", cohortPanel]],
+  ["EventStudy", ["event_study", eventPanel]],
+  ["SensitivityChart", ["sensitivity", sensitivityPanel]],
+  ["PnlDrawdown", ["pnl_drawdown", pnlPanel]],
+  ["IdeaCard", ["idea_card", ideaPanel]]
+]);
+const library = new Map([["ResearchEvidenceView", {params: [{name: "record"}, {name: "children"}]}]]);
+for (const name of PANELS.keys()) library.set(name, {params: [{name: "data"}]});
+
+// Let OpenUI resolve the tree and its references. Decode bulk literal data with
+// native JSON so thousands of observation rows never become expression nodes.
+function parseOpenUI(lang, spec) {
+  const [layout, ...lines] = lang.split("\n");
+  const bindings = new Map();
+  const program = [layout];
+  if (layout.length > 1024 || lines.length > PANELS.size + 1) throw Error("Invalid layout.");
+  for (const line of lines) {
+    const match = /^(\w+) = /.exec(line);
+    if (!match) throw Error("Invalid statement " + line.slice(0, 90));
+    const key = match[1];
+    if (bindings.has(key)) throw Error("Duplicate binding.");
+    bindings.set(key, JSON.parse(line.slice(match[0].length)));
+    program.push(key + " = " + JSON.stringify(key));
+  }
+  const {root, meta} = OpenUI.parse(program.join("\n"), library, "ResearchEvidenceView");
+  if (root?.typeName !== "ResearchEvidenceView" || root.statementId !== "root" ||
+      meta.incomplete || meta.errors.length || meta.unresolved.length || meta.orphaned.length ||
+      meta.statementCount !== program.length || root.props.record !== "record") throw Error("Invalid layout.");
+  const record = bindings.get(root.props.record);
+  const panels = new Map();
+  const actual = {...record};
+  for (const [key] of PANELS.values()) actual[key] = null;
+  for (const child of root.props.children) {
+    const [key, draw] = PANELS.get(child.typeName) || [];
+    if (!draw || panels.has(key) || child.props.data !== key || !bindings.get(key)) throw Error("Invalid panel.");
+    actual[key] = bindings.get(key);
+    panels.set(key, () => draw(actual[key], record));
+  }
+  if (bindings.size !== panels.size + 1 || !panels.has(record.selected_view) || !sameData(actual, spec)) {
+    throw Error("The data differs from the evidence record.");
+  }
+  return {record, panels};
+}
+
+function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameData(a[k], b[k]));
+}
+
+function dashboard(data) {
+  const spec = data.view_spec;
+  if (data.openui_lang) {
+    try {
+      return parseOpenUI(data.openui_lang, spec);
+    } catch (error) {
+      return structuredView(spec, error.message);
+    }
+  }
+  return structuredView(spec, "No layout supplied.");
+}
+
+function structuredView(spec, warning) {
+  const panels = new Map();
+  for (const [key, draw] of PANELS.values()) {
+    if (spec[key]) panels.set(key, () => draw(spec[key], spec));
+  }
+  return {record: spec, panels, warning};
+}
+
+function badge(token) {
+  if (token === "training") return '<span class="badge training" title="Partition">TRAINING</span>';
+  if (token === "holdout") return '<span class="badge holdout" title="Partition">HOLDOUT</span>';
+  if (token === "synthetic") return '<span class="badge synthetic" title="Provenance">SYNTHETIC</span>';
+  return '<span class="badge real" title="Provenance ' + esc(token) + '">AUTHORIZED REAL</span>';
+}
+
+const metricFormat = new Intl.NumberFormat("en", {
+  useGrouping: false,
+  maximumFractionDigits: 4
+});
+
+function metric(value) {
+  const text = cellText(value);
+  if (!/^[+-]?\d+\.\d{5,}$/.test(text)) return text;
+  const rounded = metricFormat.format(text);
+  if (rounded === "-0") return "0";
+  return text.startsWith("+") && rounded !== "0" ? "+" + rounded : rounded;
+}
+
+function chartLabel(row) {
+  if (row.missing || row.value == null) {
+    const note = row.note || "Missing / N/A";
+    return {text: note.length > 14 ? "no mean" : note, title: note, missing: true};
+  }
+  if (finite(row.value) == null) {
+    const note = String(row.value);
+    return {text: clipChars(note, 8), title: note, missing: true};
+  }
+  const text = metric(row.value);
+  return {text: text, title: text, missing: false};
+}
+
+function clears(value) {
+  if (value === true) return "clears cost";
+  if (value === false) return "does not clear cost";
+  return "cost not recorded";
+}
+
+function chartWidth() {
+  const shell = document.querySelector(".shell");
+  const width = shell ? shell.clientWidth - 36 : 640;
+  return Math.max(280, Math.min(width, 1040));
+}
+
+function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+
+function startChartPoint(label, detail, index, x, y, width, height) {
+  return '<g class="chart-point" role="button" tabindex="' + (index === 0 ? "0" : "-1") +
+    '" aria-pressed="false" aria-label="' + esc(label) + '" data-detail="' + esc(detail || label) + '">' +
+    '<rect class="chart-hit" x="' + x + '" y="' + y + '" width="' + width + '" height="' + height + '"/>';
+}
+
+function chartDetail(hint) {
+  return '<p class="chart-detail" role="status" data-chart-detail>' + esc(hint) + '</p>';
+}
+
+function drawBars(model) {
+  const width = chartWidth();
+  const rows = model.rows || [];
+  const rowH = 42;
+  const top = model.cost == null && model.reference == null ? 12 : 28;
+  const height = top + Math.max(rows.length, 1) * rowH + 16;
+  const gutterL = width < 460 ? 104 : 140;
+  let gutterR = width < 460 ? 78 : 96;
+  rows.forEach((row) => {
+    gutterR = Math.max(gutterR, Math.ceil(chartLabel(row).text.length * 7.2) + 20);
+  });
+  gutterR = Math.min(gutterR, Math.max(72, width - gutterL - 48));
+  const plotL = gutterL;
+  const plotR = width - gutterR;
+  const plotW = Math.max(36, plotR - plotL);
+  const costNumber = finite(model.cost);
+  const referenceNumber = finite(model.reference);
+  let min = Math.min(0, costNumber, referenceNumber);
+  let max = Math.max(0, costNumber, referenceNumber);
+  for (const row of rows) {
+    if (row.missing) continue;
+    const value = finite(row.value);
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  if (min === max) { min -= 1; max += 1; }
+  const pad = (max - min) * 0.08;
+  min -= pad; max += pad;
+  const xOf = (value) => plotL + ((value - min) / (max - min)) * plotW;
+  const zero = xOf(0);
+  const pattern = /^[a-z0-9-]+$/.test(model.pattern || "") ? model.pattern : "hatch";
+  let body = '<svg role="group" aria-label="' + esc(model.aria) + '" viewBox="0 0 ' + width + " " + height + '" width="100%" height="' + height + '">';
+  body += "<title>" + esc(model.aria) + "</title>";
+  body += '<defs><pattern id="' + pattern + '" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="currentColor" stroke-width="2"/></pattern></defs>';
+  body += '<line x1="' + zero + '" y1="' + (top - 4) + '" x2="' + zero + '" y2="' + (height - 14) + '" stroke="currentColor" stroke-width="1" opacity="0.4"/>';
+  body += '<text x="' + (zero + 3) + '" y="' + (height - 2) + '" font-size="11">0</text>';
+  if (referenceNumber != null) {
+    const rx = xOf(referenceNumber);
+    body += '<line x1="' + rx + '" y1="' + top + '" x2="' + rx + '" y2="' + (height - 14) + '" stroke="currentColor" stroke-width="1.5"><title>Full sample ' + esc(metric(model.reference)) + "</title></line>";
+  }
+  if (costNumber != null) {
+    const cx = xOf(costNumber);
+    const cost = esc(metric(model.cost));
+    body += '<line class="cost-line" x1="' + cx + '" y1="' + (top - 6) + '" x2="' + cx + '" y2="' + (height - 14) + '" stroke-width="1.5" stroke-dasharray="4 3"><title>Round-trip cost ' + cost + "</title></line>";
+    body += '<text class="cost-label" x="' + clamp(cx, plotL + 28, plotR - 28) + '" y="16" text-anchor="middle" font-size="11">cost ' + cost + "</text>";
+  }
+  rows.forEach((row, index) => {
+    const y = top + index * rowH;
+    const mid = y + rowH / 2;
+    const label = chartLabel(row);
+    const name = String(row.name == null ? "" : row.name);
+    const nameShown = clipChars(name, Math.max(6, Math.floor((plotL - 16) / 7.2)));
+    const point = name + " · " + label.title + (model.unit && !label.missing ? " " + model.unit : "");
+    body += startChartPoint(point, row.detail ? point + " · " + row.detail : point,
+                            index, 2, y + 2, width - 4, rowH - 4);
+    body += '<text x="' + (plotL - 8) + '" y="' + mid + '" text-anchor="end" dominant-baseline="middle" font-size="12">' + esc(nameShown);
+    if (nameShown !== name) body += "<title>" + esc(name) + "</title>";
+    body += "</text>";
+    if (label.missing) {
+      body += '<rect x="' + plotL + '" y="' + (y + 10) + '" width="' + Math.min(112, plotW) + '" height="18" fill="url(#' + pattern + ')" opacity="0.85"><title>' + esc(label.title) + "</title></rect>";
+      body += '<text x="' + (plotR + 8) + '" y="' + mid + '" dominant-baseline="middle" font-size="12">' + esc(label.text) + "<title>" + esc(label.title) + "</title></text>";
+    } else {
+      const magnitude = finite(row.value);
+      const x1 = xOf(magnitude);
+      const klass = magnitude < 0 ? "down" : (magnitude === 0 ? "flat" : "up");
+      body += '<rect class="bar ' + klass + '" x="' + Math.min(zero, x1) + '" y="' + (y + 10) + '" width="' + Math.max(2, Math.abs(x1 - zero)) + '" height="18" rx="2"><title>' + esc(row.name) + " " + esc(label.text) + "</title></rect>";
+      body += '<text x="' + (plotR + 8) + '" y="' + mid + '" dominant-baseline="middle" font-size="12">' + esc(label.text) + "</text>";
+    }
+    body += "</g>";
+  });
+  body += "</svg>";
+  return rows.length ? body + chartDetail("Select a bar to see its details.") : body;
+}
+
+function drawPnl(block) {
+  const series = block.series || [];
+  const usable = series.length > 0 && series.every((point) => finite(point.equity) != null && finite(point.drawdown) != null);
+  if (!usable) return "<p class=\"muted\">Daily marks were not available, so the curve is not drawn. The phase table is the verified record.</p>";
+  const width = chartWidth();
+  const height = 300;
+  const left = 56;
+  const right = width - 12;
+  const plotW = Math.max(40, right - left);
+  let minE = 0, maxE = 0, maxD = 1;
+  for (const point of series) {
+    minE = Math.min(minE, point.equity);
+    maxE = Math.max(maxE, point.equity);
+    maxD = Math.max(maxD, point.drawdown);
+  }
+  if (minE === maxE) { minE -= 1; maxE += 1; }
+  const yE = (value) => 28 + (1 - (value - minE) / (maxE - minE)) * 108;
+  const yD = (value) => 176 + (value / maxD) * 78;
+  const x = (index) => series.length === 1 ? (left + right) / 2 : left + (plotW * index) / (series.length - 1);
+  const zeroE = yE(0);
+  const equityPath = series.map((point, index) => (index ? "L" : "M") + x(index) + " " + yE(Number(point.equity))).join(" ");
+  let area = "M " + x(0) + " " + yD(0) + " ";
+  series.forEach((point, index) => { area += "L " + x(index) + " " + yD(Number(point.drawdown)) + " "; });
+  area += "L " + x(series.length - 1) + " " + yD(0) + " Z";
+  const aria = series.map((point) => point.date + " equity " + metric(point.equity) + " drawdown " + metric(point.drawdown)).join("; ");
+  const spacing = series.length > 1 ? plotW / (series.length - 1) : plotW;
+  let body = '<svg role="group" aria-label="Cumulative P&amp;L and drawdown. ' + esc(aria) + '" viewBox="0 0 ' + width + " " + height + '" width="100%" height="' + height + '">';
+  body += "<title>Cumulative P&amp;L and drawdown. " + esc(aria) + "</title>";
+  body += '<text x="' + left + '" y="16" font-size="12">Cumulative equity</text>';
+  body += '<line x1="' + left + '" y1="' + zeroE + '" x2="' + right + '" y2="' + zeroE + '" stroke="currentColor" stroke-width="1" opacity="0.35"/>';
+  body += '<path class="equity" d="' + equityPath + '"/>';
+  series.forEach((point, index) => {
+    const equity = esc(metric(point.equity));
+    body += '<circle cx="' + x(index) + '" cy="' + yE(Number(point.equity)) + '" r="3" fill="currentColor"><title>' + esc(point.date) + " equity " + equity + "</title></circle>";
+    if (spacing >= 72 || index === 0 || index === series.length - 1) {
+      body += '<text x="' + x(index) + '" y="' + (yE(Number(point.equity)) - 8) + '" text-anchor="middle" font-size="11">' + equity + "</text>";
+    }
+  });
+  body += '<text x="' + left + '" y="166" font-size="12">Drawdown below zero</text>';
+  body += '<line x1="' + left + '" y1="' + yD(0) + '" x2="' + right + '" y2="' + yD(0) + '" stroke="currentColor" stroke-width="1" opacity="0.35"/>';
+  body += '<path class="dd" d="' + area + '"/>';
+  series.forEach((point, index) => {
+    body += '<text x="' + x(index) + '" y="' + Math.min(292, yD(Number(point.drawdown)) + 14) + '" text-anchor="middle" font-size="11">' + esc(metric(point.drawdown)) + "</text>";
+    if (spacing >= 78) {
+      body += '<text x="' + x(index) + '" y="286" text-anchor="middle" font-size="10">' + esc(point.date) + "</text>";
+    }
+  });
+  series.forEach((point, index) => {
+    const start = index === 0 ? Math.max(2, x(index) - 18) : (x(index - 1) + x(index)) / 2;
+    const end = index === series.length - 1 ? Math.min(width - 2, x(index) + 18) : (x(index) + x(index + 1)) / 2;
+    const unit = block.currency ? " " + block.currency : "";
+    const detail = [point.date, "Net " + metric(point.net) + unit,
+                    "Equity " + metric(point.equity) + unit,
+                    "Drawdown " + metric(point.drawdown) + unit].join(" · ");
+    body += startChartPoint(point.date + " P&L", detail, index, start, 22, end - start, 246) + "</g>";
+  });
+  body += "</svg>";
+  return body + chartDetail("Select a date on the chart to see its P&L and drawdown.");
+}
+
+function table(headers, rows) {
+  let html = "<table><thead><tr>";
+  headers.forEach((header) => { html += '<th scope="col">' + esc(header) + "</th>"; });
+  html += "</tr></thead><tbody>";
+  rows.forEach((row) => {
+    html += '<tr class="' + (row.changed ? "changed" : "") + '">';
+    row.cells.forEach((cell, index) => {
+      html += '<td><span class="cell-label">' + esc(headers[index] || "") + '</span><span class="cell-value">' + esc(cellText(cell)) + "</span></td>";
+    });
+    html += "</tr>";
+  });
+  html += "</tbody></table>";
+  return html;
+}
+
+function runButton(run) {
+  const id = run.run_id || "";
+  const hash = run.evidence_sha256 || "";
+  return '<button type="button" class="citation" data-run-id="' + esc(id) + '" data-hash="' + esc(hash) + '">Inspect ' + esc(run.dataset_id || run.label || id) + "</button>";
+}
+
+function genericPanel(view) {
+  let html = "";
+  view.runs.forEach((run) => {
+    html += '<div class="card"><h2>' + esc(run.partition ? run.partition.charAt(0).toUpperCase() + run.partition.slice(1) + " partition" : "Verified metrics") + '</h2><p>' + esc(run.dataset_id || "Dataset unavailable") + ' · ' + esc(run.provenance || "provenance unavailable") + ' · n = ' + esc(run.n) + '</p>';
+    html += table(["Metric", "Value", "Unit"], run.metrics.map(item => ({cells: [item.label, metric(item.value), item.unit]})));
+    const groups = Object.entries(run.groups || {});
+    if (groups.length) {
+      const rows = groups.map(([name, group]) => ({name: name + (name === run.control ? " (control)" : " (treatment)"), value: group.conversion_rate, detail: group.conversions + " / " + group.count + " conversions"}));
+      html += '<div class="chart" data-chart="conversion">' + drawBars({aria: "Conversion rates for " + (run.partition || "study") + " partition", unit: "proportion", rows, pattern: "hatch-conversion"}) + '</div>';
+      html += table(["Group", "Users", "Conversions", "Conversion rate"], groups.map(([name, group]) => ({cells: [name + (name === run.control ? " (control)" : " (treatment)"), group.count, group.conversions, metric(group.conversion_rate)]})));
+    }
+    html += runButton({...run, dataset_id: run.run_id});
+    run.limitations.forEach(item => { html += '<p>' + esc(item) + '</p>'; });
+    html += '</div>';
+  });
+  return html;
+}
+
+function historicalPanel(view) {
+  const rows = [view.original, view.revised].map((run) => ({
+    name: run.dataset_id || run.label || run.run_id,
+    value: run.mean_excess_change,
+    detail: [run.partition, run.provenance, run.sample_size == null ? "" : "n = " + run.sample_size,
+             clears(run.clears_cost)].filter(Boolean).join(" · ")
+  }));
+  const aria = "Historical comparison. Original mean " + metric(view.original_mean) + ". Revised mean " + metric(view.revised_mean) + ". Delta " + metric(view.delta) + ". Cost " + metric(view.round_trip_cost) + ".";
+  let html = '<div class="hero"><div class="card"><h2>Historical comparison</h2>';
+  html += '<p class="legend"><i class="swatch cost"></i> Dashed cost ' + esc(metric(view.round_trip_cost)) + " " + esc(view.unit || "") + "</p>";
+  html += '<div class="chart" data-chart="historical">' + drawBars({aria, cost: view.round_trip_cost, unit: view.unit, rows, pattern: "hatch-hist"}) + "</div>";
+  html += table(["Run", "Mean", "n", "Clears cost", "Partition", "Provenance"], [view.original, view.revised].map((run) => ({
+    cells: [run.dataset_id, metric(run.mean_excess_change), run.sample_size, clears(run.clears_cost), run.partition, run.provenance]
+  })));
+  html += "</div><div class=\"card delta\"><span>Revised minus original</span><strong>" + esc(metric(view.delta)) + "</strong><em>" + esc(view.unit || "") + "</em>";
+  if (view.explained_label) html += "<p>Changed event explains " + esc(view.explained_label) + " of the move.</p>";
+  html += "</div></div>";
+  html += '<div class="card"><h2>Event attribution</h2>';
+  html += table(["Event", "Control", "Excess", "Delta excess", "Impact on mean"], view.events.map((event) => ({
+    changed: event.changed,
+    cells: [
+      event.event_id + (event.changed ? " changed" : ""),
+      metric(event.control_change.original) + " → " + metric(event.control_change.revised),
+      metric(event.excess_change.original) + " → " + metric(event.excess_change.revised),
+      metric(event.delta_excess),
+      metric(event.impact_on_mean)
+    ]
+  })));
+  html += "</div>";
+  return html;
+}
+
+function cohortPanel(view) {
+  let html = "";
+  view.runs.forEach((run, index) => {
+    const rows = run.cohorts.map((row) => ({
+      name: row.cohort,
+      value: row.status === "zero_eligible_events" ? null : row.mean_excess_change,
+      missing: row.status === "zero_eligible_events" || row.mean_excess_change == null,
+      note: row.label || (row.status === "zero_eligible_events" ? "0 eligible events — no mean" : "Missing / N/A"),
+      detail: [run.partition, "n = " + cellText(row.events),
+               row.missing_count ? "Missing " + row.missing_count : ""].filter(Boolean).join(" · ")
+    }));
+    const aria = run.cohorts.map((row) => row.cohort + " events " + row.events + " mean " + metric(row.mean_excess_change)).join("; ");
+    html += '<div class="card"><h2>' + esc(run.dataset_id || run.run_id) + "</h2>";
+    html += '<div class="chart">' + drawBars({aria: "Cohort breakdown. " + aria, cost: run.round_trip_cost, unit: run.unit, rows, pattern: "hatch-cohort-" + index}) + "</div>";
+    html += table(["Cohort", "Events", "Mean excess", "Unit", "Missing", "Status"], run.cohorts.concat([run.overall]).map((row) => ({
+      cells: [row.cohort, row.events, row.mean_excess_change == null ? (row.label || "0 eligible events — no mean") : metric(row.mean_excess_change), row.unit, row.missing_count, row.status]
+    })));
+    html += "</div>";
+  });
+  return html;
+}
+
+function eventPanel(view) {
+  let html = "";
+  view.runs.forEach((run, index) => {
+    const rows = [];
+    run.events.forEach((event) => {
+      [["own", event.own_change], ["control", event.control_change], ["excess", event.excess_change]].forEach((pair) => {
+        rows.push({name: event.event_id + " " + pair[0], value: pair[1], missing: pair[1] == null,
+                   detail: [event.date, event.cohort].filter(Boolean).join(" · ")});
+      });
+    });
+    const aria = run.events.map((event) => event.event_id + " own " + metric(event.own_change) + " control " + metric(event.control_change) + " excess " + metric(event.excess_change)).join("; ");
+    html += '<div class="card"><h2>Events · ' + esc(run.dataset_id || run.run_id) + "</h2>";
+    html += '<p class="legend"><i class="swatch up"></i> Positive <i class="swatch down"></i> Negative <i class="swatch"></i> Missing is hatched, not zero</p>';
+    html += '<div class="chart">' + drawBars({aria: "Event study. " + aria, unit: run.unit, rows, pattern: "hatch-event-" + index}) + "</div>";
+    html += table(["Event", "Date", "Cohort", "Own", "Control", "Excess"], run.events.map((event) => ({
+      cells: [event.event_id, event.date, event.cohort, metric(event.own_change), metric(event.control_change), event.missing ? "Missing / N/A" : metric(event.excess_change)]
+    })));
+    html += "</div>";
+  });
+  return html;
+}
+
+function sensitivityPanel(view, spec) {
+  let html = "";
+  view.runs.forEach((run, index) => {
+    const rows = run.leave_one_out.map((row) => ({
+      name: "drop " + row.event_id, value: row.mean_excess_change,
+      detail: ["Full sample " + metric(run.full_mean),
+               row.crosses_cost ? "Crosses cost threshold" : "No cost threshold crossing"].join(" · ")
+    }));
+    const aria = "Leave-one-out. Full mean " + metric(run.full_mean) + ". Range " + metric(run.min_mean) + " to " + metric(run.max_mean) + ".";
+    html += '<div class="card"><h2>Sensitivity · ' + esc(run.dataset_id || run.run_id) + "</h2>";
+    html += '<p class="legend"><i class="swatch full"></i> Full sample ' + esc(metric(run.full_mean)) + ' <i class="swatch cost"></i> Cost ' + esc(metric(run.round_trip_cost)) + "</p>";
+    html += "<p>" + (run.any_removal_crosses_cost ? "Removing one event crosses the cost." : "No single removal crosses the cost.") + "</p>";
+    html += '<div class="chart">' + drawBars({aria, cost: run.round_trip_cost, reference: run.full_mean, unit: spec.unit, rows, pattern: "hatch-loo-" + index}) + "</div>";
+    html += table(["Removed event", "Leave-one-out mean", "Crosses cost"], run.leave_one_out.map((row) => ({
+      cells: [row.event_id, metric(row.mean_excess_change), row.crosses_cost === true ? "yes" : "no"]
+    })));
+    html += "</div>";
+  });
+  return html;
+}
+
+function pnlPanel(view) {
+  let html = "";
+  view.runs.forEach((run) => {
+    html += '<div class="card"><h2>P&amp;L · ' + esc(run.dataset_id || run.run_id) + "</h2>";
+    html += "<p>Net " + esc(metric(run.net)) + " " + esc(run.currency || "") + ". Maximum drawdown " + esc(metric(run.maximum_drawdown)) + ".</p>";
+    html += '<div class="chart">' + drawPnl(run) + "</div>";
+    html += table(["Phase", "Start", "End", "Net"], (run.phases || []).map((phase) => ({
+      cells: [phase.phase, phase.start, phase.end, metric(phase.net)]
+    })));
+    if (run.series && run.series.length) {
+      html += table(["Date", "Net", "Equity", "Drawdown"], run.series.map((point) => ({
+        cells: [point.date, metric(point.net), metric(point.equity), metric(point.drawdown)]
+      })));
+    }
+    html += "</div>";
+  });
+  return html;
+}
+
+function ideaPanel(card) {
+  let html = '<div class="card"><p class="preliminary">' + esc(card.headline) + "</p>";
+  html += "<h2>Idea card</h2>";
+  if (card.revision != null) html += "<p>Profile revision " + esc(card.revision) + "</p>";
+  if (card.question) html += "<p>" + esc(card.question) + "</p>";
+  if (card.hypothesis) html += "<p>Hypothesis: " + esc(card.hypothesis) + "</p>";
+  html += '<div class="status-row"><span class="pill">Research status ' + esc(card.research_status || "untested") + '</span><span class="pill">Approval status ' + esc(card.approval_status || "not approved") + "</span></div>";
+  if (card.blockers && card.blockers.length) html += "<p>Blockers: " + esc(card.blockers.join("; ")) + "</p>";
+  html += "<h3>Limitations</h3><ul>";
+  (card.limitations || []).forEach((item) => { html += "<li>" + esc(item) + "</li>"; });
+  html += "</ul><p>Revisit: " + esc(card.revisit || "") + "</p></div>";
+  return html;
+}
+
+function mount(element, html) {
+  element.innerHTML = html;
+  element.querySelectorAll(".chart").forEach(bindChart);
+}
+
+function renderPayload(payload) {
+  try {
+    renderView(payload);
+  } catch (error) {
+    showHostStatus("error", "The view could not draw this record.", error && error.message ? error.message : "");
+  }
+}
+
+function renderView(payload) {
+  const data = extractPayload(payload) || (payload && payload.view_spec ? payload : null);
+  const root = document.getElementById("app");
+  if (!data || !data.view_spec || typeof data.view_spec !== "object") {
+    showHostStatus("error", "The tool result did not include a view.", "");
+    return;
+  }
+  const {record: spec, panels, warning} = dashboard(data);
+  root.dataset.builder = warning ? "structured" : "openui";
+  const tabs = [...panels.keys(), "text_fallback"];
+  const selected = panels.has(spec.selected_view) ? spec.selected_view : tabs[0];
+  let html = '<p class="eyebrow">Jarvis research evidence</p>';
+  html += "<h1>" + esc(spec.question || "Research evidence") + "</h1>";
+  html += '<div class="badges">' + (spec.provenance_badges || data.provenance_badges || []).map(badge).join("") + "</div>";
+  html += '<div class="status-row">';
+  if (spec.research_status) html += '<span class="pill">Research status ' + esc(spec.research_status) + "</span>";
+  if (spec.approval_status) html += '<span class="pill">Approval status ' + esc(spec.approval_status) + "</span>";
+  if (spec.conclusion) html += '<span class="pill">Conclusion ' + esc(spec.conclusion) + "</span>";
+  if (spec.priority) html += '<span class="pill">Priority ' + esc(spec.priority) + "</span>";
+  html += "</div>";
+  if (data.preliminary || spec.preliminary) html += '<p class="preliminary">' + esc((spec.idea_card && spec.idea_card.headline) || "Preliminary evidence — no verified study run") + "</p>";
+  if (warning) html += '<p class="warn" data-openui-warning>OpenUI layout unavailable. Showing the structured record. ' + esc(warning) + "</p>";
+  html += '<div role="tablist" aria-label="Evidence views" class="tablist">';
+  tabs.forEach((tab) => {
+    const label = tab === "text_fallback" ? "Text / Table Fallback" : String(tab).replaceAll("_", " ");
+    const on = tab === selected;
+    const tabId = domId("tab-", tab);
+    const panelId = domId("panel-", tab);
+    html += '<button type="button" role="tab" id="' + esc(tabId) + '" aria-controls="' + esc(panelId) + '" aria-selected="' + (on ? "true" : "false") + '" tabindex="' + (on ? "0" : "-1") + '" data-view="' + esc(tab) + '">' + esc(label) + "</button>";
+  });
+  html += "</div>";
+  tabs.forEach((tab) => {
+    const on = tab === selected;
+    const tabId = domId("tab-", tab);
+    const panelId = domId("panel-", tab);
+    html += '<div role="tabpanel" id="' + esc(panelId) + '" aria-labelledby="' + esc(tabId) + '"' + (on ? "" : " hidden") + ">";
+    if (tab === "text_fallback") html += '<div class="card"><h2>Text and numerical fallback</h2><pre class="fallback">' + esc(data.text_fallback || "") + "</pre></div>";
+    else if (on) html += panels.get(tab)();
+    html += "</div>";
+  });
+  const warnings = data.warnings || [];
+  html += '<footer class="card footer"><h2>Record</h2>';
+  if (spec.limitations && spec.limitations.length) {
+    html += "<h3>Limitations</h3><ul>" + spec.limitations.map((item) => "<li>" + esc(item) + "</li>").join("") + "</ul>";
+  }
+  if (spec.revisit) html += "<p>Revisit: " + esc(spec.revisit) + "</p>";
+  const reconciliation = data.reconciliation || {};
+  html += "<p>Reconciliation " + (reconciliation.verified ? "verified" : "failed") + " (" + esc(reconciliation.checked_values || 0) + " values).</p>";
+  html += '<div class="actions">' + (data.runs || []).map(runButton).join("") + "</div>";
+  html += '<div id="citation" hidden><h3>Source run</h3><p class="mono" id="citation-run"></p><p class="mono" id="citation-hash"></p><p id="citation-status" data-citation-status="waiting" role="status"></p><p class="muted">The run id and evidence hash stay visible outside an MCP Apps host and when a call fails.</p><pre class="fallback" id="citation-result"></pre></div>';
+  if (warnings.length) html += "<h3>Gaps</h3><ul>" + warnings.map((item) => '<li class="warn">' + esc(item) + "</li>").join("") + "</ul>";
+  html += "<p>" + esc(spec.authority_note || "") + "</p><p>" + esc(data.authority_note || "") + "</p></footer>";
+  mount(root, html);
+  renderCount += 1;
+  document.documentElement.dataset.renderCount = String(renderCount);
+  document.documentElement.dataset.viewState = "ready";
+  bind(root, data, panels);
+  notifySize();
+}
+window.renderJarvisView = renderPayload;
+
+function selectTab(root, panels, view) {
+  const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+  tabs.forEach((tab) => {
+    const on = tab.getAttribute("data-view") === view;
+    tab.setAttribute("aria-selected", on ? "true" : "false");
+    tab.tabIndex = on ? 0 : -1;
+    const panel = document.getElementById(tab.getAttribute("aria-controls"));
+    if (on && !panel.hasChildNodes() && panels.has(view)) mount(panel, panels.get(view)());
+    panel.hidden = !on;
+  });
+  notifySize();
+}
+
+function showCitation(button, state) {
+  const box = document.getElementById("citation");
+  if (!box) return;
+  box.hidden = false;
+  const run = document.getElementById("citation-run");
+  const hash = document.getElementById("citation-hash");
+  const status = document.getElementById("citation-status");
+  const output = document.getElementById("citation-result");
+  run.textContent = button.getAttribute("data-run-id") || "";
+  hash.textContent = button.getAttribute("data-hash") || "";
+  const kind = state && state.status ? state.status : "waiting";
+  status.dataset.citationStatus = kind;
+  status.className = kind === "ok" || kind === "waiting" ? "muted" : "warn";
+  status.textContent = state && state.text ? state.text : "";
+  output.textContent = state && state.record ? JSON.stringify(state.record, null, 2) : "";
+  notifySize();
+}
+
+function requestRun(button, runs) {
+  const runId = button.getAttribute("data-run-id") || "";
+  if (!embedded) {
+    const record = runs.find((run) => run.run_id === runId);
+    showCitation(button, {status: "ok", text: "Run summary from this preview.", record});
+    return;
+  }
+  showCitation(button, {status: "waiting", text: "Waiting for the host to return this run."});
+  const id = rpcId++;
+  const timer = setTimeout(() => {
+    if (!pending.has(id)) return;
+    pending.delete(id);
+    showCitation(button, {status: "timeout", text: "The host did not return this run."});
+  }, CALL_WAIT_MS);
+  pending.set(id, (message) => {
+    clearTimeout(timer);
+    if (message.error) {
+      const detail = message.error && message.error.message ? message.error.message : "The host returned an error for this run.";
+      showCitation(button, {status: "error", text: "The host returned an error for this run. " + detail});
+      return;
+    }
+    const result = message.result;
+    if (result && result.isError) {
+      showCitation(button, {status: "error", text: toolErrorText(result) || "The host returned an error for this run."});
+      return;
+    }
+    showCitation(button, {status: "ok", text: "Run record returned.", record: result || {}});
+  });
+  post({jsonrpc: "2.0", id, method: "tools/call", params: {name: "jarvis_get_run", arguments: {run_id: runId}}});
+}
+
+function bindChart(chart) {
+  const points = Array.from(chart.querySelectorAll(".chart-point"));
+  const detail = chart.querySelector("[data-chart-detail]");
+  if (!points.length || !detail) return;
+  let current = points[0];
+  let selected = null;
+  function focus(point) {
+    current.tabIndex = -1;
+    current = point;
+    current.tabIndex = 0;
+    current.focus({preventScroll: true});
+  }
+  function inspect(point) {
+    if (selected) selected.setAttribute("aria-pressed", "false");
+    selected = point;
+    selected.setAttribute("aria-pressed", "true");
+    detail.textContent = point.dataset.detail;
+    notifySize();
+  }
+  chart.addEventListener("click", (event) => {
+    const point = event.target.closest(".chart-point");
+    if (!point) return;
+    focus(point);
+    inspect(point);
+  });
+  chart.addEventListener("keydown", (event) => {
+    const index = points.indexOf(event.target);
+    if (index < 0) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      inspect(points[index]);
+      return;
+    }
+    let next;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = Math.min(index + 1, points.length - 1);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = Math.max(index - 1, 0);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = points.length - 1;
+    else return;
+    event.preventDefault();
+    focus(points[next]);
+  });
+}
+
+function bind(root, data, panels) {
+  const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      selectTab(root, panels, tab.getAttribute("data-view"));
+      tab.focus();
+    });
+  });
+  const list = root.querySelector('[role="tablist"]');
+  if (list) {
+    list.addEventListener("keydown", (event) => {
+      const current = tabs.indexOf(document.activeElement);
+      if (current < 0) return;
+      let next = null;
+      if (event.key === "ArrowRight") next = tabs[(current + 1) % tabs.length];
+      else if (event.key === "ArrowLeft") next = tabs[(current - 1 + tabs.length) % tabs.length];
+      else if (event.key === "Home") next = tabs[0];
+      else if (event.key === "End") next = tabs[tabs.length - 1];
+      if (!next) return;
+      event.preventDefault();
+      selectTab(root, panels, next.getAttribute("data-view"));
+      next.focus();
+    });
+  }
+  root.querySelectorAll(".citation").forEach((button) => {
+    button.addEventListener("click", () => requestRun(button, data.runs || []));
+  });
+}
+
+function isReply(message) {
+  return message.id != null && !message.method
+    && (Object.prototype.hasOwnProperty.call(message, "result") || Object.prototype.hasOwnProperty.call(message, "error"));
+}
+
+function handleRequest(message) {
+  if (message.method === "ping") {
+    reply(message.id, {});
+    return;
+  }
+  if (message.method === "ui/resource-teardown") {
+    const reason = message.params && typeof message.params.reason === "string" ? message.params.reason : "";
+    showHostStatus("teardown", "The host closed this view.", reason);
+    reply(message.id, {});
+    return;
+  }
+  reply(message.id, null, {code: -32601, message: "Method not found"});
+}
+
+function handleNotification(message) {
+  if (message.method === "ui/notifications/tool-input") {
+    const status = document.getElementById("host-status");
+    if (status && status.dataset.hostStatus === "waiting") status.textContent = "Preparing the evidence view.";
+    if (document.documentElement.dataset.viewState !== "ready") armResultTimer();
+    return;
+  }
+  if (message.method === "ui/notifications/tool-input-partial") return;
+  if (message.method === "ui/notifications/tool-result") {
+    clearTimeout(resultTimer);
+    const params = message.params || {};
+    if (params.isError) {
+      showHostStatus("error", "The host reported an error for this tool call.", toolErrorText(params) || "The tool result was marked as an error.");
+      return;
+    }
+    renderPayload(params);
+    return;
+  }
+  if (message.method === "ui/notifications/tool-cancelled") {
+    clearTimeout(resultTimer);
+    const reason = message.params && typeof message.params.reason === "string" ? message.params.reason : "";
+    showHostStatus("cancelled", "The host cancelled this tool call.", reason);
+    return;
+  }
+  if (message.method === "ui/notifications/host-context-changed") {
+    applyHost(message.params);
+  }
+}
+
+function onHostMessage(message) {
+  if (message.type === "jarvis:render") return;
+  if (message.jsonrpc !== "2.0") return;
+  if (isReply(message)) {
+    if (!pending.has(message.id)) return;
+    const handler = pending.get(message.id);
+    pending.delete(message.id);
+    handler(message);
+    return;
+  }
+  if (typeof message.method === "string" && message.id != null) {
+    handleRequest(message);
+    return;
+  }
+  if (typeof message.method === "string") handleNotification(message);
+}
+
+window.addEventListener("message", (event) => {
+  const message = event.data;
+  if (!message || typeof message !== "object") return;
+  if (!embedded) {
+    if (message.type === "jarvis:render" && event.source === window) renderPayload(message.payload);
+    return;
+  }
+  if (event.source !== window.parent) return;
+  try {
+    onHostMessage(message);
+  } catch (error) {
+    if (message.id != null && typeof message.method === "string") {
+      reply(message.id, null, {code: -32603, message: "Internal error"});
+    }
+  }
+});
+
+document.addEventListener("securitypolicyviolation", (event) => {
+  post({
+    jsonrpc: "2.0",
+    method: "notifications/message",
+    params: {
+      level: "error",
+      logger: "jarvis.view",
+      data: "CSP " + (event.violatedDirective || "") + " blocked " + (event.blockedURI || "")
+    }
+  });
+});
+
+document.documentElement.dataset.viewState = "waiting";
+if (typeof ResizeObserver === "function") {
+  const observer = new ResizeObserver(() => notifySize());
+  observer.observe(document.body);
+}
+sendInitialize();
+if (window.__JARVIS_VIEW__) renderPayload(window.__JARVIS_VIEW__);
+</script>
+</body>
+</html>

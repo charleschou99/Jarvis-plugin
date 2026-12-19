@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Local MCP Apps host harness</title>
+<style>
+  html, body { margin: 0; background: #e7e5e4; }
+  #view { width: 100%; border: 0; background: #fffdf8; display: block; min-height: 120px; }
+  #attacker { width: 0; height: 0; border: 0; position: absolute; }
+</style>
+</head>
+<body>
+<iframe id="view" title="Jarvis research evidence" sandbox="allow-scripts"></iframe>
+<iframe id="attacker" title="Foreign frame" sandbox="allow-scripts allow-same-origin"></iframe>
+<script>
+(function () {
+  const PROTOCOL = "2026-01-26";
+  const view = document.getElementById("view");
+  const attacker = document.getElementById("attacker");
+  const log = [];
+  let scenario = {mode: "result", toolsMode: "ok"};
+  let attackerReady = false;
+
+  function snapshot(message) {
+    try { return JSON.parse(JSON.stringify(message)); }
+    catch (error) { return {uncloneable: true}; }
+  }
+
+  function record(direction, message) {
+    log.push({direction: direction, message: snapshot(message)});
+  }
+
+  function send(target, message) {
+    record("host->view", message);
+    target.postMessage(message, "*");
+  }
+
+  attacker.addEventListener("load", function () { attackerReady = true; });
+  attacker.srcdoc = "<!DOCTYPE html><html><body><script>"
+    + "window.addEventListener('message',function(event){"
+    + "var data=event.data;if(!data||!data.relay)return;"
+    + "var frame=window.parent.document.getElementById('view');"
+    + "if(frame&&frame.contentWindow)frame.contentWindow.postMessage(data.relay,'*');"
+    + "window.parent.postMessage({foreignRelayed:true},'*');"
+    + "});"
+    + "<\/script></body></html>";
+
+  function hostContext() {
+    const width = window.innerWidth || 800;
+    return {
+      theme: scenario.theme === "dark" ? "dark" : "light",
+      displayMode: "inline",
+      availableDisplayModes: ["inline"],
+      containerDimensions: {width: width, maxHeight: 1400},
+      locale: "en-US",
+      timeZone: "UTC",
+      platform: width < 700 ? "mobile" : "desktop",
+      styles: {variables: {"--color-background-primary": scenario.theme === "dark" ? "#1c1917" : "#fffdf8"}}
+    };
+  }
+
+  function deliverTool() {
+    send(view.contentWindow, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-input",
+      params: {arguments: scenario.toolArguments || {}}
+    });
+    if (scenario.mode === "silent") return;
+    if (scenario.mode === "cancelled") {
+      send(view.contentWindow, {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-cancelled",
+        params: {reason: scenario.reason || "user action"}
+      });
+      return;
+    }
+    if (scenario.mode === "error") {
+      send(view.contentWindow, {
+        jsonrpc: "2.0",
+        method: "ui/notifications/tool-result",
+        params: {
+          isError: true,
+          content: [{type: "text", text: scenario.errorText || "synthetic tool failure"}],
+          structuredContent: scenario.payload || null
+        }
+      });
+      return;
+    }
+    send(view.contentWindow, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        isError: false,
+        content: [{type: "text", text: scenario.fallback || ""}],
+        structuredContent: scenario.payload
+      }
+    });
+  }
+
+  function answerTool(target, message) {
+    const mode = scenario.toolsMode || "ok";
+    if (mode === "silent") return;
+    if (mode === "error") {
+      send(target, {jsonrpc: "2.0", id: message.id, error: {code: -32000, message: "Run record unavailable"}});
+      return;
+    }
+    if (mode === "isError") {
+      send(target, {
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {isError: true, content: [{type: "text", text: "jarvis_get_run failed for this run"}]}
+      });
+      return;
+    }
+    const args = message.params && message.params.arguments ? message.params.arguments : {};
+    const record = scenario.runRecord || {marker: "RUN_RECORD_OK", run_id: args.run_id || ""};
+    send(target, {jsonrpc: "2.0", id: message.id, result: record});
+  }
+
+  window.addEventListener("message", function (event) {
+    if (event.source === attacker.contentWindow && event.data && event.data.foreignRelayed) {
+      record("attacker->host", event.data);
+      return;
+    }
+    if (event.source !== view.contentWindow) return;
+    const message = event.data;
+    record("view->host", message);
+    if (!message || message.jsonrpc !== "2.0") return;
+    if (message.method === "ui/initialize" && message.id != null) {
+      send(event.source, {
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: PROTOCOL,
+          hostInfo: {name: "jarvis-local-mcp-apps-harness", version: "0.6.0"},
+          hostCapabilities: {},
+          hostContext: hostContext()
+        }
+      });
+      return;
+    }
+    if (message.method === "ui/notifications/initialized") {
+      deliverTool();
+      return;
+    }
+    if (message.method === "ui/notifications/size-changed") {
+      const height = message.params && message.params.height;
+      if (typeof height === "number" && isFinite(height) && height > 0) {
+        view.style.height = Math.min(Math.ceil(height), 8000) + "px";
+      }
+      return;
+    }
+    if (message.method === "tools/call" && message.id != null) answerTool(event.source, message);
+  });
+
+  function label(entry) {
+    const message = entry.message || {};
+    if (message.foreignRelayed) return entry.direction + ":foreignRelayed";
+    if (message.method) return entry.direction + ":" + message.method;
+    if (message.id != null) return entry.direction + ":response";
+    return entry.direction + ":message";
+  }
+
+  window.__mcpHost = {
+    ready: function () { return attackerReady; },
+    sequence: function () { return log.map(label); },
+    fromView: function () {
+      return log.filter(function (entry) { return entry.direction === "view->host"; }).map(function (entry) { return entry.message; });
+    },
+    hostMessages: function () {
+      return log.filter(function (entry) { return entry.direction === "host->view"; }).map(function (entry) { return entry.message; });
+    },
+    calls: function () {
+      return log.filter(function (entry) {
+        return entry.direction === "view->host" && entry.message && entry.message.method === "tools/call";
+      }).map(function (entry) { return entry.message; });
+    },
+    height: function () { return view.offsetHeight; },
+    setTools: function (mode) { scenario.toolsMode = mode; },
+    start: function (next) {
+      scenario = next || scenario;
+      log.length = 0;
+      view.style.height = "160px";
+      view.src = scenario.viewUrl;
+    },
+    post: function (message) {
+      if (view.contentWindow) send(view.contentWindow, message);
+    },
+    foreign: function (message) {
+      attacker.contentWindow.postMessage({relay: message}, "*");
+    }
+  };
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+event_id,cohort,iv_before,iv_after,control_iv_change
+call-1,auction-announcement,17.4,18.5,0.4
+call-2,auction-announcement,18.7,19.4,-0.2
+cross-1,auction-completion,19.1,18.0,-0.3
+cross-2,auction-completion,20.2,19.4,-0.4

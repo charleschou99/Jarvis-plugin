@@ -1,0 +1,121 @@
+"""Synthetic, isolated qualification tests, including simulated operator metadata."""
+import hashlib
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from kit import engine, interpretations, outcomes, profiles
+from kit.store import Journal, encode, read
+
+
+class ValidationTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        data = self.state / "test.csv"
+        data.write_text("date,event_id,cohort,iv_before,iv_after,control_iv_change\n"
+                        "2025-01-01,a,first,2,3,0.2\n2025-01-02,b,second,2,4,0.3\n"
+                        "2025-01-03,c,third,2,3,0.3\n")
+        registry = self.state / "registry.json"
+        registry.write_text(encode({"fixture": {"path": data.name, "version": "1", "source": "Operator role fixture",
+                                                 "kind": "observations", "sha256": hashlib.sha256(data.read_bytes()).hexdigest()}}))
+        self.enterContext(patch.dict(os.environ, {"JARVIS_DATASETS_FILE": str(registry)}))
+
+    def study(self, minimum=2, cost="0.30", threshold="0.5", criteria=True, synthetic=False,
+              inspect_alias=False):
+        def op(action, **kwargs):
+            result = engine.operate(self.state, action, **kwargs)
+            self.assertNotEqual(result.get("status"), "failed", result)
+            return result
+        request = read(engine.ROOT / "examples/index-request.json")
+        request.update(round_trip_cost=cost, event_definition="Predefined matched events")
+        if criteria:
+            request["validation_criteria"] = {"min_sample_size": minimum, "mean_excess_above": threshold}
+        draft = op("framing", request=request, operation_id="validation", topic="index-options")
+        self.assertEqual(draft["output"]["brief"]["round_trip_cost"], cost)
+        approved = op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
+        order = op("order", parent=approved["run_id"])
+        data = "synthetic-index-events" if synthetic else "fixture"
+        op("split-dataset", dataset_id=data, training_through="2026-06-04" if synthetic else "2025-01-01")
+        args = dict(parent=order["run_id"], dataset_id=data)
+        train = op("study", **args)
+        with self.assertRaises(ValueError):
+            self.declare(train)
+        op("freeze-training", run=train["run_id"])
+        if inspect_alias:
+            alias = self.state / "alias.csv"
+            alias.write_text("session,event_id,cohort,iv_before,iv_after,control_iv_change\n"
+                             "2025-01-02, b ,second,2,4,0.3\n2025-01-03,c,third,2,3,0.3\n")
+            registry = self.state / "registry.json"
+            entries = read(registry)
+            entries["alias"] = {**entries["fixture"], "path": alias.name,
+                                "sha256": hashlib.sha256(alias.read_bytes()).hexdigest()}
+            registry.write_text(encode(entries))
+            op("split-dataset", dataset_id="alias", date_column="session", training_through="2025-01-02")
+            earlier = op("study", parent=order["run_id"], dataset_id="alias")
+            earlier_id = earlier["run_id"]
+            journal = Journal(self.state)
+            try:
+                with journal.db:
+                    snapshot, = journal.db.execute(
+                        "SELECT snapshot FROM outcome_index WHERE run_id=?", (earlier_id,)
+                    ).fetchone()
+                    legacy = {**json.loads(snapshot), "coverage": {"start": None, "end": None}}
+                    journal.db.execute("UPDATE outcome_index SET snapshot=? WHERE run_id=?",
+                                       (encode(legacy), earlier_id))
+                finding, = outcomes.findings(self.state, run_id=earlier_id)
+                self.assertEqual(finding["evidence_status"], "verified")
+                self.assertEqual(finding["coverage"], {"start": "2025-01-02", "end": "2025-01-02"})
+            finally:
+                journal.db.close()
+        return op("study", partition="holdout", **args), args
+
+    def declare(self, run):
+        item, = outcomes.findings(self.state, run_id=run["run_id"])
+        return interpretations.record(self.state, run_id=run["run_id"], evidence_sha256=item["evidence_sha256"],
+                                      conclusion="validated", operation_id=run["run_id"], rationale="Criteria met",
+                                      revisit="New period")
+
+    def test_only_original_holdout_qualifies_and_requires_intact_freeze(self):
+        run, args = self.study()
+        self.assertEqual(self.declare(run)["conclusion"], "validated")
+        with self.assertRaisesRegex(ValueError, "exploratory"):
+            self.declare(engine.operate(self.state, "study", partition="holdout", **args))
+        journal = Journal(self.state)
+        try:
+            with journal.db:
+                journal.db.execute("DELETE FROM events WHERE kind='training_frozen'")
+        finally:
+            journal.db.close()
+        self.assertNotEqual(interpretations.recall(self.state, run_id=run["run_id"])["findings"][0]["conclusion"], "validated")
+
+    def test_sample_too_small(self):
+        with self.assertRaisesRegex(ValueError, "criteria"):
+            self.declare(self.study(minimum=3)[0])
+
+    def test_prior_inspection_with_an_aliased_session_column(self):
+        run, _ = self.study(inspect_alias=True)
+        with self.assertRaisesRegex(ValueError, "exploratory"):
+            self.declare(run)
+
+    def test_cost_tie(self):
+        with self.assertRaisesRegex(ValueError, "cost"):
+            self.declare(self.study(cost="1.20")[0])
+
+    def test_no_prior_criteria(self):
+        with self.assertRaisesRegex(ValueError, "Predefine"):
+            self.declare(self.study(criteria=False)[0])
+
+    def test_synthetic_holdout(self):
+        with self.assertRaisesRegex(ValueError, "non-synthetic"):
+            self.declare(self.study(synthetic=True, minimum=1)[0])
+
+    def test_invalid_settings(self):
+        for settings in ({"round_trip_cost": "-1"}, {"round_trip_cost": "inf"},
+                         {"validation_criteria": {"min_sample_size": True, "mean_excess_above": "1"}}):
+            with self.assertRaises(ValueError):
+                profiles.settings(settings)

@@ -1,0 +1,11 @@
+{
+  "id": "software-ab",
+  "module": "software_ab",
+  "measure": "conversion rate",
+  "user_column": "user_id",
+  "outcome_column": "converted",
+  "benchmark": {"kind": "control_group", "column": "variant", "control": "A", "treatment": "B"},
+  "required_inputs": ["user_id", "variant", "converted"],
+  "checks": ["Each user has one assignment and a binary conversion outcome.", "Both groups are represented in each evaluated partition."],
+  "outputs": ["Control and treatment conversion rates", "Treatment minus control in percentage points"]
+}

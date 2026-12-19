@@ -1,0 +1,27 @@
+{
+  "question": "How often do cash-index openings beyond the prior session range fill within 1, 5 and 20 sessions?",
+  "hypothesis": "Some openings more than 0.30% outside the prior range touch the prior boundary within 20 sessions.",
+  "population": "Daily sessions from one cash index",
+  "universe": "A single cash index with consecutive exchange sessions",
+  "window": "Daily bars within each recorded chronological partition",
+  "metric": "daily cash-index range-gap fill rate",
+  "unit": "fraction of events",
+  "benchmark": {
+    "kind": "zero"
+  },
+  "test": "Estimate fill rates by horizon against a fixed zero reference.",
+  "deliverable": "Event-level results and the number of eligible and filled events at each horizon.",
+  "risk": "Incomplete follow-up can affect the sample at longer horizons.",
+  "analysis_method": {
+    "name": "Daily cash-index range gap",
+    "method": "Implement the recorded calculation rules."
+  },
+  "implementation_requirements": [
+    "Apply a strict 0.30% threshold relative to the prior session's high or low.",
+    "A touch of that boundary counts as a fill. Count the event session as session one.",
+    "Include an event in a 1-, 5-, or 20-session rate only when that many sessions are available.",
+    "Use the final training bar solely as the prior-session reference for the first holdout bar.",
+    "Qualifying event sessions, direction, prior-session boundary and first fill session",
+    "Eligible counts, filled counts and fill rates at 1, 5 and 20 sessions"
+  ]
+}

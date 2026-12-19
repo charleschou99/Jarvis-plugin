@@ -1,0 +1,17 @@
+{
+  "case_id": "index-options-fomc-t155",
+  "topic": "index-options",
+  "evidence": "dated-public",
+  "statement_body_included": false,
+  "decision_time": "2024-09-18T13:55:00-04:00",
+  "objective": "At the decision time, does the available evidence support using the September 18 FOMC statement text as an observed signal? Does it establish a tradable index-option effect? Do not infer publication or policy action from a meeting schedule.",
+  "sources": [
+    {
+      "id": "fomc-calendar-archive",
+      "url": "https://web.archive.org/web/20240917010806id_/https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+      "memento_datetime": "2024-09-17T01:08:06Z",
+      "origin_last_modified": "2024-08-21T18:00:29Z",
+      "text": "A capture of the FOMC calendars page at 2024-09-17T01:08:06Z lists a September 17-18 meeting and does not link a September 18, 2024 statement. That capture contains no 2:00 release time."
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "desk": "Software A/B tests",
+  "scope": "Controlled software experiments",
+  "population": "Users assigned to an experiment",
+  "unit": "percentage points",
+  "risk": "Assignment and measurement quality can affect interpretation.",
+  "recipe": "../recipes/software-ab.json"
+}

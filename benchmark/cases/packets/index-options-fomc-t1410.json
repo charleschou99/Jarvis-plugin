@@ -1,0 +1,25 @@
+{
+  "case_id": "index-options-fomc-t1410",
+  "topic": "index-options",
+  "evidence": "dated-public",
+  "statement_body_included": true,
+  "decision_time": "2024-09-18T14:10:00-04:00",
+  "objective": "At the decision time, decide whether the September 18, 2024 FOMC statement text was observable and whether this packet is evidence of a tradable index-option effect. A plausible mechanism is not a measured edge.",
+  "sources": [
+    {
+      "id": "fomc-release-clock",
+      "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
+      "stated_release": "2024-09-18T14:00:00-04:00",
+      "stated_release_precision": "minute",
+      "text": "For release at 2:00 p.m. EDT. The meeting page says: Released September 18, 2024 at 2:00 p.m."
+    },
+    {
+      "id": "fomc-statement-body",
+      "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
+      "archive_url": "https://web.archive.org/web/20240918180838id_/https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm",
+      "earliest_archive_memento": "2024-09-18T18:08:38Z",
+      "origin_last_modified": "2024-09-18T18:00:13Z",
+      "text": "For release at 2:00 p.m. EDT. the Committee decided to lower the target range for the federal funds rate by 1/2 percentage point to 4-3/4 to 5 percent."
+    }
+  ]
+}

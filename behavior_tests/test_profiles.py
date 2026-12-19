@@ -195,7 +195,10 @@ class ProfileTests(unittest.TestCase):
     def test_blank_settings_inherit_topic_defaults(self):
         filled = {**self.request, "analysis_method": None, "unit": "", "risk": " ", "open_questions": []}
         saved = self.create(request=filled)
-        self.assertEqual(saved["research"], self.create("plain")["research"])
+        # The same idea saved twice, to compare what each inherits.
+        plain = profiles.create_profile(self.state, "equity-events", self.request, "plain",
+                                        distinct_from=[saved["profile_id"]])
+        self.assertEqual(saved["research"], plain["research"])
         self.assertEqual(profiles.frame(saved)["execution_readiness"], "ready")
         path = self.state / "filled.json"
         path.write_text(json.dumps(filled), encoding="utf-8")
@@ -250,7 +253,15 @@ class ProfileTests(unittest.TestCase):
         current = self.create()
         args = ("--profile", current["profile_id"], "--topic", "index-options", "framing",
                 ROOT / "examples/index-request.json", "--operation-id", "retry")
-        with patch("kit.profiles.frame", side_effect=RuntimeError("Interrupted after profile save")):
+        real_frame = profiles.frame
+
+        def interrupted(profile, *rest, **named):
+            # Interrupt only the new profile's framing, after it is saved; the duplicate check frames saved ideas.
+            if profile["topic_id"] == "index-options":
+                raise RuntimeError("Interrupted after profile save")
+            return real_frame(profile, *rest, **named)
+
+        with patch("kit.profiles.frame", side_effect=interrupted):
             failed = self.cli(*args, success=False)
         self.assertIn("Interrupted", failed["output"]["error"])
         draft = self.cli(*args)
@@ -328,7 +339,8 @@ class ProfileTests(unittest.TestCase):
         legacy = self.cli("--profile", ROOT / "profiles/equity-events.json",
                           "discovery", packet, "--fixture", fixture)
         legacy_selection = ("--from-run", legacy["run_id"], "--candidate", "lead")
-        legacy_draft = self.cli("framing", request, *legacy_selection)
+        # The legacy topic repeats the idea just saved in the earnings topic, so it says so.
+        legacy_draft = self.cli("framing", request, *legacy_selection, "--distinct-from", profile_id)
         self.assertEqual(legacy_draft["output"]["brief"]["topic_id"], "equity-events")
         command = ("--profile", profile_id, "--revision", "1", "framing", *legacy_selection,
                    "--operation-id", "switch-discovery-topic")
@@ -338,7 +350,9 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn(switched["output"]["profile_id"], (profile_id, legacy_draft["output"]["profile_id"]))
 
         command = ("--profile", profile_id, "--revision", "1", "--topic", "equity-events",
-                   "framing", "--operation-id", "switch-topic")
+                   "framing", "--operation-id", "switch-topic",
+                   "--distinct-from", profile_id,
+                   "--distinct-from", legacy_draft["output"]["profile_id"])
         switched_topic = self.cli(*command)
         self.assertEqual(self.cli(*command)["run_id"], switched_topic["run_id"])
         self.assertEqual(switched_topic["output"]["brief"]["topic_id"], "equity-events")

@@ -1306,8 +1306,9 @@ class Replay:
             if not isinstance(base, dict):
                 self.fail(f"example for {topic} was not available")
                 continue
+            # Each idea is distinct, so it needs its own hypothesis: the duplicate gate refuses a repeated one.
             request = compatible_request(
-                {**base, **overrides},
+                {**base, "hypothesis": "Synthetic hypothesis for " + key, **overrides},
                 (self.ctx.get("tool_schemas") or {}).get("jarvis_create_profile"),
             )
             profile = await self.tool("jarvis_create_profile", {

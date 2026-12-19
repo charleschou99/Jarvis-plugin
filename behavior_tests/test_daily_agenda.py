@@ -54,6 +54,8 @@ class DailyAgendaTests(unittest.TestCase):
     def research(self, question, **changes):
         body = dict(self.request)
         body["question"] = question
+        # Each saved idea is distinct: the duplicate gate refuses a second idea with the same hypothesis.
+        body["hypothesis"] = "Synthetic hypothesis for: " + question
         body.update(changes)
         return body
 

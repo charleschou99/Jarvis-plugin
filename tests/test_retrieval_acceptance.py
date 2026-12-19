@@ -51,13 +51,13 @@ class RetrievalAcceptance(unittest.IsolatedAsyncioTestCase):
                 await call(session, "jarvis_revise_profile", {"profile_id": pid, "expected_revision": finding["revision"],
                     "operation_id": "revise", "changes": {"window": "A different holding period"}})
                 before = self.counts()
-                response = await call(session, "jarvis_search_studies", {"query": question})
+                response = await call(session, "jarvis_search_studies", {"query": question, "include_paused": True})
                 matching = [c for c in response["candidates"] if c.get("run_id") == report["run_id"]]
                 self.assertTrue(matching, response)
                 self.assertEqual(matching[0]["revision"], finding["revision"])
                 self.assertEqual(matching[0]["conclusion"], "unsupported")
                 self.assertIn("sample", matching[0]["revisit"])
-                reproduction = await call(session, "jarvis_search_studies", {"query": question, "reproduce": True})
+                reproduction = await call(session, "jarvis_search_studies", {"query": question, "reproduce": True, "include_paused": True})
                 self.assertEqual(reproduction["match_class"], "reproduction")
                 self.assertTrue(reproduction["reproduction_requested"])
                 self.assertIn("No reproduction has been executed", reproduction["next_step"])
@@ -70,6 +70,45 @@ class RetrievalAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(before, self.counts())
                 daily = await call(session, "jarvis_daily", {"operation_id": "after-search"})
                 self.assertFalse(any(item["profile_id"] == pid for item in daily["items"]))
+
+    async def test_paused_idea_leaves_search_but_stays_reachable_and_resumes(self):
+        async with stdio_client(self.params()) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                report = await workflow(session, "index-options")
+                finding = (await call(session, "jarvis_recall", {"run_id": report["run_id"]}))["findings"][0]
+                pid = finding["profile_id"]
+                profile = await call(session, "jarvis_get_profile", {"profile_id": pid, "revision": finding["revision"]})
+                question = profile["research"]["question"]
+                active = await call(session, "jarvis_search_studies", {"query": question})
+                self.assertEqual(active["candidates"][0]["profile_id"], pid)
+                self.assertEqual(active["coverage"]["paused_left_out"], 0)
+                briefing = await call(session, "jarvis_daily", {"operation_id": "before-park"})
+                await call(session, "jarvis_remember", {"operation_id": "park", "kind": "priority", "key": "priority", "value": "paused", "profile_id": pid})
+                parked = await call(session, "jarvis_search_studies", {"query": question})
+                self.assertEqual(parked["candidates"], [])
+                self.assertEqual(parked["match_class"], "new")
+                self.assertEqual(parked["coverage"]["paused_left_out"], 1)
+                self.assertEqual([set(row) for row in parked["paused_matches"]], [{"profile_id", "question", "conclusion"}])
+                self.assertEqual(parked["paused_matches"][0]["profile_id"], pid)
+                self.assertTrue(any("include_paused" in warning for warning in parked["warnings"]))
+                included = await call(session, "jarvis_search_studies", {"query": question, "include_paused": True})
+                self.assertEqual(included["candidates"][0]["run_id"], report["run_id"])
+                self.assertNotIn("paused_matches", included)
+                # Direct lookups reach the parked study; a bare question does not.
+                self.assertEqual((await call(session, "jarvis_recall", {"profile_id": pid}))["findings"][0]["run_id"], report["run_id"])
+                self.assertEqual((await call(session, "jarvis_recall", {"run_id": report["run_id"]}))["findings"][0]["profile_id"], pid)
+                by_question = await call(session, "jarvis_recall", {"query": question[:30]})
+                self.assertEqual(by_question["findings"], [])
+                self.assertEqual(by_question["paused_left_out"], 1)
+                self.assertEqual((await call(session, "jarvis_get_profile", {"profile_id": pid}))["profile_id"], pid)
+                looked = await call(session, "jarvis_investigate", {"position": 1, "briefing_id": briefing["briefing_id"]})
+                self.assertEqual(looked["current"]["profile_id"], pid)
+                self.assertTrue(await call(session, "jarvis_view_evidence", {"profile_id": pid}))
+                await call(session, "jarvis_remember", {"operation_id": "resume", "kind": "priority", "key": "priority", "value": "normal", "profile_id": pid})
+                back = await call(session, "jarvis_search_studies", {"query": question})
+                self.assertEqual(back["candidates"][0]["profile_id"], pid)
+                self.assertEqual(back["coverage"]["paused_left_out"], 0)
 
     async def test_public_restart_recalls_verified_research_without_writes(self):
         # Only the synthetic workflow and the temporary state directory are used.
@@ -103,7 +142,7 @@ class RetrievalAcceptance(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(self.params()) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                result = await call(session, "jarvis_search_studies", {"query": question})
+                result = await call(session, "jarvis_search_studies", {"query": question, "include_paused": True})
                 candidate = next(c for c in result["candidates"] if c.get("run_id") == report["run_id"])
                 self.assertEqual(candidate["revision"], finding["revision"])
                 self.assertEqual(candidate["evidence_sha256"], finding["evidence_sha256"])
@@ -117,11 +156,11 @@ class RetrievalAcceptance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(candidate["design"]["partition"], "training")
                 self.assertEqual(candidate["design"]["benchmark"], profile["research"]["benchmark"])
                 self.assertTrue(candidate["design"].get("coverage"))
-                changed = await call(session, "jarvis_search_studies", {"query": question, "design": {"window": "A different holding period"}})
+                changed = await call(session, "jarvis_search_studies", {"query": question, "include_paused": True, "design": {"window": "A different holding period"}})
                 sibling = next(s for c in changed["candidates"] for s in c.get("sibling_runs", []) if s.get("run_id") == report["run_id"])
                 self.assertIn("window", sibling["differences"])
                 self.assertEqual(sibling["evidence_sha256"], finding["evidence_sha256"])
-                reproduced = await call(session, "jarvis_search_studies", {"query": question, "reproduce": True})
+                reproduced = await call(session, "jarvis_search_studies", {"query": question, "reproduce": True, "include_paused": True})
                 self.assertEqual(reproduced["match_class"], "reproduction")
                 self.assertTrue(any(c.get("run_id") == report["run_id"] and c.get("evidence_sha256") == finding["evidence_sha256"] for c in reproduced["candidates"]))
         self.assertEqual(before, state_snapshot())

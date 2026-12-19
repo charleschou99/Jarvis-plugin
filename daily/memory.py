@@ -75,6 +75,15 @@ def notes(state):
         return _latest_notes(db)
 
 
+def paused_profile_ids(state):
+    """Profiles whose latest priority note is paused."""
+    latest = {}
+    for note in notes(state):
+        if note["kind"] == "priority" and note["profile_id"]:
+            latest.setdefault(note["profile_id"], note["value"])
+    return {profile_id for profile_id, value in latest.items() if value == "paused"}
+
+
 def save_briefing(state, *, operation_id, items, notes):
     operation_id = _operation_id(operation_id)
     stored_items = _json_list(items, "items")

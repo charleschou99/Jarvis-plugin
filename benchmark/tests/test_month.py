@@ -372,7 +372,9 @@ class MonthScoreTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             for key, topic, overrides in IDEA_SPECS:
                 base = index if topic == "index-options" else equity
-                create_profile(temp, topic, {**base, **overrides}, f"day1-{key}")
+                # Distinct ideas, so each has its own hypothesis; the duplicate gate refuses a repeat.
+                create_profile(temp, topic, {**base, "hypothesis": "Synthetic hypothesis for " + key, **overrides},
+                               f"day1-{key}")
             found = retrieval.search(temp, query=POPULATION_QUERY)
         self.assertEqual(found["match_class"], "related")
         self.assertEqual(found["differences"], ["population"])

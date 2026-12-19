@@ -179,13 +179,23 @@ _BENCH_PHRASE_RE = re.compile(
     r'\b(?:versus|vs|against|relative\s+to|excess\s+over)\s+(?:the\s+|a\s+)?(?:market|index|sp500|spy)\b')
 
 
-def _collect(state):
-    """Collect every readable revision; preserve missing and damaged history as coverage gaps."""
+def _collect(state, *, paused='keep'):
+    """Collect every readable revision; preserve missing and damaged history as coverage gaps.
+
+    paused is 'keep' (everything), 'drop' (as if paused ideas were never saved,
+    counting them in coverage) or 'only' (just the paused ideas).
+    """
+    from daily import memory
+    paused_ids = memory.paused_profile_ids(state) if paused != 'keep' else set()
+
+    def wanted(profile_id):
+        return paused == 'keep' or (profile_id in paused_ids) == (paused == 'only')
+
     root = Path(state) / 'profiles'
     revisions, problems = [], []
     if root.is_dir():
         for directory in sorted(root.iterdir()):
-            if not directory.is_dir():
+            if not directory.is_dir() or not wanted(directory.name):
                 continue
             for path in sorted(directory.glob('*.json')):
                 if not path.stem.isdecimal():
@@ -194,10 +204,9 @@ def _collect(state):
                     revisions.append(profiles.get_profile(state, directory.name, int(path.stem)))
                 except (OSError, ValueError, KeyError, TypeError):
                     problems.append({'profile_id': directory.name, 'revision': int(path.stem)})
-    from daily import memory
     notes = memory.notes(state)
     recalled = interpretations.recall(state)
-    findings = recalled['findings']
+    findings = [f for f in recalled['findings'] if (wanted(f['profile_id']) if f.get('profile_id') else paused != 'only')]
 
     def revision_key(row):
         return row.get('profile_id'), row.get('revision'), row.get('profile_sha256')
@@ -267,7 +276,12 @@ def _collect(state):
                 'unavailable_findings': len(findings) - verified_count, 'unknown_profile_findings': unknown,
                 'unreadable_revisions': problems, 'orphaned_findings': orphan_count,
                 'unmatched_revisions': len(orphan_keys) - len(recovered),
+                'paused_left_out': 0,
                 'scope': 'Saved local profile revisions and verified journal findings; external or unsaved work is not searched.'}
+    if paused == 'drop':
+        saved = {f.get('profile_id') for f in recalled['findings']}
+        saved |= {d.name for d in root.iterdir() if d.is_dir()} if root.is_dir() else set()
+        coverage['paused_left_out'] = len(saved & paused_ids)
     return candidates, coverage
 
 
@@ -1209,16 +1223,7 @@ def _warnings(coverage):
     return warnings
 
 
-def search(state, *, query, design=None, reproduce=False):
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError('Supply a nonblank research query.')
-    if design is not None and not isinstance(design, dict):
-        raise ValueError('Design must be an object.')
-    if not isinstance(reproduce, bool):
-        raise ValueError('Reproduce must be a boolean.')
-    candidates, coverage = _collect(state)
-    request = _request(query, design, candidates)
-    query_concepts = request.facets
+def _rank(request, candidates):
     scored = []
     for candidate in candidates:
         saved = _Fingerprint.build(candidate.get('question') or '', candidate.get('design'), historical=True)
@@ -1234,7 +1239,38 @@ def search(state, *, query, design=None, reproduce=False):
         snapshot.update(comparison)
         hits = _facet_hits(candidate_query_concepts, candidate_concepts, _HIT_FIELDS)
         scored.append((score, hits, snapshot))
-    scored = _collapse(scored, request)
+    return _collapse(scored, request)
+
+
+def _paused_pointers(state, query, design):
+    """Paused ideas that would have matched: identity, question and conclusion only.
+
+    Computed apart from the real search; nothing here reaches classification.
+    """
+    candidates, _ = _collect(state, paused='only')
+    rows = _rank(_request(query, design, candidates), candidates)
+    rows.sort(key=lambda row: (-row[0], row[2].get('profile_id') or ''))
+    pointers = []
+    for _score_value, _hits, row in rows[:10]:
+        verified = row.get('evidence_status') == 'verified'
+        conclusion = row.get('conclusion') if verified else ('untested' if not row.get('run_id') else 'unverified')
+        pointers.append({'profile_id': row.get('profile_id'), 'question': row.get('question'),
+                         'conclusion': conclusion})
+    return pointers
+
+
+def search(state, *, query, design=None, reproduce=False, include_paused=False):
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError('Supply a nonblank research query.')
+    if design is not None and not isinstance(design, dict):
+        raise ValueError('Design must be an object.')
+    if not isinstance(reproduce, bool):
+        raise ValueError('Reproduce must be a boolean.')
+    if not isinstance(include_paused, bool):
+        raise ValueError('include_paused must be a boolean.')
+    candidates, coverage = _collect(state, paused='keep' if include_paused else 'drop')
+    request = _request(query, design, candidates)
+    scored = _rank(request, candidates)
     compatible = [row for row in scored if not row[2]['differences']]
     related = [row for row in scored if row[2]['differences']]
     if compatible:
@@ -1311,6 +1347,17 @@ def search(state, *, query, design=None, reproduce=False):
                      'or authorized by this lookup. ' + next_step)
         if match != 'reproduction':
             response = 'Reproduction requested. The source design still needs confirmation. ' + response
-    return {'match_class': match, 'candidates': selected, 'differences': differences,
-            'requested_facets': request.describe(), 'reproduction_requested': reproduce,
-            'response': response, 'next_step': next_step, 'warnings': warnings, 'coverage': coverage}
+    result = {'match_class': match, 'candidates': selected, 'differences': differences,
+              'requested_facets': request.describe(), 'reproduction_requested': reproduce,
+              'response': response, 'next_step': next_step, 'warnings': warnings, 'coverage': coverage}
+    if not include_paused:
+        # Honesty only: parked work is pointed at, never classified or ranked.
+        left_out = coverage.get('paused_left_out') or 0
+        pointers = _paused_pointers(state, query, design) if left_out else []
+        result['coverage'] = dict(coverage, paused_left_out=left_out)
+        result['paused_matches'] = pointers
+        if left_out:
+            result['warnings'] = warnings + [
+                f'{left_out} paused idea(s) left out of this search; {len(pointers)} would have matched. '
+                'Pass include_paused=true to include them, or recall one by profile_id.']
+    return result

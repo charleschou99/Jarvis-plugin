@@ -34,10 +34,11 @@ def _adapter(source, path):
 
 
 def _copy_factories(destination):
-    """Copy the runnable plugin only. The checkout, git dir, and local state stay put."""
+    """Copy the runnable plugin only. The checkout, git dir, and local state stay put. Idea creation searches saved
+    studies, so the daily package travels with kit."""
     destination.mkdir(parents=True)
     ignore = shutil.ignore_patterns(".git", ".venv", "var", "__pycache__", "*.sqlite3", ".env")
-    for name in ("kit", "recipes", "profiles", "examples", "skills"):
+    for name in ("kit", "daily", "recipes", "profiles", "examples", "skills"):
         shutil.copytree(ROOT / name, destination / name, ignore=ignore)
     for name in ("run.py", "factories.json"):
         shutil.copyfile(ROOT / name, destination / name)

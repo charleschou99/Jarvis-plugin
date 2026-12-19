@@ -218,7 +218,8 @@ class FactoryTests(unittest.TestCase):
 
     def test_approval_cannot_be_reused_for_another_draft(self):
         draft = self.cli("framing", self.ex / "index-request.json")
-        other = self.cli("framing", self.ex / "index-request.json")
+        other = self.cli("framing", self.ex / "index-request.json",
+                         "--distinct-from", draft["output"]["profile_id"])
         request = self.cli("approval-request", draft["run_id"])
         approved = approval.record(request, request["brief_sha256"], FIXTURE_REVIEWER)
         with self.assertRaisesRegex(ValueError, "hash|exact reviewed draft"):
@@ -295,6 +296,7 @@ class FactoryTests(unittest.TestCase):
         path = self.state / "request.json"
         path.write_text(json.dumps(request), encoding="utf-8")
         draft = self.cli("framing", path)
+        first_profile_id = draft["output"]["profile_id"]
         approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         self.assertEqual(approval["output"]["brief"]["benchmark"], {"kind": "zero"})
         mismatch = self.cli("order", "--approval", approval["run_id"], success=False)
@@ -307,7 +309,7 @@ class FactoryTests(unittest.TestCase):
         desk["recipe"] = recipe
         profile = self.state / "profile.json"
         profile.write_text(json.dumps(desk), encoding="utf-8")
-        draft = self.cli("--profile", profile, "framing", path)
+        draft = self.cli("--profile", profile, "framing", path, "--distinct-from", first_profile_id)
         approval = self.cli("--profile", profile, "approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
         order = self.cli("--profile", profile, "order", "--approval", approval["run_id"])
         self.cli("split-dataset", "synthetic-index-events", "--training-through", datasets.DEMO_CUTOFF)

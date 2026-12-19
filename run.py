@@ -65,6 +65,7 @@ def parser():
     cmd.add_argument("--candidate", choices=("lead", "alternative"))
     cmd.add_argument("--live", action="store_true",
                      help="Have the configured model independently review a complete brief before approval")
+    cmd.add_argument("--distinct-from", action="append", default=argparse.SUPPRESS, help="Saved profile ID this idea is distinct from; name each profile the refusal lists")
     sub.add_parser("list-topics")
     cmd = sub.add_parser("create-topic")
     cmd.add_argument("definition", type=Path)
@@ -73,6 +74,7 @@ def parser():
     cmd = sub.add_parser("create-profile")
     cmd.add_argument("request", type=Path)
     cmd.add_argument("--operation-id", required=True)
+    cmd.add_argument("--distinct-from", action="append", default=argparse.SUPPRESS, help="Saved profile ID this idea is distinct from; name each profile the refusal lists")
     cmd = sub.add_parser("revise-profile")
     cmd.add_argument("changes", type=Path)
     cmd.add_argument("--expected-revision", type=int, required=True)
@@ -267,7 +269,11 @@ def main(argv=None):
             elif args.action == "create-profile":
                 request = read(args.request)
                 topic = args.topic or profiles.select_default_topic(args.state, request)
-                result = profiles.create_profile(args.state, topic, request, args.operation_id)
+                result = profiles.create_profile(args.state, topic, request, args.operation_id,
+                                                 distinct_from=getattr(args, "distinct_from", None))
+                related = profiles.related_candidates(args.state, result)
+                if related:
+                    result = {**result, "related_candidates": related}
             else:
                 result = profiles.revise_profile(args.state, args.profile, read(args.changes), args.expected_revision, args.operation_id)
             print(json.dumps(result, ensure_ascii=False, indent=2))

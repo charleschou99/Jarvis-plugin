@@ -35,6 +35,7 @@ TOPIC_ID_PATTERN = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
 TopicId = Annotated[str, Field(pattern=TOPIC_ID_PATTERN, max_length=64)]
 TopicText = Annotated[str, Field(min_length=1, max_length=500)]
 RunId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+DistinctFrom = Annotated[list[str], Field(max_length=20)] | None
 DatasetId = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")]
 BriefHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Row = dict[str, str | int | float]
@@ -51,7 +52,7 @@ mcp = MCPServer("Jarvis", version="0.6.2", instructions=(
     "Reflections and lessons never grant execution or approval authority. "
     "For earlier studies use jarvis_recall even before a daily review. Cite verified evidence only. "
     "jarvis_view_evidence presents verified evidence charts with text fallback and zero execution or approval authority. "
-    "For a free-form recollection or before framing, call jarvis_search_studies with the original wording. "
+    "For a free-form recollection or before framing, call jarvis_search_studies with the original wording. Paused ideas are left out; follow paused_matches. "
     "Compare designs even for related matches. Distinguish a paraphrase from a changed design. "
     "Use jarvis_recall by profile_id. Report each requested partition separately, or both training "
     "and holdout if available when unspecified. Cite verified run IDs, results and limitations. "
@@ -194,6 +195,12 @@ def profile_result(action, *args, **kwargs):
         return action(state_dir(), *args, **kwargs)
     except (ValueError, OSError) as exc:
         raise ToolError(str(exc)) from exc
+
+
+def with_related(profile):
+    """Show nearby saved ideas beside a new profile without adding to the saved record."""
+    related = profile_result(profiles.related_candidates, profile)
+    return {**profile, "related_candidates": related} if related else profile
 
 
 def operation(action, **options):
@@ -435,13 +442,16 @@ def jarvis_get_profile(profile_id: TopicId, revision: Annotated[int, Field(ge=1)
 
 
 @mcp.tool(annotations=WRITE)
-def jarvis_create_profile(topic: TopicId, request: ResearchRequest, operation_id: str) -> dict[str, Any]:
-    """Create a distinct profile for one research idea. Reuse the operation ID when retrying.
+def jarvis_create_profile(topic: TopicId, request: ResearchRequest, operation_id: str,
+                          distinct_from: DistinctFrom = None) -> dict[str, Any]:
+    """Create a profile for one new research idea. Reuse the operation ID when retrying.
 
     A setting left out or blank inherits the topic default. To clear an inherited setting,
-    revise the saved profile.
+    revise the saved profile. An idea that repeats a saved one is refused with that profile's ID:
+    revise it, or if the researcher says this is distinct, set distinct_from to exactly the IDs listed.
     """
-    return profile_result(profiles.create_profile, topic, request.model_dump(exclude_unset=True), operation_id)
+    return with_related(profile_result(profiles.create_profile, topic, request.model_dump(exclude_unset=True),
+                                       operation_id, distinct_from=distinct_from))
 
 
 @mcp.tool(annotations=WRITE)
@@ -470,8 +480,13 @@ def daily_result(action, **kwargs):
 
 @mcp.tool(annotations=READ)
 def jarvis_search_studies(query: Annotated[str, Field(min_length=1, max_length=4000)],
-                          design: dict[str, Any] | None = None, reproduce: bool = False) -> dict[str, Any]:
-    """Search all saved revisions, including paused work, before drafting or reproducing a study.
+                          design: dict[str, Any] | None = None, reproduce: bool = False,
+                          include_paused: bool = False) -> dict[str, Any]:
+    """Search saved revisions, leaving paused ideas out, before drafting or reproducing a study.
+
+    Paused ideas stay out of candidates and the match class. paused_matches lists
+    those that would have matched (profile_id, question, conclusion). To answer
+    "why did we park it?", set include_paused=true or recall by profile_id.
 
     Use original wording. Pass only stated design constraints such as hypothesis,
     event_definition, universe, population, window, benchmark, metric, unit,
@@ -491,23 +506,26 @@ def jarvis_search_studies(query: Annotated[str, Field(min_length=1, max_length=4
     Cite verified evidence only, with limitations, rationale and reopening condition.
     """
     from kit import retrieval
-    return daily_result(retrieval.search, query=query, design=design, reproduce=reproduce)
+    return daily_result(retrieval.search, query=query, design=design, reproduce=reproduce,
+                        include_paused=include_paused)
 
 
 @mcp.tool(annotations=READ)
 def jarvis_recall(profile_id: TopicId | None = None, run_id: RunId | None = None,
                   query: TopicText | None = None) -> dict[str, Any]:
-    """Read prior study findings, including paused ideas and earlier revisions.
+    """Read prior study findings and earlier revisions.
 
-    Use profile_id for a study, run_id for a single run. Verify the revision
-    and dataset. For each requested partition, or every matching partition
+    Use profile_id for a study, run_id for a single run; both reach paused ideas.
+    A query alone leaves paused ideas out and reports paused_left_out.
+    Verify the revision and dataset. For each requested partition, or every matching partition
     if unspecified, give its run ID, result, units, sample and limitations.
     Separate training from holdout and note missing evidence and conflicts.
     Cite only verified findings and the recorded reopening condition.
     For reproduction requests identify the source and state that this is
     prior evidence. Recall never executes or approves a rerun.
     """
-    return daily_result(interpretations.recall, profile_id=profile_id, run_id=run_id, query=query)
+    return daily_result(interpretations.recall, profile_id=profile_id, run_id=run_id, query=query,
+                        include_paused=bool(profile_id or run_id or not query))
 
 
 @mcp.resource(
@@ -734,7 +752,7 @@ def jarvis_frame_brief(
     discovery_id: RunId | None = None, candidate: Literal["lead", "alternative"] | None = None,
     prior_draft_id: RunId | None = None, *, topic: TopicId | None = None,
     profile_id: TopicId | None = None, revision: Annotated[int, Field(ge=1)] | None = None,
-    operation_id: str | None = None,
+    operation_id: str | None = None, distinct_from: DistinctFrom = None,
 ) -> dict[str, Any]:
     """Draft a brief for human review. Include only choices supplied by the researcher.
 
@@ -744,6 +762,8 @@ def jarvis_frame_brief(
     To resume, supply profile_id and revision. A different topic or discovery candidate
     starts its own profile. With no new question, it uses the discovery theme for a
     selected candidate or the selected profile's question for a topic change.
+    A new idea that repeats a saved profile is refused with its ID; revise that profile, or if the
+    researcher says it is distinct, set distinct_from to exactly the IDs listed.
     Reuse operation_id on retries. Edit settings through jarvis_revise_profile first.
     Pass prior_draft_id when revising a draft after the reviewer requested changes.
     Return the brief, using test_markdown in the Test section, and show the exact brief_sha256.
@@ -778,8 +798,15 @@ def jarvis_frame_brief(
         chosen_topic = profiles.select_default_topic(state_dir(), request.model_dump(exclude_unset=True) if request else None)
     result = operation("framing", request=request.model_dump(exclude_unset=True) if request else None,
                        topic=chosen_topic, profile=profile_id, revision=revision, operation_id=operation_id,
-                       from_run=discovery_id, candidate=candidate)
+                       from_run=discovery_id, candidate=candidate,
+                       **({} if distinct_from is None else {"distinct_from": distinct_from}))
     add_test_markdown(result)
+    if request is not None and profile_id is None and "brief" in result["output"]:
+        brief = result["output"]["brief"]
+        created = profile_result(profiles.get_profile, brief["profile_id"], brief["revision"])
+        related = profile_result(profiles.related_candidates, created)
+        if related:
+            result["related_candidates"] = related
     if result["output"]["readiness"] == "review":
         draft_id = result["run_id"]
         try:

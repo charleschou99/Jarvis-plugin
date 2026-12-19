@@ -87,7 +87,7 @@ class ReflectionAcceptance(unittest.IsolatedAsyncioTestCase):
             created.append(await call(session, "jarvis_create_profile", {
                 "topic": "synthetic-reflection",
                 "operation_id": f"idea-{index}",
-                "request": {"question": QUESTIONS[index], "hypothesis": "Synthetic fixture only."},
+                "request": {"question": QUESTIONS[index], "hypothesis": f"Synthetic fixture {index} only."},
             }))
         return created
 

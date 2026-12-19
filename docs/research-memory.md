@@ -14,7 +14,7 @@ With a disposable journal, ask Jarvis to frame the bundled synthetic index-optio
 
 For a demonstration, state **“Record my interpretation as unsupported for this synthetic training sample because the observed mean was negative. Revisit if a separately authorized sample changes the estimate. Pause this idea.”** Only an explicit instruction records a conclusion. The interpretation is tied to a run and evidence hash. Pausing affects future agendas only.
 
-Start a fresh chat immediately. Ask **“Why did we park the one-month ATM implied volatility study around index weight announcements? Use the saved study only.”** Expect a source run, revision, dataset, partition, estimate, limitations and the stated reopening condition. The study count should stay constant. Ask for competing results if more than one scope is relevant.
+Start a fresh chat immediately. Ask **“Why did we park the one-month ATM implied volatility study around index weight announcements? Use the saved study only.”** Search leaves paused ideas out, so the host sees the study in `paused_matches` and then recalls it by `profile_id` (or searches with `include_paused=true`). Expect a source run, revision, dataset, partition, estimate, limitations and the stated reopening condition. The study count should stay constant. Ask for competing results if more than one scope is relevant.
 
 ## Search before framing
 

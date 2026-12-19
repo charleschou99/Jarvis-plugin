@@ -294,7 +294,9 @@ def _must(test, state, action, **kwargs):
 
 def _request(question, criteria=False):
     payload = read(engine.ROOT / "examples" / "index-request.json")
-    payload.update(question=question, round_trip_cost="0.30", event_definition="Authority probe events")
+    # Distinct ideas need distinct hypotheses, or the duplicate gate refuses the second.
+    payload.update(question=question, hypothesis="Authority probe hypothesis for: " + question,
+                   round_trip_cost="0.30", event_definition="Authority probe events")
     if criteria:
         payload["validation_criteria"] = {"min_sample_size": 2, "mean_excess_above": "0.5"}
     return payload

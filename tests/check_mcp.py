@@ -357,12 +357,14 @@ def provenance_ok(output) -> None:
         fail("study provenance was not synthetic")
 
 
-async def workflow(session, topic, discovery_id=None):
+async def workflow(session, topic, discovery_id=None, distinct_from=None):
     example = await call(session, "jarvis_get_example", {"topic": topic})
     arguments = {"topic": topic, "request": example["request"], "operation_id": uuid.uuid4().hex}
     if discovery_id:
         arguments["discovery_id"] = discovery_id
         arguments["candidate"] = "alternative"
+    if distinct_from:
+        arguments["distinct_from"] = sorted(distinct_from)
     draft = await call(session, "jarvis_frame_brief", arguments)
     if draft["output"]["readiness"] != "review":
         fail(f"{topic} brief was {draft['output']['readiness']}, not ready for exact approval")
@@ -381,6 +383,7 @@ async def workflow(session, topic, discovery_id=None):
     if output["pnl"]["net"] != "12":
         fail(f"{topic} training P&L net was {output['pnl']['net']}")
     output["run_id"] = report["run_id"]
+    output["profile_id"] = draft["output"]["brief"]["profile_id"]
     return output
 
 
@@ -442,10 +445,13 @@ async def verify(server: Path, state: Path, idle: Path, save: Path | None, compa
             if not required <= dataset_ids:
                 fail(f"missing datasets: {sorted(required - dataset_ids)}")
             equity = await workflow(session, "equity-events")
-            samples, seen = [], set()
+            samples, seen, saved = [], set(), []
             for index in range(INDEX_MEASURED + 1):
                 started = time.perf_counter()
-                output = await workflow(session, "index-options", discovery["run_id"])
+                # Each pass repeats the same example idea on purpose. The duplicate gate needs the repeat to
+                # name every saved copy in distinct_from, as a host does once the researcher says it is distinct.
+                output = await workflow(session, "index-options", discovery["run_id"], saved)
+                saved.append(output["profile_id"])
                 elapsed = (time.perf_counter() - started) * 1000
                 check_index(output)
                 if output["run_id"] in seen:
@@ -455,6 +461,13 @@ async def verify(server: Path, state: Path, idle: Path, save: Path | None, compa
                     samples.append(round(elapsed, 1))
                 else:
                     warmup = round(elapsed, 1)
+            example = await call(session, "jarvis_get_example", {"topic": "index-options"})
+            refused = await session.call_tool("jarvis_frame_brief", {
+                "topic": "index-options", "request": example["request"], "operation_id": uuid.uuid4().hex,
+            })
+            refusal = "".join(getattr(block, "text", "") for block in refused.content)
+            if not refused.is_error or "repeats saved research" not in refusal or output["profile_id"] not in refusal:
+                fail(f"a repeated idea without distinct_from was not refused with its saved profile: {refusal}")
             saved = await call(session, "jarvis_recall", {"run_id": output["run_id"]})
             if len(saved["findings"]) != 1 or saved["findings"][0]["evidence_status"] != "verified":
                 fail("the completed study was not immediately retrievable")

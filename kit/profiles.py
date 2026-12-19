@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import uuid
 
-from . import calculations
+from . import calculations, design as designs
 from .store import digest, encode, read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,7 +281,66 @@ def list_profiles(state, topic_id=None):
     return [summary for _, summary in found]
 
 
-def create_profile(state, topic_id, research, operation_id, selected=None, topic_context=None):
+# Settings that describe a design. The gate asks saved-study search about those the request states.
+DESIGN_FIELDS = ("hypothesis", "universe", "population", "event_definition", "window", "metric", "unit",
+                 "benchmark", "benchmark_description", "analysis_method", "round_trip_cost", "validation_criteria")
+
+
+def search_saved_studies(state, question, design):
+    """The one call from idea creation into saved-study search.
+
+    A paused idea still counts: parking work does not make repeating it new. The duplicate gate and
+    the related-ideas list both go through here.
+    """
+    from . import retrieval
+    return retrieval.search(state, query=question, design=design, include_paused=True)
+
+
+def stated_design(research, keys=None):
+    return {key: research[key] for key in DESIGN_FIELDS
+            if (keys is None or key in keys) and not blank(research.get(key))}
+
+
+def find_duplicates(state, topic_id, research, keys=None):
+    """Saved ideas a new idea would repeat: the same design by saved-study search, or the same
+    hypothesis in this topic. Read-only. Returns [{profile_id, revision, why}] sorted by profile ID."""
+    found = {}
+    for candidate in search_saved_studies(state, research["question"], stated_design(research, keys))["candidates"]:
+        if not candidate["differences"]:
+            found[candidate["profile_id"]] = {"profile_id": candidate["profile_id"],
+                                              "revision": candidate["revision"], "why": "the same design"}
+    stated = stated_design(research, keys)
+    hypothesis = stated.pop("hypothesis", "")
+    for saved in list_profiles(state) if hypothesis.strip() else ():
+        if (saved.get("topic_id") != topic_id or saved["profile_id"] in found
+                or not designs.agrees("hypothesis", hypothesis, saved["hypothesis"])):
+            continue
+        # A stated setting that contradicts the saved one makes this a different design under one hypothesis.
+        held = get_profile(state, saved["profile_id"])["research"]
+        if not any(not blank(held.get(key)) and not designs.agrees(key, value, held[key]) for key, value in stated.items()):
+            found[saved["profile_id"]] = {"profile_id": saved["profile_id"], "revision": saved["revision"],
+                                          "why": "the same hypothesis in this topic"}
+    return sorted(found.values(), key=lambda item: item["profile_id"])
+
+
+def related_candidates(state, profile, limit=5):
+    """Other saved ideas near a profile, for the researcher to compare. Read-only."""
+    research = profile["research"]
+    rows = search_saved_studies(state, research["question"], stated_design(research))["candidates"]
+    return [{key: row[key] for key in ("profile_id", "revision", "question", "differences")}
+            for row in rows if row["profile_id"] != profile["profile_id"]][:limit]
+
+
+def duplicate_refusal(matches, distinct_from):
+    ids = [match["profile_id"] for match in matches]
+    listed = "; ".join(f"{m['profile_id']} (revision {m['revision']}, {m['why']})" for m in matches)
+    named = f" You named {sorted(distinct_from)}, which is not the same set." if distinct_from else ""
+    return ("This idea repeats saved research: " + listed + "." + named + " Revise that profile with "
+            "jarvis_revise_profile, or, if this is a distinct idea, save it again with distinct_from set to "
+            f"exactly these profile IDs: {ids} (CLI: --distinct-from ID for each).")
+
+
+def create_profile(state, topic_id, research, operation_id, selected=None, topic_context=None, distinct_from=None):
     operation(operation_id)
     identifier(topic_id)
     research = settings(research)
@@ -307,10 +366,18 @@ def create_profile(state, topic_id, research, operation_id, selected=None, topic
     if not effective["population"]:
         effective["population"] = effective["universe"]
     effective["analysis_method"] = bind_method(effective["analysis_method"])
+    if distinct_from is not None and (not isinstance(distinct_from, list)
+                                      or not all(isinstance(item, str) for item in distinct_from)):
+        raise ValueError("Name the saved profile IDs in distinct_from as a list of text.")
+    matches = find_duplicates(state, topic_id, effective, {*supplied, *(["hypothesis"] if selected else [])})
+    if matches and sorted(distinct_from or []) != [match["profile_id"] for match in matches]:
+        raise ValueError(duplicate_refusal(matches, distinct_from))
     value = {"schema_version": 2, "profile_id": profile_id, "revision": 1, "topic_id": topic_id,
              "original_question": research["question"], "topic_snapshot": topic, "research": effective,
              "discovery": selected, "operation_id": operation_id, "request_sha256": request_hash,
              "previous_sha256": None, "method_calculation": method_calculation(effective)}
+    if matches:
+        value["acknowledged_distinct_from"] = [match["profile_id"] for match in matches]
     value["profile_sha256"] = digest(value)
     publish(first, value)
     return value

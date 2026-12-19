@@ -229,7 +229,7 @@ def prepare_profile(args, db, context, request):
         topic = profiles.topic_from_legacy(args.topic or profiles.context_topic_id(context), context)
         source_override = topic
     return profiles.create_profile(args.state, topic["topic_id"], request, args.operation_id,
-                                   selected, source_override)
+                                   selected, source_override, getattr(args, "distinct_from", None))
 
 
 def run(args, db):

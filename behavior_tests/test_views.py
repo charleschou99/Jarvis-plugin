@@ -836,8 +836,10 @@ class ViewTests(unittest.TestCase):
             }))
             request_a = _request()
             request_a["question"] = "Idea A: does implied volatility rise around weight announcements?"
+            request_a["hypothesis"] = "Implied volatility rises around weight announcements."
             request_b = _request()
             request_b["question"] = "Idea B: does implied volatility fall after index deletions?"
+            request_b["hypothesis"] = "Implied volatility falls after index deletions."
             request_b["round_trip_cost"] = "0.10"
             profile_a, order_a = self._approve(state, "idea-a", request_a)
             profile_b, order_b = self._approve(state, "idea-b", request_b)

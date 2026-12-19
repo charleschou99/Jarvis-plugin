@@ -320,7 +320,7 @@ class DesignRetrievalTests(unittest.TestCase):
 
     def test_paused_revisions_and_conflicting_conclusions_stay_visible(self):
         paused = _gap('paused', priority='paused')
-        found = self.search(paused['question'], [paused])
+        found = self.search(paused['question'], [paused], include_paused=True)
         self.assertEqual(found['match_class'], 'exact')
         self.assertEqual(found['candidates'][0]['priority'], 'paused')
         older = _gap('same', revision=1, run_id='old', conclusion='unsupported')

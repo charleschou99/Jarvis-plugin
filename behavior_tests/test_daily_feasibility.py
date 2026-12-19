@@ -280,6 +280,7 @@ class DailyFeasibilityTests(unittest.TestCase):
             request = {
                 **self.equity,
                 "question": question,
+                "hypothesis": "Synthetic hypothesis for: " + question,
                 "analysis_method": {"name": name},
                 "benchmark": {
                     "kind": "matched_control",

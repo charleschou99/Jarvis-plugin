@@ -330,7 +330,8 @@ class AuthorityMcpTests(unittest.TestCase):
         }, require_change=True))
         parked = payload_of(await self._call(client, "jarvis_frame_brief", {
             "topic": "equity-events",
-            "request": {**other_request, "question": "A third idea is waiting on requested changes."},
+            "request": {**other_request, "question": "A third idea is waiting on requested changes.",
+                        "hypothesis": "A third authority idea differs from the second."},
             "operation_id": "auth-frame-c",
         }, require_change=True))
         await self._call(client, "jarvis_request_changes", {

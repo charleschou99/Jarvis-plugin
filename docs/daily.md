@@ -44,7 +44,7 @@ You approve a specific draft and hash. A changed brief needs a new approval. Not
 
 ## Recall and search
 
-Ask about an earlier study in this chat or a fresh one. `jarvis_recall` reads verified findings, including paused ideas, before the next daily review. Expect the revision, dataset, partition, estimate, limitations and any reopening condition. The study count stays the same.
+Ask about an earlier study in this chat or a fresh one. `jarvis_recall` reads verified findings before the next daily review. A paused idea is reached by `profile_id` or `run_id`; a question alone leaves it out and reports `paused_left_out`. Expect the revision, dataset, partition, estimate, limitations and any reopening condition. The study count stays the same.
 
 Before framing a free-form question, `jarvis_search_studies` searches saved revisions. Resolve a numbered briefing item with `jarvis_investigate` first. A missing local match says nothing about other journals. Search does not approve a brief or start a study.
 

@@ -89,10 +89,14 @@ def resolved_findings(state, *, profile_id=None, run_id=None):
         yield finding, applied
 
 
-def recall(state, *, profile_id=None, run_id=None, query=None):
+def recall(state, *, profile_id=None, run_id=None, query=None, include_paused=True):
     """Read findings and their sourced interpretations without changing research state."""
-    from daily import agenda, feasibility
+    from daily import agenda, feasibility, memory
     found = [finding for finding, _ in resolved_findings(state, profile_id=profile_id, run_id=run_id)]
+    # The server leaves paused ideas out of a free-text query alone, as search does.
+    paused = set() if include_paused else memory.paused_profile_ids(state)
+    left_out = {f.get("profile_id") for f in found} & paused
+    found = [f for f in found if f.get("profile_id") not in paused]
     for finding in found:
         if finding["evidence_status"] == "unindexed":
             finding["next_step"] = "Backfill this journal with jarvis_rebuild_memory, then check the source again."
@@ -120,6 +124,9 @@ def recall(state, *, profile_id=None, run_id=None, query=None):
     statuses = []
     for item in agenda.items(state):
         if profile_id and item["profile_id"] != profile_id:
+            continue
+        if item["profile_id"] in paused:
+            left_out.add(item["profile_id"])
             continue
         if run_id and not any(f.get("profile_id") == item["profile_id"] for f in found):
             continue
@@ -151,4 +158,7 @@ def recall(state, *, profile_id=None, run_id=None, query=None):
             found = [f for f in found if needle in encode(f).casefold()]
             ids = {f.get("profile_id") for f in found}
             statuses = [p for p in statuses if p.get("profile_id") in ids or needle in encode(p).casefold()]
-    return {"findings": found, "profiles": statuses}
+    result = {"findings": found, "profiles": statuses}
+    if paused:
+        result["paused_left_out"] = len(left_out)
+    return result

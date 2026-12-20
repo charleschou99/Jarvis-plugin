@@ -37,7 +37,6 @@ review_conflict
 import json
 import re
 import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 from kit import warm
@@ -80,19 +79,6 @@ def _snapshot(path):
 
 def _snapshot_digest(raw):
     return b"absent" if raw is _ABSENT else warm.sha(raw)
-
-
-def _rows(path, sql, raw):
-    """Rows of one query, from the bytes that were hashed when there are any, else from the file."""
-    if raw is _ABSENT:
-        return []
-    if raw is None:
-        return _query(path, sql)
-    try:
-        with closing(warm.memory_database(raw)) as db:
-            return [dict(row) for row in db.execute(sql)]
-    except sqlite3.Error as exc:
-        raise ValueError(f"{path.name} cannot be read.") from exc
 
 
 def items(state: Path) -> list[dict]:
@@ -160,10 +146,15 @@ def _profiles(state):
     return found
 
 
-def _connect(path):
-    if not path.is_file():
-        return None
+def _connect(path, raw):
+    """Query the exact snapshot behind the cache key, or read directly when uncached."""
     try:
+        if raw is _ABSENT:
+            return None
+        if raw is not None:
+            return warm.memory_database(raw)
+        if not path.is_file():
+            return None
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
         db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
@@ -172,8 +163,8 @@ def _connect(path):
         raise ValueError(f"{path.name} cannot be read.") from exc
 
 
-def _query(path, sql):
-    db = _connect(path)
+def _rows(path, sql, raw):
+    db = _connect(path, raw)
     if db is None:
         return []
     try:

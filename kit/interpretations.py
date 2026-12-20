@@ -3,7 +3,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import outcomes, profiles
+from . import outcomes, profiles, warm
 from .store import clean, encode, now
 
 _CONCLUSIONS = {"inconclusive", "unsupported", "promising", "validated", "superseded"}
@@ -91,6 +91,11 @@ def resolved_findings(state, *, profile_id=None, run_id=None):
 
 def recall(state, *, profile_id=None, run_id=None, query=None, include_paused=True):
     """Read findings and their sourced interpretations without changing research state."""
+    with warm.scope():
+        return _recall(state, profile_id, run_id, query, include_paused)
+
+
+def _recall(state, profile_id, run_id, query, include_paused):
     from daily import agenda, feasibility, memory
     found = [finding for finding, _ in resolved_findings(state, profile_id=profile_id, run_id=run_id)]
     # The server leaves paused ideas out of a free-text query alone, as search does.
@@ -108,19 +113,7 @@ def recall(state, *, profile_id=None, run_id=None, query=None, include_paused=Tr
             finding["next_step"] = finding.get("revisit") or "Specify what evidence would change the conclusion."
     # A running study starts with only an order parent; resolve that saved order
     # once for all profiles, rather than inferring research from approval state.
-    runs = agenda._runs(Path(state) / "journal.sqlite3")
-    by_id = {run["id"]: run for run in runs}
-    running = set()
-    for run in runs:
-        if run["action"] != "study" or run["status"] != "running":
-            continue
-        order = by_id.get(run.get("parent")) or {}
-        if order.get("action") != "order" or order.get("status") != "ok":
-            continue
-        brief = ((order.get("output") or {}).get("approved") or {})
-        identity = (brief.get("profile_id"), brief.get("revision"), brief.get("profile_sha256"))
-        if all(value is not None for value in identity):
-            running.add(identity)
+    running = agenda.running_identities(Path(state) / "journal.sqlite3")
     statuses = []
     for item in agenda.items(state):
         if profile_id and item["profile_id"] != profile_id:

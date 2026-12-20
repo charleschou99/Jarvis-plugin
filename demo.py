@@ -104,10 +104,9 @@ if __name__ == "__main__":
     p.add_argument("--trace-fixtures", action="store_true", help="Send these synthetic runs to the configured Langfuse destinations")
     p.add_argument("--env-file", type=Path)
     args = p.parse_args()
-    if args.research_only and args.state is None:
+    if args.state is None:
         with CheckoutDirectory(prefix="jarvis-research-demo-") as tmp:
-            result = demo(args.profile, Path(tmp), args.trace_fixtures, args.env_file, research_only=True)
+            result = demo(args.profile, Path(tmp), args.trace_fixtures, args.env_file, research_only=args.research_only)
     else:
-        result = demo(args.profile, args.state or ROOT / "var/demo", args.trace_fixtures, args.env_file,
-                      research_only=args.research_only)
+        result = demo(args.profile, args.state, args.trace_fixtures, args.env_file, research_only=args.research_only)
     print(json.dumps(result, indent=2))

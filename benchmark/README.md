@@ -109,6 +109,12 @@ Each pack reports the first response and call history. Under `candidate_diagnost
 
 The default CI run uses the development and near-miss packs. Its [floors](retrieval_floors.json) require the correct verified run among the first three for at least 99% of development duplicates, 24/25 changed designs, all 20 new ideas, at least 64/100 overall and zero false exact or equivalent classifications on either pack. The standalone duplicate label is diagnostic. The historical pack named `heldout` has been used repeatedly.
 
+## Repeat lookup timings
+
+Run `python -B -m benchmark.memory_speed` twice, once with `JARVIS_VERIFY_CACHE=0` and once with `JARVIS_VERIFY_CACHE=1`. Each run builds temporary journals with 10, 50 and 200 synthetic studies of one design across eight saved ideas. The cold column measures the first call after clearing the result cache. The warm column reports the median of five subsequent calls for the same request. A daily call saves a new briefing each time. The timings exclude model and client latency.
+
+Run `python -B -m unittest behavior_tests.test_verify_cache` to check that edits to journals, profiles, recipes and priorities are reflected on the next lookup.
+
 ## Host-assisted acceptance
 
 The primary measure is the independent host's first answer. Freeze the prompts, labels, rubric and synthetic history before tuning. Use a fresh thread and private journal copy per case. Record all first attempts, including errors. Keep private evidence outside the plugin. Have a separate grader check the answer against the returned evidence and the saved design. Then run the offline check against the archived trial directory.

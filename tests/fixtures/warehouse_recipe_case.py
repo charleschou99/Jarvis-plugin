@@ -55,7 +55,11 @@ with tempfile.TemporaryDirectory() as directory:
     run = server.jarvis_run_study(order["run_id"], "warehouse")
     assert run["output"]["metrics"][0]["value"] == "5"
     assert server.jarvis_recall(run_id=run["run_id"])["findings"][0]["evidence_status"] == "verified"
-    from kit import validation
+    from kit import validation, outcomes
+    from unittest.mock import patch
+    with patch.object(outcomes, "_recompute_verdict", wraps=outcomes._recompute_verdict) as check:
+        assert server.jarvis_recall(run_id=run["run_id"])["findings"][0]["evidence_status"] == "verified"
+        assert check.called, "Custom methods must always be reverified"
     from kit.store import Journal
     db = Journal.reader(directory)
     try:
@@ -65,3 +69,9 @@ with tempfile.TemporaryDirectory() as directory:
     view = server.jarvis_view_evidence(run_ids=[run["run_id"]])
     assert view.structured_content["selected_view"] == "generic_metrics"
     assert view.structured_content["reconciliation"]["verified"]
+
+    # A custom implementation may read data outside the journal. Editing its
+    # source between two calls must invalidate the earlier verified verdict.
+    (root / "recipes" / "warehouse_tmp.py").write_text(RECIPE + "\n# changed", encoding="utf-8")
+    changed = server.jarvis_recall(run_id=run["run_id"])["findings"][0]
+    assert changed["evidence_status"] == "unverifiable" and changed["result"] is None

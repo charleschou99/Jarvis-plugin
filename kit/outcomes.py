@@ -1,9 +1,12 @@
 """Durable, conservative projections of study records."""
+import decimal
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 
-from .store import Journal, clean, digest, encode
+from . import warm
+from .store import Journal, clean, digest, encode, masked_values
 
 _TAMPERED = "tampered"
 _UNVERIFIABLE = "unverifiable"
@@ -399,12 +402,45 @@ def rebuild(state):
         db.db.close()
 
 
+def _verification_key(raw, profile_id, run_id):
+    """Only the shipped, deterministic recipe implementations are eligible."""
+    from . import calculations, study
+    shipped = set(calculations.BUILT_INS) | {
+        ("software_ab", "90516d6884ef07f9f09204bb655d687b96bf5f102b3ef47eb88ce66414398b6c")
+    }
+    roots = {Path(__file__).resolve().parents[1], Path(study.ROOT)}
+    try:
+        for module, expected in shipped:
+            for root in roots:
+                source = (root / "recipes" / f"{module}.py").read_bytes().replace(b"\r\n", b"\n")
+                if hashlib.sha256(source).hexdigest() != expected:
+                    return None, set()
+    except OSError:
+        return None, set()
+    ctx = decimal.getcontext().copy()
+    ctx.clear_flags()
+    return warm.digest("findings", warm.sha(raw), profile_id, run_id, masked_values(), repr(ctx)), shipped
+
+
 def findings(state, *, profile_id=None, run_id=None):
     path = Path(state) / 'journal.sqlite3'
     if not path.exists():
         return []
     # Read-only access is important: recall must not initialize or modify history.
-    db = Journal.reader(state)
+    key = db = None
+    raw = warm.image(path) if warm.enabled() else None
+    if raw is not None:
+        key, shipped = _verification_key(raw, profile_id, run_id)
+        if key is not None:
+            cached = warm.get(key)
+            if cached is not None:
+                return cached
+            try:
+                db = Journal.reader(state, snapshot=raw)
+            except sqlite3.Error:
+                key = db = None
+    if db is None:
+        db = Journal.reader(state)
     conn = db.db
     try:
         conn.execute('BEGIN')
@@ -476,6 +512,16 @@ def findings(state, *, profile_id=None, run_id=None):
             item.pop('_order_sha256', None)
             item.pop('_pointers', None)
             item.pop('evidence_reason', None)
+            # A custom recipe can depend on external state. Never reuse its verdict,
+            # a transient failure, or a result whose implementation is unbound.
+            if key is not None:
+                if status != 'verified' or item.get('status') != 'ok':
+                    key = None
+                else:
+                    from .profiles import analysis_method
+                    method = analysis_method(db.get(item['order_run_id'])['output']) or {}
+                    if (method.get('module'), method.get('implementation_sha256')) not in shipped:
+                        key = None
             item['evidence_status'] = status
             if reason and status != 'verified':
                 item['evidence_reason'] = reason
@@ -501,6 +547,9 @@ def findings(state, *, profile_id=None, run_id=None):
                     item['profile_sha256'] = match.get('profile_sha256')
             if run_id is None or rid == run_id:
                 records.append(item)
-        return sorted(records, key=lambda x: (x['created'], x['run_id']), reverse=True)
+        result = sorted(records, key=lambda x: (x['created'], x['run_id']), reverse=True)
+        if key is not None:
+            warm.put(key, result)
+        return result
     finally:
         conn.close()

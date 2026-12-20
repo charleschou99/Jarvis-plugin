@@ -38,11 +38,15 @@ def read(path):
 settings = ContextVar("jarvis_settings")
 
 
+def masked_values():
+    return tuple(v for k, v in settings.get(os.environ).items()
+                 if v and k.endswith(("_API_KEY", "_PUBLIC_KEY", "_SECRET_KEY")))
+
+
 def clean(value, secrets=None):
     """Mask configured credentials in both local evidence and telemetry."""
     if secrets is None:
-        secrets = tuple(v for k, v in settings.get(os.environ).items()
-                        if v and k.endswith(("_API_KEY", "_PUBLIC_KEY", "_SECRET_KEY")))
+        secrets = masked_values()
     if isinstance(value, dict):
         return {k: clean(v, secrets) for k, v in value.items() if k != "reasoning_content"}
     if isinstance(value, list):
@@ -92,10 +96,14 @@ class Journal:
         return seconds
 
     @classmethod
-    def reader(cls, directory):
+    def reader(cls, directory, *, snapshot=None):
         """Open an existing journal without creating or modifying any files."""
         instance = cls.__new__(cls)
         instance.timeout = instance.deadline = None
+        if snapshot is not None:
+            from .warm import memory_database
+            instance.db = memory_database(snapshot)
+            return instance
         instance.db = sqlite3.connect((Path(directory) / 'journal.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
         instance.db.row_factory = sqlite3.Row
         return instance

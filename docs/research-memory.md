@@ -12,7 +12,7 @@
 
 With a disposable journal, ask Jarvis to frame the bundled synthetic index-options question. Inspect the exact revision and brief before approving. Ask it to create a work order, split `synthetic-index-events` through 2026-06-04 and use only training. Four pairs produce a mean of −0.275 IV points. No freeze or holdout is needed. A completed calculation starts as inconclusive.
 
-For a demonstration, state **“Record my interpretation as unsupported for this synthetic training sample because the observed mean was negative. Revisit if a separately authorized sample changes the estimate. Pause this idea.”** Only an explicit instruction records a conclusion. The interpretation is tied to a run and evidence hash. Pausing affects future agendas only.
+For a demonstration, state **“Record my interpretation as unsupported for this synthetic training sample because the observed mean was negative. Revisit if a separately authorized sample changes the estimate. Pause this idea.”** Only an explicit instruction records a conclusion. The interpretation is tied to a run and evidence hash. Pausing leaves the evidence intact and removes the idea from future agendas, default search results and free-text recall. Duplicate checks still include it.
 
 Start a fresh chat immediately. Ask **“Why did we park the one-month ATM implied volatility study around index weight announcements? Use the saved study only.”** Search leaves paused ideas out, so the host sees the study in `paused_matches` and then recalls it by `profile_id` (or searches with `include_paused=true`). Expect a source run, revision, dataset, partition, estimate, limitations and the stated reopening condition. The study count should stay constant. Ask for competing results if more than one scope is relevant.
 
@@ -32,7 +32,15 @@ For example, ask **“Did we ever look at what happened when stocks opened away 
 
 The evidence scope groups verified successful runs from the same profile revision and data snapshot. A requested partition ID, date range or dataset digest can narrow it further. Other runs remain discoverable in `sibling_runs`. When an input digest is missing, search avoids inferring that siblings share inputs. Inspect the individual records before drawing conclusions. A successful lookup can identify a prior design even if a source result is withheld.
 
-Search computes these comparisons in memory on each request. Upgrading from 0.6.0 requires no journal migration, vector database, embedding download or new service.
+## Repeated lookups
+
+Jarvis 0.6.3 keeps a bounded cache in the running server. Restarting the server clears it. Upgrading from 0.6.2 requires no journal migration or external search service.
+
+Each lookup takes a fresh read-only SQLite snapshot when possible. Jarvis verifies results against the same snapshot it fingerprints. A changed journal triggers fresh verification. Reuse also requires the bundled recipe source to match the shipped implementation, the same rounding and credential-masking settings, and verified results for all selected studies. A custom method, an unbound implementation or an unreadable result prevents reuse of the verification result.
+
+Agenda lookups also check the review database and saved profile contents. Search checks the current candidates, including any paused matches. A pause, a correction or a new interpretation can change the answer without changing the study itself.
+
+Snapshots over 256 MiB, pending rollback journals, WAL databases and SQLite builds without snapshot support fall back to direct reads. Set `JARVIS_VERIFY_CACHE=0` before starting the server to bypass verification, agenda and search-result caching. The server still reuses pure text normalization work.
 
 Search separates requests to recall a study from the conditions being studied. For example, a comparison with zero can describe a benchmark, while zero fees describe a cost. A new or unexplained qualifier can still produce a conservative `related` match. Check `conflicts` for detected design differences and `unaccounted_terms` for wording the matcher couldn't resolve. An empty conflict list alone doesn't establish equivalence. Compare the leading study and alternatives with the original question, then check the verified run and requested partition before reuse.
 

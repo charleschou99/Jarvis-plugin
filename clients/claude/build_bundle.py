@@ -27,7 +27,7 @@ ALLOW = tuple(sorted((
     *(f"kit/{name}" for name in (
         "__init__.py", "approval.py", "calculations.py", "cli_output.py", "datasets.py", "design.py", "engine.py",
         "interpretations.py", "lesson_experiment.py", "model.py", "outcomes.py", "profiles.py", "research.py", "retrieval.py", "store.py",
-        "study.py", "telemetry.py", "validation.py", "views.py")),
+        "study.py", "telemetry.py", "validation.py", "views.py", "warm.py")),
     *(f"recipes/{name}" for name in (
         "__init__.py", "daily-range-gap.json", "daily_range_gap.py", "equity-events.json",
         "index-options.json", "paired_event_change.py", "software-ab.json", "software_ab.py")),

@@ -42,6 +42,25 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(status == 0, success, err.getvalue() + out.getvalue())
         return json.loads(out.getvalue()) if out.getvalue().strip() else None
 
+    def test_default_demo_is_repeatable_and_explicit_state_keeps_the_study(self):
+        import shutil
+        # Copy the entry point so an accidental default journal cannot touch the checkout.
+        script = self.state / "demo.py"
+        shutil.copyfile(ROOT / "demo.py", script)
+        for folder in ("examples", "profiles", "recipes"):
+            shutil.copytree(ROOT / folder, self.state / folder)
+
+        def invoke(*args):
+            run = subprocess.run([sys.executable, "-B", str(script), *args], cwd=self.state,
+                                 env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)["study"]["run_id"]
+
+        self.assertNotEqual(invoke(), invoke())
+        self.assertFalse((self.state / "var/demo").exists())
+        saved = invoke("--state", str(self.state))
+        self.assertEqual(self.journal.get(saved)["status"], "ok")
+
     def test_full_handoffs_and_independent_desk(self):
         indices = demo("index-options", self.state)
         equities = demo("equity-events", self.state)

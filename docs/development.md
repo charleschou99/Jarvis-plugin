@@ -38,11 +38,11 @@ From the repository root, use uv to run the synthetic research demo with a tempo
 uv run --script demo.py --research-only
 ```
 
-The full demo also exercises the engineering factory in a temporary Git checkout. Install Git for that example. To view a report after the full demo, use the study run ID printed in the summary.
+The full demo also exercises the engineering factory in a temporary Git checkout. Install Git for that example. Both demos use fresh temporary journals by default. To keep a report, choose a new state directory and use the study run ID printed in the summary. Reusing the same directory for the same idea will trigger the duplicate check.
 
 ```powershell
-uv run --script demo.py
-uv run --script run.py --state var/demo show STUDY_RUN_ID --markdown
+uv run --script demo.py --state var/demo-01
+uv run --script run.py --state var/demo-01 show STUDY_RUN_ID --markdown
 ```
 
 ## Customize a research topic

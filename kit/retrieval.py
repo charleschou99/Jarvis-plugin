@@ -1,10 +1,11 @@
 """Read-only search over saved study designs and verified outcomes."""
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 import json
 import re
 
-from . import design as designs, interpretations, profiles
+from . import design as designs, interpretations, profiles, warm
 
 _FIELDS = ('question', 'hypothesis', 'universe', 'population', 'event_definition',
            'window', 'metric', 'unit', 'benchmark', 'benchmark_description', 'analysis_method', 'round_trip_cost',
@@ -285,6 +286,7 @@ def _collect(state, *, paused='keep'):
     return candidates, coverage
 
 
+@lru_cache(maxsize=16384)
 def _prepare(value):
     """Normalize punctuation, tickers, and unit abbreviations before tokenization."""
     text = value.casefold().replace('’', "'").replace('‘', "'")
@@ -303,6 +305,7 @@ def _prepare(value):
     return designs.normalize(' '.join(text.split()))
 
 
+@lru_cache(maxsize=16384)
 def _stem(word):
     if word in _ALIASES:
         return _ALIASES[word]
@@ -327,11 +330,16 @@ def _stem(word):
     return word
 
 
+@lru_cache(maxsize=4096)
+def _token_set(value):
+    words = _prepare(value).split()
+    return frozenset(_stem(word) for word in words if word not in _STOP and (len(word) > 1 or word.isdigit()))
+
+
 def _tokens(value):
     if not isinstance(value, str):
         value = json.dumps(value, sort_keys=True, ensure_ascii=False)
-    words = _prepare(value).split()
-    return {_stem(word) for word in words if word not in _STOP and (len(word) > 1 or word.isdigit())}
+    return set(_token_set(value))
 
 
 _WINDOWS = tuple((label, re.compile(pattern)) for label, pattern in (
@@ -400,13 +408,23 @@ def _blank():
     return {field: set() for field in _FACETS}
 
 
+@lru_cache(maxsize=4096)
+def _concept_sets(value):
+    return {field: frozenset(members) for field, members in _concepts_of_text(value).items()}
+
+
 def _concepts(value):
+    if isinstance(value, str) and value.strip():
+        # A pure function of the text; every caller gets its own mutable sets.
+        return {field: set(members) for field, members in _concept_sets(value).items()}
     found = _blank()
     if isinstance(value, dict):
         found['benchmark'].update(_benchmark_kinds(value))
-        return found
-    if not isinstance(value, str) or not value.strip():
-        return found
+    return found
+
+
+def _concepts_of_text(value):
+    found = _blank()
     text = _prepare(value)
     tokens = {_stem(word) for word in text.split() if word not in _STOP and word}
     for name, words in _MARKETS.items():
@@ -1242,12 +1260,12 @@ def _rank(request, candidates):
     return _collapse(scored, request)
 
 
-def _paused_pointers(state, query, design):
+def _paused_pointers(candidates, query, design):
     """Paused ideas that would have matched: identity, question and conclusion only.
 
-    Computed apart from the real search; nothing here reaches classification.
+    `candidates` are the collected paused ideas. Computed apart from the real search;
+    nothing here reaches classification.
     """
-    candidates, _ = _collect(state, paused='only')
     rows = _rank(_request(query, design, candidates), candidates)
     rows.sort(key=lambda row: (-row[0], row[2].get('profile_id') or ''))
     pointers = []
@@ -1268,7 +1286,28 @@ def search(state, *, query, design=None, reproduce=False, include_paused=False):
         raise ValueError('Reproduce must be a boolean.')
     if not isinstance(include_paused, bool):
         raise ValueError('include_paused must be a boolean.')
-    candidates, coverage = _collect(state, paused='keep' if include_paused else 'drop')
+    with warm.scope():
+        candidates, coverage = _collect(state, paused='keep' if include_paused else 'drop')
+        # The pointers come from a second collection, of the paused ideas only. It exists only when
+        # a paused idea was left out, and it is part of the memo key like everything else read here.
+        paused_candidates = []
+        if not include_paused and coverage.get('paused_left_out'):
+            paused_candidates, _ = _collect(state, paused='only')
+        key = None
+        if warm.enabled():
+            # Include paused candidates even when the visible list is unchanged.
+            key = warm.digest("search", query, design, reproduce, include_paused,
+                              candidates, coverage, paused_candidates)
+            hit = warm.get(key)
+            if hit is not None:
+                return hit
+        result = _answer(query, design, reproduce, include_paused, candidates, coverage, paused_candidates)
+        if key:
+            warm.put(key, result)
+        return result
+
+
+def _answer(query, design, reproduce, include_paused, candidates, coverage, paused_candidates):
     request = _request(query, design, candidates)
     scored = _rank(request, candidates)
     compatible = [row for row in scored if not row[2]['differences']]
@@ -1353,7 +1392,7 @@ def search(state, *, query, design=None, reproduce=False, include_paused=False):
     if not include_paused:
         # Honesty only: parked work is pointed at, never classified or ranked.
         left_out = coverage.get('paused_left_out') or 0
-        pointers = _paused_pointers(state, query, design) if left_out else []
+        pointers = _paused_pointers(paused_candidates, query, design) if left_out else []
         result['coverage'] = dict(coverage, paused_left_out=left_out)
         result['paused_matches'] = pointers
         if left_out:

@@ -37,8 +37,10 @@ review_conflict
 import json
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
+from kit import warm
 from kit.approval import review_request, validate
 from kit.profiles import get_profile
 from kit.store import digest
@@ -60,24 +62,74 @@ _PROFILE_ID = re.compile(r'"profile_id"\s*:\s*"([^"]+)"')
 _OPEN_REVIEW = {"pending", "changes_requested", "approved"}
 
 
+_RUNS_SQL = "SELECT id, action, created, parent, status, input, output FROM runs ORDER BY created, id"
+_EVENTS_SQL = ("SELECT seq, run_id, kind, details FROM events "
+               "WHERE kind IN ('issue', 'resolution', 'human_review') ORDER BY seq")
+_REVIEWS_SQL = "SELECT draft_id, request, prior_id, status, feedback, approval_id FROM reviews ORDER BY draft_id"
+
+
+_ABSENT = object()
+
+
+def _snapshot(path):
+    """Bytes of a quiescent SQLite file, _ABSENT when there is no file, None when it cannot be reused safely."""
+    if not path.is_file():
+        return _ABSENT
+    return warm.image(path)
+
+
+def _snapshot_digest(raw):
+    return b"absent" if raw is _ABSENT else warm.sha(raw)
+
+
+def _rows(path, sql, raw):
+    """Rows of one query, from the bytes that were hashed when there are any, else from the file."""
+    if raw is _ABSENT:
+        return []
+    if raw is None:
+        return _query(path, sql)
+    try:
+        with closing(warm.memory_database(raw)) as db:
+            return [dict(row) for row in db.execute(sql)]
+    except sqlite3.Error as exc:
+        raise ValueError(f"{path.name} cannot be read.") from exc
+
+
 def items(state: Path) -> list[dict]:
-    """Project every latest profile. Missing state yields an empty list."""
+    """Project every latest profile. Missing state yields an empty list.
+
+    The projection is a pure function of the journal and review files and of the saved
+    profiles. Reuse a projection only for identical SQLite snapshots and validated profiles.
+    """
     state = Path(state)
     if not state.exists():
         return []
     if not state.is_dir():
         raise ValueError("Expected a state directory.")
-    runs = _runs(state / "journal.sqlite3")
-    events = _events(state / "journal.sqlite3")
-    reviews = _reviews(state / "reviews.sqlite3")
+    journal, reviews_path = state / "journal.sqlite3", state / "reviews.sqlite3"
+    cache = warm.enabled()
+    jraw = _snapshot(journal) if cache else None
+    rraw = _snapshot(reviews_path) if cache else None
+    found_profiles = _profiles(state)
+    key = None
+    if jraw is not None and rraw is not None:
+        key = warm.digest("items", _snapshot_digest(jraw), _snapshot_digest(rraw), found_profiles)
+        saved = warm.get(key)
+        if saved is not None:
+            return saved
+    runs = _runs(journal, jraw)
+    events = _events(journal, jraw)
+    reviews = _reviews(reviews_path, rraw)
     children = {}
     by_id = {}
     for run in runs:
         by_id[run["id"]] = run
         if run["parent"]:
             children.setdefault(run["parent"], []).append(run["id"])
-    projected = [_project(found, by_id, children, events, reviews) for found in _profiles(state)]
+    projected = [_project(found, by_id, children, events, reviews) for found in found_profiles]
     projected.sort(key=lambda item: item["profile_id"])
+    if key is not None:
+        warm.put(key, projected)
     return projected
 
 
@@ -144,8 +196,35 @@ def _loads(text):
     return None, True
 
 
-def _runs(path):
-    rows = _query(path, "SELECT id, action, created, parent, status, input, output FROM runs ORDER BY created, id")
+def running_identities(path):
+    """Profile identities of studies that are still running, from their saved work orders."""
+    raw = warm.image(path) if warm.enabled() else None
+    key = None
+    if raw is not None:
+        key = warm.digest("running", _snapshot_digest(raw), str(path))
+        saved = warm.get(key)
+        if saved is not None:
+            return saved
+    runs = _runs(path, raw)
+    by_id = {run["id"]: run for run in runs}
+    running = set()
+    for run in runs:
+        if run["action"] != "study" or run["status"] != "running":
+            continue
+        order = by_id.get(run.get("parent")) or {}
+        if order.get("action") != "order" or order.get("status") != "ok":
+            continue
+        brief = ((order.get("output") or {}).get("approved") or {})
+        identity = (brief.get("profile_id"), brief.get("revision"), brief.get("profile_sha256"))
+        if all(value is not None for value in identity):
+            running.add(identity)
+    if key is not None:
+        warm.put(key, running)
+    return running
+
+
+def _runs(path, raw=None):
+    rows = _rows(path, _RUNS_SQL, raw)
     runs = []
     for row in rows:
         payload, bad_input = _loads(row["input"])
@@ -160,12 +239,8 @@ def _runs(path):
     return runs
 
 
-def _events(path):
-    rows = _query(
-        path,
-        "SELECT seq, run_id, kind, details FROM events "
-        "WHERE kind IN ('issue', 'resolution', 'human_review') ORDER BY seq",
-    )
+def _events(path, raw=None):
+    rows = _rows(path, _EVENTS_SQL, raw)
     events = []
     for row in rows:
         try:
@@ -179,8 +254,8 @@ def _events(path):
     return events
 
 
-def _reviews(path):
-    rows = _query(path, "SELECT draft_id, request, prior_id, status, feedback, approval_id FROM reviews ORDER BY draft_id")
+def _reviews(path, raw=None):
+    rows = _rows(path, _REVIEWS_SQL, raw)
     successors = {}
     for row in rows:
         if row["prior_id"]:

@@ -300,6 +300,61 @@ class EquivalenceAndTamper(Fixture):
         self.assertEqual(plain(answer(self.state)), before)
 
 
+class FailedStudies(Fixture):
+    """A study that failed is history, not a reason to verify every other study again."""
+
+    def setUp(self):
+        super().setUp()
+        from kit.engine import operate
+        # It fails honestly: the dataset it names is not registered.
+        failed = operate(self.state, "study", trace="off", bundled_only=True, parent=self.info["order"],
+                         dataset_id="no-such-dataset")
+        self.assertEqual(failed["status"], "failed")
+        self.failed = failed["run_id"]
+
+    def recomputations(self):
+        with patch.object(outcomes, "_recompute_verdict", wraps=outcomes._recompute_verdict) as verified:
+            found = {item["run_id"]: item for item in outcomes.findings(self.state)}
+        return verified.call_count, found
+
+    @needs_cache
+    def test_a_recorded_failure_does_not_stop_warm_reads(self):
+        self.warm_up()
+        count, found = self.recomputations()
+        self.assertEqual(count, 0)
+        self.assertEqual(found[self.failed]["status"], "failed")
+        self.assertIsNone(found[self.failed]["result"])
+        self.assertEqual([found[run]["evidence_status"] for run in self.runs], ["verified"] * len(self.runs))
+        self.assert_matches_reference("warm with a failed study")
+        self.assertEqual(plain(answer(self.state)), plain(fresh_process(self.state)))
+
+    def test_a_change_beside_a_failure_is_reported_on_the_next_warm_read(self):
+        self.warm_up()
+        edit_journal(self.state, "UPDATE runs SET output=? WHERE id=?", ("{}", self.runs[0]))
+        after = self.assert_matches_reference("verified study changed beside a failed one")
+        found = {item["run_id"]: item for item in after["findings"]}
+        self.assertEqual(found[self.runs[0]]["evidence_status"], "mismatch")
+        self.assertEqual(found[self.failed]["status"], "failed")
+
+    def test_a_result_planted_in_the_failure_is_reported_on_the_next_warm_read(self):
+        self.warm_up()
+        planted = json.loads(column(self.state, "SELECT output FROM runs WHERE id=?", (self.runs[0],)))
+        edit_journal(self.state, "UPDATE runs SET output=? WHERE id=?", (json.dumps(planted), self.failed))
+        after = self.assert_matches_reference("result planted in a failed study")
+        found = {item["run_id"]: item for item in after["findings"]}
+        self.assertEqual(found[self.failed]["evidence_status"], "mismatch")
+        self.assertIsNone(found[self.failed]["result"])
+
+    @needs_cache
+    def test_a_failure_with_missing_evidence_is_checked_again_every_time(self):
+        edit_journal(self.state, "DELETE FROM events WHERE run_id=? AND kind='eval'", (self.failed,))
+        self.warm_up()
+        count, found = self.recomputations()
+        self.assertNotEqual(found[self.failed]["evidence_status"], "verified")
+        self.assertEqual(count, len(self.runs) + 1)
+        self.assert_matches_reference("failed study without its check")
+
+
 class ReadsStayReadOnly(Fixture):
     def tree(self):
         found = {}

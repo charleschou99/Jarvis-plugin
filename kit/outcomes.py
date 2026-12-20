@@ -514,10 +514,12 @@ def findings(state, *, profile_id=None, run_id=None):
             item.pop('evidence_reason', None)
             # A custom recipe can depend on external state. Never reuse its verdict,
             # a transient failure, or a result whose implementation is unbound.
+            # A study that did not finish ok is never recomputed, so its verified
+            # record depends on the journal alone and does not stop reuse.
             if key is not None:
-                if status != 'verified' or item.get('status') != 'ok':
+                if status != 'verified':
                     key = None
-                else:
+                elif item.get('status') == 'ok':
                     from .profiles import analysis_method
                     method = analysis_method(db.get(item['order_run_id'])['output']) or {}
                     if (method.get('module'), method.get('implementation_sha256')) not in shipped:

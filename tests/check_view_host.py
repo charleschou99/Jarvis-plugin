@@ -624,6 +624,27 @@ def wait_for(target, expression, timeout=8000, arg=None):
         return False
 
 
+def check_applied_size(page, frame, recorder, meta, timeout=8000):
+    # Tab and chart changes post the new size asynchronously. Read the host's
+    # report and iframe height in one task so a resize can't split the sample.
+    deadline = time.monotonic() + timeout / 1000
+    app = frame.locator("#app")
+    while True:
+        content_height = app.evaluate("el => el.offsetHeight")
+        height, reported = page.evaluate("""() => {
+          const host = window.__mcpHost;
+          const last = host.fromView().findLast(m => m?.method === "ui/notifications/size-changed");
+          return [host.height(), last?.params?.height ?? null];
+        }""")
+        applied = reported is not None and abs(height - reported) <= 4 and height > 80
+        fits = abs(height - content_height) <= 4
+        if (applied and fits) or time.monotonic() >= deadline:
+            break
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+    recorder.add("size_changed_applied", applied, f"height={height} reported={reported}", **meta)
+    recorder.add("fits_active_panel", fits, f"frame={height} content={content_height}", **meta)
+
+
 def handshake_ok(sequence, final):
     trimmed = list(sequence)
     for index, item in enumerate(sequence):
@@ -912,12 +933,7 @@ def run_evidence_case(page, frame, recorder, case, width, shots, console, respon
     errors = [line for line in console_slice(console, 0) if line.startswith("error:") or "Content Security Policy" in line or line.startswith("pageerror:")]
     # Console is cumulative; caller passes a fresh slice start via the list already sliced.
     recorder.add("no_console_error", not errors, "; ".join(errors[:4]), **meta)
-    sizes = [item for item in page.evaluate("() => window.__mcpHost.fromView()") if item and item.get("method") == "ui/notifications/size-changed"]
-    height = page.evaluate("() => window.__mcpHost.height()")
-    reported = sizes[-1]["params"]["height"] if sizes else 0
-    recorder.add("size_changed_applied", bool(sizes) and abs(height - reported) <= 4 and height > 80, f"height={height} reported={reported}", **meta)
-    content_height = frame.locator("#app").evaluate("el => el.offsetHeight")
-    recorder.add("fits_active_panel", abs(height - content_height) <= 4, f"frame={height} content={content_height}", **meta)
+    check_applied_size(page, frame, recorder, meta)
     shot = shots / f"{case['id']}-{width}.png"
     try:
         shoot(page, shot)

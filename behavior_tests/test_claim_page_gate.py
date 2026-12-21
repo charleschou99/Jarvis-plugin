@@ -8,6 +8,7 @@ constructs the gate now refuses on honest pages are written down here as tests t
 """
 import json
 import pathlib
+import re
 import sys
 
 _HERE = str(pathlib.Path(__file__).resolve().parent)
@@ -29,6 +30,21 @@ TAIL = '''
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump({"values": values}, handle)
 '''
+
+
+def code_spans(line):
+    """``(outside, spans)``: the CommonMark code spans on one line (a backtick string opens one that
+    the next backtick string of the same length closes; one space is taken off each side of a
+    content that starts and ends with a space), and the line with each span cut out."""
+    outside, spans, position = [], [], 0
+    for match in re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", line):
+        outside.append(line[position:match.start()])
+        content = match.group(2)
+        spans.append(content[1:-1] if len(content) > 1 and content[0] == content[-1] == " " and content.strip()
+                     else content)
+        position = match.end()
+    outside.append(line[position:])
+    return "\0".join(outside), spans
 
 
 STATES_THREE = "Number of distinct contract ids in the input, across at most 3 underlyings."
@@ -66,14 +82,18 @@ class RecordTimeTests(ClaimTestCase):
         self.assertEqual(caught.exception.reason, "input_not_gated")
 
     def test_author_text_on_a_receipt_line_cannot_act_as_markup(self):
-        self.record("contract_count", self.COUNT, unit="contracts",
-                    definition="Number of distinct contract ids in the input [see](https://x.example) ~~ <!-- x")
+        # Fix round 5 (F1): the author's words on a receipt line are one code span, shown literally;
+        # nothing of them is left outside it to act as markup.
+        definition = "Number of distinct contract ids in the input [see](https://x.example) ~~ <!-- x"
+        self.record("contract_count", self.COUNT, unit="contracts", definition=definition)
         built = receipts.build_document(self.state, "The partition holds {{contract_count}}.\n", require="recorded")
         line = receipt_line(built["markdown"], "contract_count")
-        self.assertNotRegex(line, r"(?<!\\)~~")      # every ~ escaped: no strikethrough
-        self.assertNotIn("](", line)                  # no live link
-        self.assertNotIn("<!--", line)
-        self.assertIn("&lsqb;see&rsqb;", line)
+        outside, spans = code_spans(line)
+        self.assertIn(definition, spans)
+        self.assertNotIn("~~", outside)                # no strikethrough
+        self.assertNotIn("](", outside)                # no live link
+        self.assertNotIn("<!--", outside)
+        self.assertNotIn("see", outside)
 
     def test_a_tolerance_wider_than_the_page_shows_is_refused(self):
         self.refused("invalid_option", "contract_count", self.COUNT, tolerance=1e300, decimals=0)

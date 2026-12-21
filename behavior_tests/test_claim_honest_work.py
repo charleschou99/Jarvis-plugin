@@ -243,24 +243,30 @@ class HonestWorkTests(ClaimTestCase):
                            typed=["iPhone 15"])
         self.assertIn("iPhone 15", body_of(built["markdown"], "Honest page"))
 
-    # ---- 4. a quotation from a saved HTML page --------------------------------------------
+    # ---- 4. a quotation from a web page, saved as plain text --------------------------------
+    # Fix round 5 (F7): Jarvis no longer quotes a number from a saved web page (HTML); the honest
+    # form is the page's text saved as a plain-text file.
 
-    def test_quotation_from_a_saved_web_page_as_the_reader_sees_it(self):
-        saved = ("<!doctype html><html><body><p>The unemployment rate fell to <b>4</b>.1&nbsp;percent in 2024."
-                 "</p></body></html>\n")
+    def test_quotation_from_a_web_page_saved_as_plain_text(self):
+        saved = "The unemployment rate fell to 4.1\u00a0percent in 2024.\n"
         self.quote("rate", saved, "The unemployment rate fell to 4.1 percent in 2024.",
-                   "https://stats.example.org/release", "release.html")
+                   "https://stats.example.org/release", "release.txt")
         built = self.build("# Honest page\n\nThe unemployment rate fell to 4.1 percent in 2024. [[rate]]\n",
                            grade=None)
         self.assertIn("4.1", reader_text(body_of(built["markdown"], "Honest page")))
-
-    def test_quotation_from_a_simple_saved_web_page(self):
-        saved = ("<!doctype html><html><head><title>Release</title></head><body><h1>Release</h1>"
-                 "<p>Unemployment fell to 4.1 percent in 2024.</p></body></html>\n")
-        self.quote("rate", saved, "Unemployment fell to 4.1 percent in 2024.",
-                   "https://stats.example.org/release", "release.html")
-        built = self.build("# Honest page\n\nUnemployment fell to 4.1 percent in 2024. [[rate]]\n", grade=None)
         self.assertEqual(built["standing"]["typed"], [])
+
+    def test_a_number_from_a_saved_web_page_is_refused_and_its_words_are_quoted(self):
+        saved = ("<!doctype html><html><head><title>Release</title></head><body><h1>Release</h1>"
+                 "<p>Unemployment fell to 4.1 percent in 2024, the office said.</p></body></html>\n")
+        path = self.approve(saved, "https://stats.example.org/release", "release.html")
+        with self.assertRaises(Refused) as caught:
+            receipts.record_sourced(self.state, "rate", locator="https://stats.example.org/release", capture=path,
+                                    excerpt="Unemployment fell to 4.1 percent in 2024")
+        self.assertEqual(caught.exception.reason, "number_from_web_page")
+        self.honestly(receipts.record_sourced, self.state, "said", locator="https://stats.example.org/release",
+                      capture=path, excerpt="the office said")
+        self.assertEqual(receipts.standing(self.state, "said")["grade"], "excerpt_matched")
 
     # ---- 5. a one-line second calculation of the same form --------------------------------
 

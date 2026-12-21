@@ -1564,11 +1564,18 @@ class HonestUseTests(ThirdCase):
         self.built("The working part runs through 2024-01-05 [[cut]].\n")
 
     def test_an_html_quote_restated_on_its_line_builds(self):
-        """Third set, probe 67."""
+        """Third set, probe 67. Fix round 5 (F7): a number is no longer quoted from a saved web page
+        (refused with number_from_web_page); the same text saved as plain text is quoted and restated."""
         self.source("q3.html", "<!doctype html><html><head><title>Q3</title></head><body><h1>Q3 results</h1>"
                     "<p>Revenue grew 12 percent to 1,500 million euros.</p></body></html>", locator="https://example.org/q3")
-        self.chat("jarvis_record_sourced_claim", claim_id="growth", locator="https://example.org/q3",
-                  excerpt="Revenue grew 12 percent to 1,500 million euros.", capture_path="q3.html")
+        self.assert_refused(lambda: self.chat("jarvis_record_sourced_claim", claim_id="growth",
+                                              locator="https://example.org/q3",
+                                              excerpt="Revenue grew 12 percent to 1,500 million euros.",
+                                              capture_path="q3.html"), "number_from_web_page")
+        self.source("q3.txt", "Q3 results\nRevenue grew 12 percent to 1,500 million euros.\n",
+                    locator="https://example.org/q3-text")
+        self.chat("jarvis_record_sourced_claim", claim_id="growth", locator="https://example.org/q3-text",
+                  excerpt="Revenue grew 12 percent to 1,500 million euros.", capture_path="q3.txt")
         self.built("Revenue grew 12 percent, to 1,500 million euros [[growth]].\n")
 
     def test_a_judgment_on_a_recalculated_number_builds(self):
@@ -1673,11 +1680,19 @@ class HonestUseTests(ThirdCase):
             self.assert_reader_sees_only(line, {"5"}, Build(self.built(line)))
 
     def test_a_no_break_space_number_from_a_web_page_builds(self):
-        """Third set, probe 79: "1&nbsp;500 patients" quoted and restated."""
+        """Third set, probe 79: "1&nbsp;500 patients" quoted and restated. Fix round 5 (F7): from the saved
+        web page it is refused with number_from_web_page; the page's text saved as plain text (with its
+        no-break space) is quoted and restated."""
         self.source("clinic.html", "<!doctype html><html><body><p>The clinic treated 1&nbsp;500 patients in 2023.</p>"
                     "</body></html>", locator="https://example.org/clinic")
-        self.chat("jarvis_record_sourced_claim", claim_id="treated", locator="https://example.org/clinic",
-                  excerpt="treated 1 500 patients in 2023", capture_path="clinic.html")
+        self.assert_refused(lambda: self.chat("jarvis_record_sourced_claim", claim_id="treated",
+                                              locator="https://example.org/clinic",
+                                              excerpt="treated 1 500 patients in 2023", capture_path="clinic.html"),
+                            "number_from_web_page")
+        self.source("clinic.txt", "The clinic treated 1\u00a0500 patients in 2023.\n",
+                    locator="https://example.org/clinic-text")
+        self.chat("jarvis_record_sourced_claim", claim_id="treated", locator="https://example.org/clinic-text",
+                  excerpt="treated 1 500 patients in 2023", capture_path="clinic.txt")
         self.built("The clinic treated 1 500 patients in 2023 [[treated]].\n")
 
     def test_a_flagged_data_file_approved_with_answers_builds(self):

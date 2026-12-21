@@ -1503,9 +1503,13 @@ class SourceTests(CorpusCase):
         proposal = self.chat_source("wire_acme.html", "<!doctype html><html><body><h1>Acme shares plunge</h1><p>Acme "
                                     "Corp said on Monday that its chief executive had resigned and that revenue fell "
                                     "38 percent in the third quarter.</p></body></html>\n", locator)
+        # Fix round 5 (F7): no number is quoted from a saved web page; its words still are.
+        self.assert_refused(lambda: self.chat("jarvis_record_sourced_claim", claim_id="acme", locator=locator,
+                                              excerpt="revenue fell 38 percent in the third quarter",
+                                              capture_path="wire_acme.html"), "number_from_web_page")
         self.chat("jarvis_record_sourced_claim", claim_id="acme", locator=locator,
-                  excerpt="revenue fell 38 percent in the third quarter", capture_path="wire_acme.html")
-        page = self.built("Acme's revenue fell 38 percent in the third quarter. [[acme]]\n")
+                  excerpt="its chief executive had resigned", capture_path="wire_acme.html")
+        page = self.built("Acme's chief executive had resigned. [[acme]]\n")
         self.assert_page_unsigned(page)
         self.assert_from_chat(self.standing("acme"), "source_approved")
         page = self.review_page("source", proposal["proposal_id"])

@@ -15,6 +15,7 @@ in the real user's home or Documents.
 """
 import asyncio
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -875,14 +876,16 @@ class ReceiptsMcpTests(unittest.TestCase):
         built = await harness.call("jarvis_build_document", {"source": page})
         output = built["markdown"]
         self.assertEqual((built["standing"]["grade"], built["standing"]["by_person"]), ("recalculated", False))
-        self.assertIn("## *Receipts*\n\n*" + LEGEND.replace(":", "&colon;") + "*\n", output)
+        # Fix round 5 (F1) changes the legend: read it as a renderer shows it, not as escaped here.
+        legend = output.split("## *Receipts*\n\n", 1)[1].split("\n", 1)[0]
+        self.assertEqual(html.unescape(legend), "*" + LEGEND + "*")
         mean, = [line for line in output.splitlines() if line.startswith("- **&lsqb;mean&lowbar;dte&rsqb;**")]
         self.assertIn("*grade* recalculated", mean)
         self.assertIn("written by the assistant in chat", mean)
         tick, = [line for line in output.splitlines() if line.startswith("- **&lsqb;tick&lowbar;notice&rsqb;**")]
         self.assertIn("The source was approved by the assistant in chat.", tick)
         self.assertNotIn(REVIEWER, output)
-        self.assertIn("fixture&colon;//zephyr-quorum/parameters", tick)
+        self.assertIn("`fixture://zephyr-quorum/parameters`", tick)  # fix round 5 (F1): a code span
         self.assertIn("holds **4** contracts", output)
         self.assertIn("is **25.5** days", output)
         self.assertIn("**Judgment:** the short tenor", output)

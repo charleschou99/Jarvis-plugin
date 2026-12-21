@@ -124,7 +124,7 @@ WORDS = {
                       "Record it first, or remove the reference."),
     "not_computed": ("Only a calculated number can be rechecked this way.",
                      "Quotations and opinions are checked differently."),
-    # the second, independent calculation
+    # the second calculation
     "empty_packet": ("No number was named for the second check.",
                      "The assistant should name at least one calculated number."),
     "unknown_packet": ("Jarvis has no record of that second-check request.",
@@ -133,7 +133,7 @@ WORDS = {
                             "The assistant should ask for a second check that includes it."),
     "primary_script_reused": ("The second calculation is the first one, byte for byte, so it proves nothing.",
                               "It has to be written separately, from the description alone."),
-    "recompute_disagreed": ("A second, separately written calculation got a different answer.",
+    "recompute_disagreed": ("A second calculation, sent separately, got a different answer.",
                             "Do not rely on this number. Find out which calculation is wrong; the dispute "
                             "stays on record."),
     # integrity of what was recorded
@@ -164,8 +164,8 @@ WORDS = {
                                   "Only calculated numbers can be inserted as values."),
     "judgment_unlabelled": ("This is an opinion, but it is not labelled as one.",
                             "Start the sentence with the word Judgment."),
-    "grade_below_minimum": ("This number has not yet reached the level the page asks for: a second, separately "
-                            "written calculation that agrees, or a person's signature.",
+    "grade_below_minimum": ("This number has not yet reached the level the page asks for: a second calculation, "
+                            "sent separately, that agrees, or a person's signature.",
                             "Ask for the second calculation, or for the researcher to sign, before the page is "
                             "built."),
     "reserved_heading": ("The page has its own heading called Receipts.",
@@ -178,7 +178,7 @@ WORDS = {
                      "Ask again for one of those four."),
     "unknown_request": ("Jarvis has no record of that request for a decision.",
                         "Ask for a new review page."),
-    "not_recalculated": ("A number can be signed only after a second, separately written calculation agreed.",
+    "not_recalculated": ("A number can be signed only after a second calculation, sent separately, agreed.",
                          "Ask for the second calculation first, then for the signature."),
     "material_missing": ("Something the review page must show is missing or can no longer be read.",
                          "Ask the assistant to save it again, then ask for a new review page."),
@@ -217,7 +217,8 @@ BY = {"jarvis": "Jarvis did this itself and can redo it",
       "person": "decided by a person on the review page"}
 FACTS = {"calculated": "The first calculation was sent",
          "rerun_identical": "The calculation was run again and gave the same value",
-         "second_calculation_agreed": "A second calculation agreed; it was sent",
+         "second_calculation_agreed": "A second calculation, sent separately before Jarvis stated the value, got "
+                                      "the same value; it was sent",
          "data_approved": "The data '{dataset_id}' was approved",
          "data_not_approved": "The data '{dataset_id}' was never approved by anyone",
          "source_approved": "The saved source was approved",
@@ -226,11 +227,11 @@ FACTS = {"calculated": "The first calculation was sent",
          "signed": "The claim was signed",
          "declined": "A person declined this on the review page"}
 # Variants of a fact, chosen by a field of the fact (``fact``).
-_AGREED_WITHIN = ("A second calculation got {second_value} where the first got {first_value}. They print "
-                  "differently, but the difference is within the tolerance of {tolerance} the assistant set, so it "
-                  "counts as agreeing; it was sent")
-_FROZEN_LATE = ("The choices for '{dataset_id}' were made final in chat before its kept-aside part was read; a "
-                "person approved them on the review page only after that part had been read")
+_AGREED_WITHIN = ("A second calculation, sent separately before Jarvis stated the value, got {second_value} "
+                  "where the first got {first_value}: a different value, within the tolerance of {tolerance} the "
+                  "assistant set, so it counts as agreeing; it was sent")
+_FROZEN_LATE = ("The choices for '{dataset_id}' were made final before its kept-aside part was read, and a "
+                "person approved them on the review page only after that part had been read; they were made final")
 NOTES = {
     "number_not_in_description": "The {calculation} calculation uses the number {value}, which its description "
                                 "does not mention.",
@@ -244,15 +245,17 @@ NOTES = {
     "same_value_without_data": "The {calculation} calculation gives the same value with every row of its data "
                                "removed. That is right for a true count of zero; otherwise the value may not come "
                                "from the data.",
-    "value_in_description": "The description or the unit states the claim's own value, so the second "
-                            "calculation was not written blind.",
+    "value_in_description": "The description or the unit states the claim's own value, so the value was "
+                            "stated before the second calculation was sent.",
     "bundled_example_data": "It is calculated from bundled example data that no person approved.",
     "scale_word_after_value": "A word right after the value changes its size (such as 'million' or '%').",
+    "scale_word_in_unit": "The unit the assistant gave holds a word that changes the size of a number (such as "
+                          "'million').",
     "second_calculation_missing": "A second calculation is on record as agreeing, but Jarvis cannot find its "
                                   "program, so it does not count.",
     "quote_order_differs": "A sentence gives the quoted numbers in a different order from the source.",
-    "digit_lookalike_next_to_value": "Next to this value is a word of letters that look like 0 or 1, which can "
-                                     "read as more digits.",
+    "digit_lookalike_next_to_value": "Next to this value, or on its line, is a word of letters that look like "
+                                     "0 or 1, which can read as digits.",
     "split_rule_chosen_by_author": "The dividing line was chosen by whoever recorded the split; it is not a fact "
                                    "about the world.",
 }
@@ -268,14 +271,20 @@ def fact(item):
         words = _FROZEN_LATE
     what = words.format_map(_Blank(item))
     label = f"; the name given was '{item['label']}', which Jarvis does not check" if item.get("label") else ""
-    if code in ("data_not_approved", "split_rule", "declined") or (code == "choices_frozen"
-                                                                    and item.get("after_holdout_read")):
+    if code in ("data_not_approved", "split_rule", "declined"):
         return f"{what}{label}."
+    person = item.get("person") or {}
+    if item.get("rests_on_nobody"):
+        why = ("a person declined it on the review page" if person.get("decision") == "declined" else
+               "what a person approved on the review page has changed since")
+        return f"{what}, but nobody's approval carries it now: {why}{label}."
     how = BY.get(item.get("by"), "recorded by an unknown hand")
     if item.get("recorded_before_channels"):
         how += " (recorded before Jarvis noted how)"
-    if item.get("by") == "person" and item.get("current") is False:
-        how += ", but what they were shown has changed or they declined it since"
+    if item.get("by") != "person" and person.get("decision") == "declined":
+        how += "; a person declined it on the review page"
+    elif item.get("by") != "person" and person.get("decision") == "approved" and not item.get("after_holdout_read"):
+        how += "; a person's approval on the review page no longer covers what is there now"
     return f"{what}: {how}{label}."
 
 
@@ -373,6 +382,8 @@ SOURCE_FLAGS = {
     "contains_calculated_value": "This file contains a number that Jarvis calculated for this research. It may be "
                                  "a copy of that calculation rather than an outside source.",
     "locator_is_local": "The place it came from is given as a file on this computer, not an outside source.",
+    "display_unknown": "The saved page carries a style sheet, a style attribute or a script, so Jarvis cannot tell "
+                       "which of its words a browser would show. Some words in it may be hidden from a reader.",
 }
 
 

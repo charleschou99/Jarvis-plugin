@@ -276,7 +276,7 @@ class HostileText(unittest.TestCase):
         self.assertFalse(re.search(r"(?m)^\d", body))
 
     def test_author_markup_reaches_the_page_inert(self):
-        hostile = "Mark \\ ` * _ [ ] < > & # | ~ $ ^ { } : <b>x</b> [y](z) $x$ ~~s~~ :one: \\(m\\) {{count}}."
+        hostile = "Mark \\ ` * _ [ ] < > & # | ~ $ ^ { } : <b>x</b> [y](z) $x$ ~~s~~ :smile: \\(m\\) {{count}}."
         result = page.build("- " + hostile + "\n--- {{count}}\n= {{count}}\n*** {{count}}", standard_claims())
         self.assertEqual(result["findings"], [])
         _, body, _ = regions(result["markdown"])

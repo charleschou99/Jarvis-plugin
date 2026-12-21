@@ -59,7 +59,7 @@ class PlainWordsTests(unittest.TestCase):
     def test_every_fact_and_note_code_has_words_without_jargon(self):
         source = "".join((ROOT / name).read_text(encoding="utf-8")
                          for name in ("kit/receipts.py", "kit/script_constants.py", "kit/page.py"))
-        facts = set(re.findall(r'"fact": "([a-z_]+)"', source))
+        facts = set(re.findall(r'"fact": "([a-z_]+)"', source)) | set(re.findall(r'_approval_fact\(state, "([a-z_]+)"', source))
         notes = set(re.findall(r'"note": "([a-z_]+)"', source)) | set(re.findall(r'note\("([a-z_]+)"', source))
         self.assertGreaterEqual(facts, {"calculated", "rerun_identical", "second_calculation_agreed", "data_approved",
                                         "data_not_approved", "source_approved", "split_rule"})

@@ -42,7 +42,7 @@ Rules:
   3. A person's decline is always reported (``declined_at``) and never reads as an approval:
      ``rests_on`` is then the assistant's chat approval if there is one, else None.
   4. A person's approval rests the subject on the person only while it is current.
-  5. Freeze: the first holdout read time is read here (``exploration.reads``). A person's
+  5. Freeze: the first holdout read time is ``exploration.first_read_at``. A person's
      approval made after that read is reported (``person_after_holdout_read``) and does not
      rest the freeze on the person: the choices were final before the read only on the word of
      whoever froze them then (the assistant in chat, or nobody this module knows of).
@@ -113,7 +113,7 @@ from .store import Journal, digest, encode, now
 
 KINDS = ("dataset", "source", "freeze", "claim")
 DECISIONS = ("approved", "declined")
-SIGNABLE = ("recalculated", "confirmed", "signed")  # "confirmed" until the core renames it
+SIGNABLE = ("recalculated", "signed")
 SAMPLE_EDGE = 3
 SAMPLE_RANDOM = 14
 PAGE_LABEL = "review page"  # the reviewer label the page passes to approval functions
@@ -307,7 +307,7 @@ def _claim_material(state, claim_id, notes, check_grade):
                       "calculation agreed.", subject=claim_id)
     attempts = recompute.status(state, claim_id)["attempts"]
     # The attempt the receipt stands on, as the core reads it: the first one.
-    second = recompute.first_attempt(state, claim_id)
+    second = recompute.standing_attempt(state, claim_id)
     if second is None or second.get("outcome") != "agreed":
         raise Refused("not_recalculated", "No second calculation agreed.", subject=claim_id)
     data = []
@@ -500,11 +500,6 @@ def decisions(state, kind, subject_id, *, notes=None):
     return found
 
 
-def _first_holdout_read(state, dataset_id):
-    times = [read["at"] for read in exploration.reads(state, dataset_id) if read.get("role") == "holdout"]
-    return min(times) if times else None
-
-
 def decision_standing(state, kind, subject_id, *, notes=None):
     """Who a dataset, source, freeze or claim decision rests on now. The rules are in the
     module docstring; callers trust this result and keep no rule of their own."""
@@ -512,7 +507,7 @@ def decision_standing(state, kind, subject_id, *, notes=None):
     person = [item for item in records if item["channel"] == "review_page"]
     chat = [item for item in records if item["channel"] == "chat" and item["decision"] == "approved"]
     latest = person[-1] if person else None
-    first_read = _first_holdout_read(state, subject_id) if kind == "freeze" else None
+    first_read = exploration.first_read_at(state, subject_id, "holdout") if kind == "freeze" else None
     after = None
     if kind == "freeze" and latest is not None:
         after = first_read is not None and latest["at"] > first_read
@@ -551,21 +546,12 @@ def record_chat(state, kind, subject_id, *, sha256=None, decision="approved"):
 
 # ---------------------------------------------------------------- the page's only way in
 
-def _page_channel():
-    """``PAGE`` once ``receipts.who`` accepts it; until then the approval functions' default."""
-    try:
-        receipts.who(PAGE)
-    except (Refused, TypeError):
-        return {}
-    return {"channel": PAGE}
-
-
 def _perform(state, record, material, answers):
     """Carry out an approval through the existing functions, so chat has nothing left to do.
     Only the proposal's own flags go to the approval functions; ``display_unknown`` is the
     page's warning and is recorded with the decision."""
     kind, subject = record["kind"], record["subject_id"]
-    channel = _page_channel()
+    channel = {"channel": PAGE}
     if kind in ("dataset", "source"):
         answers = {key: value for key, value in answers.items() if key != DISPLAY_UNKNOWN}
     if kind == "dataset":

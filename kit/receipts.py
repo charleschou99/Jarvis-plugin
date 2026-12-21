@@ -73,7 +73,6 @@ from .store import Journal, digest, encode, now
 
 CLAIM_ID = r"[a-z][a-z_-]{0,63}"
 KINDS = ("computed", "sourced", "judgment")
-NUMBER_TOKEN = r"\d+(?:[.,]\d+)*"
 COMPUTED_GRADES = ("invalid", "disputed", "recorded", "regenerated", "recalculated", "signed")
 SOURCED_GRADES = ("invalid", "unapproved", "excerpt_matched")
 JUDGMENT_GRADES = ("judgment",)
@@ -100,7 +99,6 @@ CREATE TRIGGER IF NOT EXISTS claim_regenerations_no_delete BEFORE DELETE ON clai
 """
 
 _CLAIM_RE = re.compile(CLAIM_ID)
-_TOKEN_RE = re.compile(NUMBER_TOKEN)
 _SPLIT_LOCATOR = re.compile(r"jarvis:split/(.+)", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
 _INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -243,7 +241,17 @@ def _normalise(text):
 
 
 def _tokens(text):
-    return _TOKEN_RE.findall(_normalise(text))
+    """The numbers a reader sees in ``text`` (``page.numbers_seen``, after ``_normalise``), each
+    also without the spaces that group its digits, for comparing with a recorded value."""
+    text = _normalise(text)
+    found = []
+    for start, end in page.numbers_seen(text):
+        token = text[start:end]
+        found.append(token)
+        compact = "".join(char for char in token if unicodedata.category(char) != "Zs")
+        if compact != token:
+            found.append(compact)
+    return found
 
 
 def program_sha256(code):
@@ -554,8 +562,9 @@ def _word_char(char):
 def _occurs_on_boundaries(excerpt, text):
     """True when ``excerpt`` occurs in ``text`` starting and ending on word boundaries: not
     inside a run of letters and digits (``31`` is not in ``2031``) and not strictly inside
-    a number token (``05`` is not in ``0.05``)."""
-    spans = [match.span() for match in _TOKEN_RE.finditer(text)]
+    a number a reader sees (``page.numbers_seen``: ``500`` is not in ``1 500``, ``5`` not in
+    ``-5``, ``05`` not in ``0.05``)."""
+    spans = page.numbers_seen(text)
     start = text.find(excerpt)
     while start != -1:
         end = start + len(excerpt)
@@ -713,14 +722,15 @@ def standing(state, claim_id):
     the capture from a recorded split) and ``signed``. A fact's ``label`` is a name the
     caller typed, kept as typed and never vouched for. ``choices_frozen`` (with
     ``dataset_id``) is added for every input read from a part kept aside. ``data_approved``,
-    ``source_approved`` and ``choices_frozen`` are ``by`` ``person`` through ``review_page``
-    only when a person's latest decision on them in ``kit/signoff.py`` was an approval;
-    such a fact also carries ``current`` (False once what the person was shown changed)
-    and ``at``. ``choices_frozen`` carries ``after_holdout_read``: True when that person's
-    decision came after the first read of the part kept aside
-    (``exploration.first_read_at``). ``declined`` (by person, review_page; ``about`` the
-    kind, ``subject_id``, ``request_id``, ``at``, and ``dataset_id`` for data and choices)
-    is added when a person's latest decision on the review page was a decline.
+    ``source_approved`` and ``choices_frozen`` take ``by`` and ``channel`` from
+    ``signoff.decision_standing`` (``_decision``), the only rule for combining decisions:
+    whoever the subject rests on now; ``rests_on_nobody`` (``by`` None) when a person decided
+    and nobody's approval carries it; the record's own channel when no decision is known. A
+    person's latest decision is added as ``person`` (``decision``, ``current``, ``at``), and
+    ``choices_frozen`` carries ``after_holdout_read``: True when the person decided only
+    after the first read of the part kept aside. ``declined`` (by person, review_page;
+    ``about`` the kind, ``subject_id``, ``request_id``, ``at``, and ``dataset_id`` for data
+    and choices) is added when a person's latest decision was a decline.
     ``second_calculation_agreed`` stands on ``recompute.standing_attempt`` and carries its
     ``attempt`` and ``printed_same``; when the two values print differently it also carries
     ``first_value``, ``second_value``, ``tolerance`` and ``decimals``. ``signed`` carries the
@@ -794,12 +804,12 @@ def _computed_standing(state, record, found):
                                                                             + " " + (record["unit"] or "")))):
         notes.append({"note": "value_in_description"})
 
-    signature = None
+    signature, declined = None, []
     if not invalid and not problems and regenerated and status["state"] == "agreed":
-        signature = _signature(state, record, notes, first)
+        signature, declined = _signature(state, record, notes, first)
     if signature is not None:
         facts.append(signature)
-    facts += _declines(state, "claim", claim_id, notes=notes)
+    facts += declined
     if invalid:
         return "invalid"
     if problems:
@@ -831,60 +841,52 @@ def _agreement(record, attempt):
     return fact
 
 
+def _decision(state, kind, subject_id, record=None, *, notes=None, **extra):
+    """``(who, extra_facts)`` for one decided subject, read from ``signoff.decision_standing``,
+    which holds the only rule for combining decisions (its module docstring).
+
+    ``who`` is ``{"by", "channel"}`` of whoever the subject rests on now, ``{"by": None,
+    "channel": None, "rests_on_nobody": True}`` when a person decided and nobody's approval
+    carries it now, or ``recorded_by(record)`` when no decision is known (a ``run.py``
+    approval; None when there is no record). A person's latest decision is added as
+    ``person``: ``{"decision", "current", "at"}``. ``extra_facts`` is a ``declined`` fact
+    when the person's latest decision was a decline."""
+    from . import signoff
+    found = signoff.decision_standing(state, kind, subject_id, notes=notes)
+    if found["rests_on"] is not None:
+        who = {"by": found["rests_on"], "channel": found["channel"], "at": found["at"]}
+    elif found["person"] is None:
+        who = recorded_by(record) if record is not None else None
+    else:
+        who = {"by": None, "channel": None, "rests_on_nobody": True}
+    if who is not None and found["person"] is not None:
+        who["person"] = {key: found["person"][key] for key in ("decision", "current", "at")}
+    if kind == "freeze" and who is not None:
+        who["after_holdout_read"] = found["person_after_holdout_read"] is True
+    declined = []
+    if found["declined_at"] is not None:
+        declined.append({"fact": "declined", "by": "person", "channel": "review_page", "about": kind,
+                         "subject_id": subject_id, **extra, "request_id": found["person"]["request_id"],
+                         "at": found["declined_at"]})
+    return who, declined
+
+
 def _signature(state, record, notes, attempt):
-    """The ``signed`` fact for a recalculated claim, or None: the one place a claim's
-    sign-off is read. Only the latest review-page decision counts, only when it is an
-    approval, only while what the person was shown is still exactly what Jarvis would show
-    now, and only when the second calculation shown was ``attempt``, the one the receipt
-    stands on (``recompute.standing_attempt``)."""
-    from . import recompute, signoff
-    page_decisions = [item for item in signoff.decisions(state, "claim", record["claim_id"], notes=notes)
-                      if item["channel"] == "review_page"]
-    if not page_decisions or page_decisions[-1]["decision"] != "approved" or not page_decisions[-1]["current"]:
-        return None
-    # The page shows the last agreeing attempt; until it shows the standing one, they must be the same.
-    agreed = [item for item in recompute.status(state, record["claim_id"])["attempts"] if item["outcome"] == "agreed"]
-    if not agreed or (agreed[-1]["attempt"], agreed[-1]["script_sha256"]) != (attempt["attempt"],
-                                                                               attempt["script_sha256"]):
-        return None
-    latest = page_decisions[-1]
-    return {"fact": "signed", "by": "person", "channel": "review_page", "request_id": latest["request_id"],
-            "at": latest["at"], "attempt": attempt["attempt"], "second_script_sha256": attempt["script_sha256"]}
+    """``(signed fact or None, extra_facts)`` for a recalculated claim: signed only when the
+    claim rests on a person's current approval on the review page (``_decision``). What the
+    page showed, and so what the person signed, includes the second calculation the receipt
+    stands on (``recompute.standing_attempt``), so a signature binds to that program."""
+    who, declined = _decision(state, "claim", record["claim_id"], notes=notes)
+    if who is None or who.get("by") != "person":
+        return None, declined
+    return {"fact": "signed", "by": "person", "channel": "review_page", "at": who["at"],
+            "attempt": attempt["attempt"], "second_script_sha256": attempt["script_sha256"]}, declined
 
 
-def _declines(state, kind, subject_id, *, notes=None, **extra):
-    """A ``declined`` fact when a person's latest decision on the review page was to decline."""
-    from . import signoff
-    page_decisions = [item for item in signoff.decisions(state, kind, subject_id, notes=notes)
-                      if item["channel"] == "review_page"]
-    if page_decisions and page_decisions[-1]["decision"] == "declined":
-        latest = page_decisions[-1]
-        return [{"fact": "declined", "by": "person", "channel": "review_page", "about": kind,
-                 "subject_id": subject_id, **extra, "request_id": latest["request_id"], "at": latest["at"]}]
-    return []
-
-
-def _decided_by(state, kind, subject_id, record):
-    """Who stands behind an approval, read from the sign-off decisions.
-
-    A person's latest decision on the review page outranks anything said in chat: if it was
-    an approval, the approval is the person's (``current`` False once what they were shown
-    has changed), whatever chat repeats later; if it was a decline, the approval is whoever
-    else recorded it, and ``_declines`` adds the person's ``declined``. Otherwise an approval
-    recorded in chat is the assistant's, and anything else is the record's own channel.
-    Returns ``{"by", "channel"}``, with ``current`` and ``at`` for a person."""
-    from . import signoff
-    decisions = signoff.decisions(state, kind, subject_id)
-    page_decisions = [item for item in decisions if item["channel"] == "review_page"]
-    if page_decisions and page_decisions[-1]["decision"] == "approved":
-        latest = page_decisions[-1]
-        return {"by": "person", "channel": "review_page", "current": latest["current"] is True, "at": latest["at"]}
-    if any(item["channel"] == "chat" and item["decision"] == "approved" for item in decisions):
-        return {"by": "assistant", "channel": "chat"}
-    found = recorded_by(record)
-    if found["by"] == "person":  # a page approval the person has since declined
-        found = {**found, "current": False, "at": record.get("approved_at") or record.get("frozen_at")}
-    return found
+def _approval_fact(state, code, kind, subject_id, record, **fields):
+    who, declined = _decision(state, kind, subject_id, record, **{key: value for key, value in fields.items()
+                                                                  if key == "dataset_id"})
+    return [{"fact": code, **who, **fields}] + declined
 
 
 def _data_facts(state, record, notes):
@@ -893,9 +895,8 @@ def _data_facts(state, record, notes):
     for dataset_id in dict.fromkeys(item["dataset_id"] for item in record["inputs"].values()):
         approved = dataset_proposals.approval(state, dataset_id)
         if approved is not None:
-            facts.append({"fact": "data_approved", **_decided_by(state, "dataset", approved["proposal_id"], approved),
-                          "dataset_id": dataset_id, "label": approved.get("reviewer")})
-            facts += _declines(state, "dataset", approved["proposal_id"], dataset_id=dataset_id)
+            facts += _approval_fact(state, "data_approved", "dataset", approved["proposal_id"], approved,
+                                    dataset_id=dataset_id, label=approved.get("reviewer"))
         else:
             origin = "bundled_example" if dataset_id in datasets.EXAMPLES else "operator_registry"
             bundled = bundled or origin == "bundled_example"
@@ -903,24 +904,11 @@ def _data_facts(state, record, notes):
                           "origin": origin})
     for dataset_id in dict.fromkeys(item["dataset_id"] for item in record["inputs"].values()
                                     if item["role"] == "holdout"):
-        freeze = exploration.frozen(state, dataset_id) or {}
-        decided = _decided_by(state, "freeze", dataset_id, freeze)
-        first_read = exploration.first_read_at(state, dataset_id, "holdout")
-        late = decided["by"] == "person" and _later(decided.get("at"), first_read)
-        facts.append({"fact": "choices_frozen", **decided, "dataset_id": dataset_id, "after_holdout_read": late})
-        facts += _declines(state, "freeze", dataset_id, dataset_id=dataset_id)
+        facts += _approval_fact(state, "choices_frozen", "freeze", dataset_id, exploration.frozen(state, dataset_id) or {},
+                                dataset_id=dataset_id)
     if bundled:
         notes.append({"note": "bundled_example_data"})
     return facts
-
-
-def _later(moment, than):
-    """True when the ISO time ``moment`` is after ``than``; False when either is missing."""
-    from datetime import datetime
-    try:
-        return datetime.fromisoformat(moment) > datetime.fromisoformat(than)
-    except (TypeError, ValueError):
-        return False
 
 
 def _program_notes(code, record, which):
@@ -969,10 +957,8 @@ def _sourced_standing(state, record, found):
     else:
         approved = _source_approval(state, record)
         if approved is not None:
-            found["facts"].append({"fact": "source_approved",
-                                   **_decided_by(state, "source", approved["proposal_id"], approved),
-                                   "label": approved.get("reviewer")})
-            found["facts"] += _declines(state, "source", approved["proposal_id"])
+            found["facts"] += _approval_fact(state, "source_approved", "source", approved["proposal_id"], approved,
+                                             label=approved.get("reviewer"))
         elif not problems:
             problems.append(finding("source_not_approved", claim_id, "The capture is not a source the researcher "
                                     "approved under this locator; it was probably quoted before source approval "
@@ -1143,8 +1129,8 @@ def _view(state, claim_id, blind=False):
 
 def _page(state, source, require, blind):
     if blind and require not in ("recalculated", "signed"):
-        raise Refused("invalid_option", "A blind check or build needs at least the grade recalculated, which no "
-                      "hidden value has.")
+        raise Refused("invalid_option", "A check or build that keeps hidden values hidden needs at least the grade "
+                      "recalculated, which no hidden value has.")
     cache = {}
 
     def lookup(claim_id):

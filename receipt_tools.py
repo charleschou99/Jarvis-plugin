@@ -32,7 +32,9 @@ Jarvis in the user's Documents (in the home folder if there is no Documents fold
 which Jarvis creates the first time it is needed.
 
 A computed claim's value stays hidden from these tools until the first second-check
-attempt is recorded, so the second calculation cannot be tuned to the first.
+attempt is recorded: Jarvis does not state the value before the second calculation is
+sent. It cannot stop an assistant that runs programs on the same data from working the
+value out, so the page never calls the second calculation blind or independent.
 """
 import os
 from pathlib import Path
@@ -59,7 +61,8 @@ INSTRUCTIONS = (
     "plain summary and every warning, and call jarvis_approve_source only after their explicit yes. Never quote "
     "a file you wrote or exported yourself. "
     "Call jarvis_freeze_exploration only after the researcher says their choices are final. "
-    "A number is recalculated only after Jarvis reran it and a second, separately written calculation agrees; "
+    "A number is recalculated only after Jarvis reran it and a second calculation, sent separately before Jarvis "
+    "stated the value, agrees; "
     "it is signed only when the researcher signs it on the review page (jarvis_request_signoff). "
     "Whatever you record in chat is recorded as yours, not as the researcher's."
 )
@@ -72,8 +75,12 @@ their Jarvis folder: {folder}
 
 What Jarvis can back up, and who said what
 - A calculated number climbs these grades: recorded (calculated once), regenerated (Jarvis
-  ran it again and got the same value), recalculated (a second, separately written
-  calculation agreed), signed (the researcher signed it on the review page). A quotation is
+  ran it again and got the same value), recalculated (a second calculation, sent separately
+  before Jarvis stated the value, agreed), signed (the researcher signed it on the review
+  page). The page says only that: the second calculation was sent separately and Jarvis
+  had not stated the value before it was sent, never that it was written by someone else
+  or without knowing the answer. When the two values agree only within the tolerance, the
+  receipt prints both. A quotation is
   excerpt matched when its exact words are in an approved saved copy. A judgment is an
   opinion.
 - Everything you do through these tools is recorded as done by the assistant in chat,
@@ -100,11 +107,14 @@ What Jarvis can back up, and who said what
    users, %, $), never digits. Give a tolerance only with decimals, at most half of the last
    digit shown. Jarvis keeps the result hidden until the second calculation is sent.
 5. The second calculation. jarvis_issue_recompute_packet, then a second program written
-   from the description alone, sent with jarvis_submit_recompute. The first program itself
-   is refused; one of the same form is accepted and noted. If you can start a helper
+   from the description, sent with jarvis_submit_recompute. The first program itself is
+   refused; one of the same form is accepted and noted. If you can start a helper
    assistant, give it only the packet; never show it the first program. If not, write it
    yourself from the description and tell the researcher both came from the same
-   assistant. If the two disagree, say so plainly; the dispute stays on record.
+   assistant. Jarvis records only that it was sent separately, before the value was
+   stated. The first second calculation sent is the one the receipt stands on; a later one
+   can only put the number in dispute. If the two disagree, say so plainly; the dispute
+   stays on record.
 6. Quotations. A fact from a paper, a website or a notice needs a saved copy in the Jarvis
    folder, as text or HTML. Propose it with jarvis_propose_source, giving exactly where it
    came from. Ask the researcher to compare the copy with the real source and decide, on
@@ -153,7 +163,7 @@ Program = Annotated[str, Field(min_length=1, max_length=calc_programs.MAX_CHARS)
 # its stored rows and matched; no second, separately written calculation checked it.
 RECALL_GRADES = {"verified": "regenerated", "mismatch": "invalid", "missing": "invalid", "unreadable": "invalid"}
 CHANNEL = "chat"
-HIDDEN = "Hidden until the second, independent calculation has been sent."
+HIDDEN = "Hidden until a second calculation has been sent separately."
 
 
 class DeclaredCheck(BaseModel):
@@ -359,8 +369,8 @@ def register(mcp, state_dir, read, write):
             return blind(state, made)
         shown = call(record)
         notes = [plain_words.note(item) for item in shown["standing"]["notes"]]
-        shown["plain_words"] = " ".join(["Recorded. The result is hidden until a second, separately written "
-                                         "calculation has been sent; ask for the second check next."]
+        shown["plain_words"] = " ".join(["Recorded. Jarvis keeps the result hidden until a second calculation has "
+                                         "been sent separately; ask for the second check next."]
                                         + (["Notes for the researcher:"] + notes if notes else []))
         return shown
 
@@ -441,16 +451,16 @@ def register(mcp, state_dir, read, write):
     @mcp.tool(annotations=write)
     def jarvis_issue_recompute_packet(
             claim_ids: Annotated[list[ClaimId], Field(min_length=1, max_length=50)]) -> dict[str, Any]:
-        """Issue a blind packet for the second check of calculated numbers. It carries no result."""
+        """Issue a packet for the second check of calculated numbers. It carries no result."""
         issued = call(recompute.packet, claim_ids)
         return {**issued, "contract": calc_programs.CONTRACT,
-                "plain_words": "Write the second calculation from each description alone and send it with "
+                "plain_words": "Write the second calculation from each description and send it with "
                                "jarvis_submit_recompute. The value must be returned under the claim's label."}
 
     @mcp.tool(annotations=write)
     def jarvis_submit_recompute(packet_id: PacketId, claim_id: ClaimId, program: Program,
                                 checked_by: Name = "Second check") -> dict[str, Any]:
-        """Run a second, separately written calculation for one claim of a packet and record the outcome.
+        """Run a second calculation, sent separately, for one claim of a packet and record the outcome.
 
         When it agrees, Jarvis also runs the first calculation once more: a number is
         recalculated only if the first calculation repeats and the second one agrees.

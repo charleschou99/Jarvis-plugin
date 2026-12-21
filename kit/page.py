@@ -84,9 +84,15 @@ for values, typed text, excerpts and author numbers alike; anything else is a re
 
 A plain letter is an ASCII letter other than ``O o I l``: it cannot be read as a digit.
 
+An emoji shortcode in author text that names a number (``:five:``, ``:100:``, ``:keycap_ten:``)
+is ``hand_typed_number``: a chat window may show it as a digit. A quote from a split rule is
+the assistant's own choice, not an outside source: an author number it shows is listed with
+the typed text in Jarvis's box.
+
 Characters inside one piece Jarvis placed are that piece's own and are not checked against
 each other. One space away nothing is refused; a word of letters none of which is a plain
-letter next to a value is the note ``digit_lookalike_next_to_value``.
+letter next to a value, or a word of two or more letters that all read as 0 or 1 (``lOO``)
+anywhere on a line with a value, is the note ``digit_lookalike_next_to_value``.
 
 Units (``unit_problem``)
 ------------------------
@@ -96,8 +102,10 @@ value before or after NFKC, and a plain letter in every word that has letters (s
 ``ооо`` and ``Ω`` are refused; write ``ohm``). When the author wrote the recorded unit right after the value
 (after at most one space, compared after NFKC with case ignored) it is printed once; a sign
 unit (``%``) keeps the author's spacing, a word unit is always one space away. A unit made of
-currency signs written right before the value is printed there. A scale word in a unit is
-the note ``scale_word_in_unit``; one after a value is ``scale_word_after_value``.
+currency signs written right before the value is printed there. A scale word in a unit
+(million, thousand, k, bn ...) is the note ``scale_word_in_unit``; a percentage or per-mille
+recorded as the unit is the unit and is not noted. A scale word after a value is
+``scale_word_after_value``.
 """
 import re
 import string
@@ -274,6 +282,17 @@ def _reads_like_digits(word):
     return any(unicodedata.category(char).startswith("L") for char in word) and not any(c in _PLAIN for c in word)
 
 
+# Letters that read as 0 or 1 (Latin, Cyrillic, Greek, Armenian, small capitals, a click).
+_DIGIT_LETTERS = frozenset("OoIl\u041e\u043e\u0406\u0456\u04c0\u039f\u03bf\u0399\u0555\u0585\u1d0f\u01c0")
+
+
+def _spells_digits(word):
+    """A word of at least two letters that all read as 0 or 1 (``lOO``, ``OOO``), anywhere on
+    a line with a printed value: it may read as a number."""
+    core = word.strip("".join(_CLOSERS | _BEFORE) + "%\u2030\u2031")
+    return len(core) >= 2 and all(char in _DIGIT_LETTERS for char in core)
+
+
 SCALE_WORDS = frozenset({
     "%", "\u2030", "\u2031", "percent", "per-cent", "pct", "pc", "percentage", "permille", "bp", "bps", "pp",
     "hundred", "hundreds", "thousand", "thousands", "thou", "k", "m", "mm", "mn", "mln", "mil", "mio", "million",
@@ -294,6 +313,21 @@ def _scale_word(text):
     pair = " ".join(word.casefold() for word in words)
     return first in SCALE_WORDS or first.lstrip("-") in SCALE_WORDS or pair in (
         "per cent", "basis point", "basis points", "per mille", "percentage point", "percentage points")
+
+
+# A percentage recorded as the unit is the unit, not a rescaling of the value: only scale
+# words such as million, thousand, k or bn inside a unit are noted.
+_PER_UNITS = frozenset({"%", "\u2030", "\u2031", "percent", "per-cent", "pct", "pc", "percentage", "permille", "bp",
+                        "bps", "pp", "per cent", "per mille", "basis point", "basis points", "percentage point",
+                        "percentage points"})
+
+
+def _unit_rescales(unit):
+    """True when a recorded unit holds a scale word other than a percentage or per-mille."""
+    folded = " ".join(unicodedata.normalize("NFKC", unit).casefold().split())
+    if folded in _PER_UNITS:
+        return False
+    return any(_scale_word(word) for word in re.split(r"[ /]+", folded) if word and word not in _PER_UNITS)
 
 
 _UNIT_SIGNS = "%\u2030\u2031\u00b0"
@@ -488,7 +522,7 @@ def build(source, claims, *, require="recalculated"):
         elif info["heading"] or (line.strip() and not info["structured"] and previous_blank):
             last_ordered = None
         previous_blank = not line.strip()
-    restated = _check_digits(parsed, view_of, findings, page_notes)
+    restated = _check_digits(parsed, view_of, findings, page_notes, typed)
     used, leaned_on = _check_claims(first_use, view_of, findings, require)
     notes = {item["claim_id"]: list(item["view"].get("notes") or []) + page_notes.get(item["claim_id"], [])
              for item in used}
@@ -617,7 +651,7 @@ def _author(segments, raw):
         segments.append({"kind": "text", "visible": text, "md": _escape(text)})
 
 
-def _check_digits(parsed, view_of, findings, page_notes):
+def _check_digits(parsed, view_of, findings, page_notes, typed):
     """Invariant 3 and the allow-list, line by line (each line is its own block). Returns
     the number of author numbers accepted because a cited quote shows them."""
     restated = 0
@@ -661,15 +695,22 @@ def _check_digits(parsed, view_of, findings, page_notes):
             if piece["kind"] == "text":
                 if excerpts is None:
                     excerpts = _approved_excerpts(info, view_of)
-                if not any(token in numbers for _, numbers in excerpts):
+                if not any(token in numbers for _, numbers, _ in excerpts):
                     report(None, token)
                     continue
-                covered.append(token)
+                if not any(token in numbers for _, numbers, approved in excerpts if approved):
+                    typed.append({"text": token, "line": number})  # backed only by the assistant's split rule
+                else:
+                    covered.append(token)
             own = piece["kind"] in ("value", "typed", "quote")
             left = start == 0 or (own and owners[start - 1] == owners[start]) or _left_ok(text, start)
             right = end == len(text) or (own and owners[end] == owners[end - 1]) or _right_ok(text, end)
             if not (left and right):
                 report(piece, token)
+        for match in _SHORTCODE.finditer(text):
+            if (all(pieces[owners[i]]["kind"] == "text" for i in range(match.start(), match.end()))
+                    and _numeric_shortcode(match.group(1))):
+                report(None, match.group(0))
         for piece in pieces:
             if piece["kind"] != "value":
                 continue
@@ -682,8 +723,8 @@ def _check_digits(parsed, view_of, findings, page_notes):
             _value_notes(text, piece, number, page_notes)
         if covered:
             restated += len(covered)
-            if not _in_order(covered, [numbers for _, numbers in excerpts]):
-                for claim_id, _ in excerpts:
+            if not _in_order(covered, [numbers for _, numbers, _ in excerpts]):
+                for claim_id, _, _ in excerpts:
                     page_notes.setdefault(claim_id, []).append({"note": "quote_order_differs", "line": number})
     return restated
 
@@ -700,9 +741,10 @@ def _value_notes(text, piece, number, page_notes):
     if before.endswith(" "):
         words.append(before[:-1].split(" ")[-1])
     notes = page_notes.setdefault(claim_id, [])
-    if any(_reads_like_digits(word) for word in words):
+    elsewhere = (text[:start] + " " + text[end:]).split()
+    if any(_reads_like_digits(word) for word in words) or any(_spells_digits(word) for word in elsewhere):
         notes.append({"note": "digit_lookalike_next_to_value", "line": number})
-    if piece["unit"] and any(_scale_word(word) for word in re.split(r"[ /]+", piece["unit"])):
+    if piece["unit"] and _unit_rescales(piece["unit"]):
         notes.append({"note": "scale_word_in_unit", "line": number})
     if _scale_word(after):
         notes.append({"note": "scale_word_after_value", "line": number})
@@ -710,12 +752,28 @@ def _value_notes(text, piece, number, page_notes):
         del page_notes[claim_id]
 
 
+# An emoji shortcode such as ``:five:`` that a chat window may turn into a digit sign.
+_SHORTCODE = re.compile(r":([A-Za-z0-9_+-]+):")
+_NUMBER_NAMES = frozenset({"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                           "hundred", "numbers", "symbols"})
+
+
+def _numeric_shortcode(name):
+    """True for a shortcode a window shows as a digit or number sign (``five``, ``100``, ``keycap_ten``)."""
+    name = name.casefold()
+    return any(_is_digit(char) for char in name) or name in _NUMBER_NAMES or name.startswith("keycap")
+
+
 def _approved_excerpts(info, view_of):
+    """``(claim_id, numbers, approved)`` for each excerpt cited on the line that matched its
+    capture. ``approved`` is False for a split rule: the assistant's own choice, not an
+    outside source, so an author number it shows is listed as typed."""
     out = []
     for claim_id in dict.fromkeys(info.get("cites", [])):
         view = view_of(claim_id)
         if view and view["kind"] == "sourced" and view.get("grade") == "excerpt_matched" and not view.get("problems"):
-            out.append((claim_id, _number_strings(_line(view.get("excerpt") or ""))))
+            approved = any(fact.get("fact") == "source_approved" for fact in view.get("facts") or [])
+            out.append((claim_id, _number_strings(_line(view.get("excerpt") or "")), approved))
     return out
 
 
@@ -841,7 +899,8 @@ def _who(fact):
 _FACTS = {
     "calculated": "The calculation was written by {who}.",
     "rerun_identical": "{Who} ran the calculation again and got the same value.",
-    "second_calculation_agreed": "A second calculation, written by {who}, got the same value.",
+    "second_calculation_agreed": "A second calculation, sent separately by {who} before Jarvis stated the value, "
+                                 "got the same value.",
     "data_approved": "The data was approved by {who}.",
     "data_not_approved": "The data is example data that comes with Jarvis. Nobody approved it.",
     "data_registered": "The data was registered by whoever set up Jarvis on this computer. Nobody approved it.",
@@ -863,7 +922,7 @@ NOTE_WORDS = {
     "scale_word_in_unit": "The unit the assistant gave holds a word that changes the size of a number, such as "
                           "million. The value itself is as calculated.",
     "quote_order_differs": "A sentence gives the quoted numbers in a different order from the source.",
-    "digit_lookalike_next_to_value": "Next to this value is a word whose letters may look like digits.",
+    "digit_lookalike_next_to_value": "On the line with this value is a word whose letters may look like digits.",
 }
 
 _STEPS = (
@@ -881,19 +940,50 @@ def _step(view):
     return "recalculated" if grade == "signed" else grade
 
 
+_DECLINED = {"dataset": "A person declined the data on the review page.",
+             "source": "A person declined the source on the review page.",
+             "freeze": "A person declined the final choices on the review page.",
+             "claim": "A person declined to sign it on the review page."}
+_APPROVED_THING = {"data_approved": "The data", "source_approved": "The source",
+                   "choices_frozen": "The final choices"}
+
+
+def _shown_number(value):
+    return _escape(_clean(str(value)))
+
+
 def _fact_sentence(fact):
     code = fact.get("fact")
     if code == "data_not_approved" and fact.get("origin") != "bundled_example":
         code = "data_registered"
     if code == "signed" and not _person(fact):
         return f"Marked as signed by {_who(fact)}. No person signed it on the review page."
-    template = _FACTS.get(code, "Another step was recorded by {who}.")
+    if code == "declined":
+        return _DECLINED.get(fact.get("about"), "A person declined this on the review page.")
+    person = fact.get("person") or {}
+    if code in APPROVAL_FACTS and fact.get("rests_on_nobody"):
+        why = ("" if person.get("decision") == "declined" else  # the declined fact says the rest
+               " What a person approved on the review page has changed since.")
+        return f"{_APPROVED_THING[code]} has no approval that carries it now.{why}"
     who = _who(fact)
-    return template.format(who=who, Who=who[:1].upper() + who[1:])
+    if code == "second_calculation_agreed" and fact.get("printed_same") is False:
+        return (f"A second calculation, sent separately by {who} before Jarvis stated the value, got "
+                f"{_shown_number(fact.get('second_value'))} where the first got {_shown_number(fact.get('first_value'))}: "
+                f"a different value, within the tolerance of {_shown_number(fact.get('tolerance'))} the assistant set.")
+    template = _FACTS.get(code, "Another step was recorded by {who}.")
+    sentence = template.format(who=who, Who=who[:1].upper() + who[1:])
+    if code == "choices_frozen" and fact.get("after_holdout_read"):
+        sentence += " A person approved them on the review page only after that part was read."
+    elif code in APPROVAL_FACTS and not _person(fact) and person.get("decision") == "approved":
+        sentence += " A person's approval on the review page no longer covers what is there now."
+    return sentence
 
 
 def _note_sentence(note):
     from .plain_words import NOTES, note as plain_note
+    if note.get("calculation") in ("first", "second") and note.get("note") in NOTE_WORDS:
+        # Which calculation, never the program's own words or numbers (they are the assistant's).
+        return f"{NOTE_WORDS[note['note']]} This is about the {note['calculation']} calculation."
     if note.get("note") in NOTE_WORDS:
         return NOTE_WORDS[note["note"]]
     if note.get("note") in NOTES:
@@ -919,8 +1009,8 @@ def _numbers_sentences(computed, leaned_on, standing):
         if not any(_signed_by_person(item["view"]) for item in computed):
             out.append("No person has signed any of them." if shown > 1 else "No person has signed it.")
         elif all(_signed_by_person(item["view"]) for item in computed) and not standing["by_person"]:
-            out.append("Some data, sources or final choices behind them were approved only in chat or at the "
-                       "command line.")
+            out.append("Some data, sources or final choices behind them rest on no person's approval on the "
+                       "review page.")
     leaning = [item for item in leaned_on if item["kind"] == "computed"]
     if leaning:
         out.append(f"Opinions on this page lean on {_count(len(leaning), 'more calculated value')}; the receipts "

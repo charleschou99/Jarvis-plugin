@@ -200,7 +200,8 @@ class DecisionTests(SignoffTestCase):
         signoff.record_chat(self.state, "dataset", proposal["proposal_id"], sha256=proposal["proposal_sha256"])
         self.claim_on()
         approved, = self.facts("data_approved")
-        self.assertEqual((approved["by"], approved["channel"], approved["current"]), ("person", "review_page", True))
+        self.assertEqual((approved["by"], approved["channel"], approved["person"]["current"]),
+                         ("person", "review_page", True))
         self.assertEqual(self.facts("declined"), [])
 
     def test_a_persons_later_decline_is_shown_and_ends_their_approval(self):
@@ -210,7 +211,8 @@ class DecisionTests(SignoffTestCase):
         self.page_decides("dataset", proposal["proposal_id"], "declined")
         self.claim_on()
         approved, = self.facts("data_approved")
-        self.assertFalse(approved["by"] == "person" and approved.get("current"))
+        self.assertNotEqual(approved["by"], "person")
+        self.assertEqual(approved["person"]["decision"], "declined")
         declined, = self.facts("declined")
         self.assertEqual({key: declined[key] for key in ("by", "channel", "about", "subject_id", "dataset_id")},
                          {"by": "person", "channel": "review_page", "about": "dataset",
@@ -235,14 +237,14 @@ class DecisionTests(SignoffTestCase):
         frozen, = self.facts("choices_frozen")
         self.assertEqual((frozen["by"], frozen["after_holdout_read"]), ("assistant", False))
         self.page_decides("freeze", DATASET, "approved")
-        frozen, = self.facts("choices_frozen")
-        self.assertEqual((frozen["by"], frozen["channel"], frozen["after_holdout_read"]),
-                         ("person", "review_page", True))
+        frozen, = self.facts("choices_frozen")  # it still rests on the assistant, who froze before the read
+        self.assertEqual((frozen["by"], frozen["channel"], frozen["after_holdout_read"]), ("assistant", "chat", True))
+        self.assertEqual(frozen["person"]["decision"], "approved")
         self.assertIn("only after", plain_words.fact(frozen))
 
     def test_the_receipt_and_a_signature_stand_on_the_first_second_calculation(self):
-        """Probe 25: with two agreeing second calculations the receipt describes the first, and
-        a page that showed another one cannot sign it."""
+        """Probe 25: with two agreeing second calculations the receipt, the review page and the
+        signature all stand on the first."""
         proposal = self.dataset_proposal()
         self.page_decides("dataset", proposal["proposal_id"], "approved")
         self.claim_on()
@@ -258,17 +260,19 @@ class DecisionTests(SignoffTestCase):
         self.assertEqual(standing["attempt"], 1)
         agreed, = self.facts("second_calculation_agreed")
         self.assertEqual((agreed["attempt"], agreed["script_sha256"]), (1, standing["script_sha256"]))
-        self.page_decides("claim", "mean_dte", "approved")
-        self.assertEqual(receipts.grade(self.state, "mean_dte"), "recalculated")
-        self.assertEqual(self.facts("signed"), [])
+        asked = signoff.request(self.state, "claim", "mean_dte")
+        _, material, _ = signoff.current_material(self.state, asked["request_id"])
+        self.assertEqual(material["second_calculation"]["sha256"], standing["script_sha256"])
+        status, _, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved"})
+        self.assertEqual(status, 303)
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), "signed")
+        signed, = self.facts("signed")
+        self.assertEqual((signed["attempt"], signed["second_script_sha256"]), (1, standing["script_sha256"]))
 
 
 class ExcerptBoundaryTests(ClaimTestCase):
-    """Probes 14 and 15: an excerpt must not start or end inside a number a reader sees.
-
-    These fail until ``_occurs_on_boundaries`` uses the page builder's definition of the
-    numbers a reader sees (phase 2 of this rework). Remove ``expectedFailure`` then.
-    """
+    """Probes 14 and 15: an excerpt must not start or end inside a number a reader sees
+    (``page.numbers_seen``)."""
 
     def refused(self, capture_text, excerpt):
         capture = self.work / "notice.txt"
@@ -286,25 +290,21 @@ class ExcerptBoundaryTests(ClaimTestCase):
         receipts.record_sourced(self.state, "quote", locator="fixture://zephyr-quorum/notice", capture=capture,
                                 excerpt="1 500 patients in 2023")
 
-    @unittest.expectedFailure
     def test_an_excerpt_cannot_start_inside_a_number_grouped_by_spaces(self):
         for space in (" ", "\u00a0", "\u202f", "\u2009"):
             with self.subTest(space=repr(space)):
                 self.refused(f"The trial enrolled 1{space}500 patients in 2023.\n", "500 patients in 2023")
 
-    @unittest.expectedFailure
     def test_an_excerpt_cannot_start_inside_a_number_grouped_by_apostrophes(self):
         for mark in ("'", "\u2019"):
             with self.subTest(mark=repr(mark)):
                 self.refused(f"The desk cleared 1{mark}200 lots.\n", "200 lots")
 
-    @unittest.expectedFailure
     def test_an_excerpt_cannot_drop_the_sign_of_a_number(self):
         for sign in ("-", "\u2212", "+"):
             with self.subTest(sign=repr(sign)):
                 self.refused(f"Revenue moved {sign}5 percent this quarter.\n", "5 percent this quarter")
 
-    @unittest.expectedFailure
     def test_an_excerpt_cannot_end_inside_a_grouped_number(self):
         self.refused("Enrolment reached 1 500 patients.\n", "Enrolment reached 1")
 

@@ -238,11 +238,11 @@ def _value_tokens(record):
 
 def _calculated_values(state, text):
     """Ids of shown (no longer hidden) computed claims whose value is a whole number token of the text."""
-    from . import receipts, recompute
+    from . import receipts
     tokens = set(receipts._tokens(text))
     found = []
     for record in receipts.claims(state):
-        if record["kind"] != "computed" or recompute.status(state, record["claim_id"])["state"] == "pending":
+        if record["kind"] != "computed" or receipts.value_hidden(state, record["claim_id"]):
             continue
         if _value_tokens(record) & tokens:
             found.append(record["claim_id"])

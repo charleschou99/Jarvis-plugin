@@ -8,7 +8,7 @@ refuses anything; ``kit/receipts.py`` shows what it finds as notes on the claim.
     or digits inside a text literal that are not part of a word (``"2031-03-06"`` gives
     2031, 3 and 6; ``"ret_20d"``, ``"q4"``, ``".4f"`` and ``"utf-8"`` give nothing), that
     the description does not state. The description states a number when one of its
-    number tokens (``kit.receipts.NUMBER_TOKEN``, after HTML entities and NFKC) has that
+    number tokens (``_TOKEN``, after HTML entities and NFKC) has that
     value: ``1,100``, ``1100`` and ``1100.0`` all state 1100; ``2031-03-06`` states 2031,
     3 and 6. Words and percentages are not read: "eleven hundred" states nothing.
 ``word_not_in_description``  a text literal the program compares the data with (``==``,

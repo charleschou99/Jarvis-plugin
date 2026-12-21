@@ -396,7 +396,7 @@ class DecisionStanding(SignoffTestCase):
         self.assertEqual([item["outcome"] for item in attempts], ["agreed", "agreed"])
         asked = signoff.request(self.state, "claim", "mean_dte")
         _, material, _ = signoff.current_material(self.state, asked["request_id"])
-        self.assertEqual(material["second_calculation"]["sha256"], recompute.first_attempt(self.state, "mean_dte")["script_sha256"])
+        self.assertEqual(material["second_calculation"]["sha256"], recompute.standing_attempt(self.state, "mean_dte")["script_sha256"])
         self.assertEqual(material["second_calculation"]["sha256"], attempts[0]["script_sha256"])
 
     def test_a_styled_page_needs_the_persons_answer_that_display_is_unknown(self):  # probe 26

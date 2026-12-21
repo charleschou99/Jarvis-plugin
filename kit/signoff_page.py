@@ -72,10 +72,14 @@ def _segments(text, hidden=None):
     return out
 
 
+STYLE_SHEET = re.compile(r"<style\b|<link\b[^>]*\bstylesheet\b", re.IGNORECASE)
+
+
 class _Reveal(HTMLParser):
-    def __init__(self):
+    def __init__(self, style_sheet=False):
         super().__init__(convert_charrefs=True)
         self.out, self.stack = [], []
+        self.style_sheet = style_sheet
 
     def hidden(self):
         return next((reason for _, reason in reversed(self.stack) if reason), None)
@@ -87,6 +91,11 @@ class _Reveal(HTMLParser):
                                or HIDING_STYLE.search(values.get("style") or "")
                                or (tag == "input" and (values.get("type") or "").lower() == "hidden")):
             reason = "hidden element"
+        elif reason is None and (values.get("style") or "").strip():
+            reason = "styled text a browser may not show"  # tiny, coloured, moved: Jarvis cannot tell
+        elif reason is None and self.style_sheet and ((values.get("class") or "").strip()
+                                                      or (values.get("id") or "").strip()):
+            reason = "text the page's style sheet may hide"
         if tag in BLOCK:
             self.out.append({"text": "\n", "hidden": None})
         for name, value in attrs:
@@ -126,11 +135,13 @@ def reveal(text):
 
     HTML is detected by a tag at all; every text node is kept (hidden ones marked), and
     comments, scripts, styles, hidden elements, attribute values and invisible characters
-    are made visible and marked. Plain text keeps every character, invisible ones marked.
+    are made visible and marked. Text Jarvis cannot be sure a browser shows is marked too:
+    inside any element with a style attribute, and, when the page has a style sheet, inside
+    any element with a class or id. Plain text keeps every character, invisible ones marked.
     """
     if not re.search(r"<[A-Za-z!/?]", text):
         return _merge(_segments(text))
-    parser = _Reveal()
+    parser = _Reveal(style_sheet=STYLE_SHEET.search(text) is not None)
     parser.feed(text)
     parser.close()
     return _merge(parser.out)

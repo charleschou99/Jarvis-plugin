@@ -125,7 +125,7 @@ def standing_attempt(state, claim_id):
 
 
 def packet(state, claim_ids):
-    """Issue a blind recompute packet for computed claims.
+    """Issue a recompute packet for computed claims, without their values.
 
     Returns (and stores)::
 

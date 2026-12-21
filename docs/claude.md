@@ -3,7 +3,7 @@
 ## Claude Desktop
 
 1. Open **Settings → Desktop app**, then choose **Manage** next to **Extensions**. In older versions, open **Settings → Extensions**.
-2. Download [jarvis.mcpb](../clients/claude/jarvis.mcpb) (or use `clients/claude/jarvis.mcpb` from a local clone), open **Advanced settings → Install Extension**, and select the file. Confirm the installation. The bundle includes the research tools, daily runtime, workflow guides, the general, software A/B, equity-event and index-options topics, and examples. Allow the first launch to finish downloading its Python dependencies.
+2. Download [jarvis.mcpb](https://github.com/charleschou99/Jarvis-plugin/releases/latest/download/jarvis.mcpb) from the latest release. Open **Advanced settings → Install Extension** and select the file. To use a build from a local clone instead, see [Updating the desktop bundle](#updating-the-desktop-bundle). Confirm the installation. The bundle includes the research tools, daily runtime, workflow guides, the general, software A/B, equity-event and index-options topics, and examples. Allow the first launch to finish downloading its Python dependencies.
 3. Open a new chat, select **+ → Connectors**, and enable Jarvis. Ask “Use Jarvis to list the available research topics.” The `jarvis_list_topics` tool includes `general`, `software-ab`, `equity-events` and `index-options`. The tool call appears with the answer. Connection status and logs are under **Settings → Desktop app → Extensions → Local MCP servers**. [Claude Desktop extensions](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop)
 
 To require proof for every number, switch on **Proof for every number** in the Jarvis extension's settings and restart Claude Desktop; in Claude Code the same option is asked for when the plugin is enabled. It is off by default, and with it off nothing changes. [Claim receipts](receipts.md)
@@ -26,7 +26,7 @@ The component inventory should list the `jarvis` MCP server. Start a new Claude 
 
 ## Updating the desktop bundle
 
-After changing the server or the bundled research code in a local clone, run this command from the `Jarvis-plugin` root and install the resulting `clients/claude/jarvis.mcpb` in Claude Desktop again.
+The extension file is not stored in the repository. Each release carries it as a download. To build it from a clone, or after changing the server or the bundled research code, run this command from the `Jarvis-plugin` root. It writes `clients/claude/jarvis.mcpb`, which Git ignores. Install that file in Claude Desktop again.
 
 ```powershell
 python clients/claude/build_bundle.py

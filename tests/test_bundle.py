@@ -68,8 +68,6 @@ class BundleTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("jarvis_claude_bundle", ROOT / "clients/claude/build_bundle.py")
         cls.builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.builder)
-        cls.tracked = ROOT / "clients/claude/jarvis.mcpb"
-        cls.stamp = cls.tracked.stat().st_mtime_ns
         cls.temp = TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         folder = Path(cls.temp.name)
@@ -84,7 +82,6 @@ class BundleTest(unittest.TestCase):
     def test_archive_matches_the_allowlist(self):
         self.assertEqual(self.names, list(self.builder.ALLOW))
         self.assertEqual(self.one.read_bytes(), self.two.read_bytes())
-        self.assertEqual(self.tracked.stat().st_mtime_ns, self.stamp)
         self.assertTrue(EXCLUDED.isdisjoint(self.names))
         self.assertFalse(any(name.split("/", 1)[0] in DEV_ROOTS for name in self.names))
 
@@ -125,16 +122,10 @@ class BundleTest(unittest.TestCase):
         self.assertTrue(wrote_crlf)
         self.assertTrue(wrote_lf)
 
-    def test_tracked_bundle_matches_a_fresh_build(self):
-        fresh = self.one.read_bytes()
-        tracked = self.tracked.read_bytes()
-        if tracked != fresh:
-            self.fail(
-                "clients/claude/jarvis.mcpb does not match a fresh build "
-                f"(tracked {hashlib.sha256(tracked).hexdigest()}, "
-                f"fresh {hashlib.sha256(fresh).hexdigest()}). "
-                "Run: python clients/claude/build_bundle.py"
-            )
+    def test_two_builds_have_the_same_sha256(self):
+        first = hashlib.sha256(self.one.read_bytes()).hexdigest()
+        second = hashlib.sha256(self.two.read_bytes()).hexdigest()
+        self.assertEqual(first, second)
 
     def test_release_identity(self):
         server = (ROOT / "server.py").read_text(encoding="utf-8")

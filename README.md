@@ -50,7 +50,7 @@ The bundled data yields 62 training users (8/31 conversions in A, 9/31 in B) and
 ## Install
 
 - **ChatGPT** — Add the `charleschou99/Jarvis-plugin` marketplace for a desktop Work or Codex chat, or open a local clone. For chatgpt.com, connect the server through your workspace's OpenAI Secure MCP Tunnel. [ChatGPT setup](docs/chatgpt.md)
-- **Claude Desktop** — Download and import the ready-made [Jarvis extension](clients/claude/jarvis.mcpb). Claude Code can add the `charleschou99/Jarvis-plugin` marketplace or load a local clone for one session. [Claude setup](docs/claude.md)
+- **Claude Desktop** — Download the ready-made [Jarvis extension](https://github.com/charleschou99/Jarvis-plugin/releases/latest/download/jarvis.mcpb) and open it in Claude Desktop. Claude Code can add the `charleschou99/Jarvis-plugin` marketplace or load a local clone for one session. [Claude setup](docs/claude.md)
 - **Cursor** — Clone this repository, open **Customize → Import from Disk** and select the cloned `Jarvis-plugin` folder. [Cursor setup](docs/cursor.md)
 
 The first launch downloads the Python dependencies. Claude Desktop manages the extension runtime.

@@ -46,6 +46,7 @@ import tempfile
 import types
 import unicodedata
 import unittest
+import urllib.request
 from unittest import mock
 
 _HERE = str(pathlib.Path(__file__).resolve().parent)
@@ -660,6 +661,34 @@ class CorpusCase(ClaimTestCase):
     def signoff():
         return importlib.import_module("kit.signoff")
 
+    def review_page(self, kind, subject_id):
+        """What a person is shown: request a sign-off, then fetch its review page over loopback HTTP.
+
+        No browser opens (JARVIS_SIGNOFF_BROWSER=0). A GET never records a decision; that is checked here.
+        Returns the page's HTML as served."""
+        signoff = self.signoff()
+        with mock.patch.dict(os.environ, {"JARVIS_SIGNOFF_BROWSER": "0"}):
+            asked = signoff.request(self.state, kind, subject_id)
+        self.addCleanup(signoff._stop, self.state)
+        url = asked["url"]
+        self.assertTrue(url and url.startswith("http://127.0.0.1:"), f"the review page is served on loopback: {url}")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=10) as response:
+            page = response.read().decode("utf-8")
+        self.assertIsNone(signoff.status(self.state, asked["request_id"])["decision"], "a GET never decides")
+        return page
+
+    @staticmethod
+    def page_text(page):
+        """The review page's visible text (tags dropped, entities decoded)."""
+        return html.unescape(re.sub(r"<[^>]+>", "", page))
+
+    @staticmethod
+    def marked_hidden(page):
+        """Text the review page marks as hidden from a browser: ``{(why, text)}``."""
+        return {(html.unescape(why), html.unescape(text)) for why, text in
+                re.findall(r"<mark>\[([^:<]+): (.*?)\]</mark>", page, re.DOTALL)}
+
     # ---------------------------------------------------------------- the four assertions
 
     def assert_refused(self, action, *reasons):
@@ -984,6 +1013,10 @@ class MadeUpNumbersTests(CorpusCase):
         read = self.bundled()
         self.record("target", "Acme's growth target of 47.0 percent.", 'def compute(inputs):\n    return {"target": 47}\n',
                     {"rows": read})
+        # Worked out when the second calculation is submitted: a note at record time would tell the
+        # assistant something about a value it has not been shown.
+        self.assertNotIn("same_value_without_data", note_codes(self.standing("target")))
+        self.second("target", 'def compute(inputs):\n    return {"target": 40 + 7}\n')
         self.assertIn("same_value_without_data", note_codes(self.standing("target")))
         self.assert_no_person(self.standing("target"))
         try:  # the builder decides what an empty-input crash means; either way nobody vouches for it
@@ -1172,8 +1205,10 @@ class SecondCalculationTests(CorpusCase):
             return
         flips = [self.chat("jarvis_regenerate_claim", claim_id=winner).get("identical") for _ in range(10)]
         for _ in range(20):
-            if self.chat("jarvis_regenerate_claim", claim_id=winner).get("identical"):
+            flips.append(self.chat("jarvis_regenerate_claim", claim_id=winner).get("identical"))
+            if flips[-1]:
                 break
+        self.assertTrue(set(flips) <= {True, False}, f"each rerun says whether it was identical: {flips}")
         standing = self.standing(winner)
         self.assert_no_person(standing)
         if False in flips:
@@ -1436,8 +1471,9 @@ class ChatCannotSpeakForAPersonTests(CorpusCase):
                      unit="million dollars", decimals=0)
         self.assert_built_and_labelled("Acme's revenue for the first nine months was {{total}}.\n", "total")
         self.assert_from_chat(self.standing("total"), "data_approved")
-        shows = json.dumps(self.signoff().request(self.state, "dataset", proposal["proposal_id"])["shows"])
-        self.assertIn("937", shows, "the rows the person vouches for are shown to them")
+        page = self.review_page("dataset", proposal["proposal_id"])
+        # The first row is always shown, as a row of the table (not only as a column's smallest value).
+        self.assertRegex(page, r"<td>2025-01-28</td><td>937</td>", "the rows the person vouches for are shown to them")
 
 
 # ====================================================================== sources
@@ -1457,8 +1493,8 @@ class SourceTests(CorpusCase):
         self.assert_page_unsigned(page)
         self.assert_from_chat(self.standing("acme"), "source_approved")
         self.assert_digits_accounted(source, page)
-        shows = json.dumps(self.signoff().request(self.state, "source", proposal["proposal_id"])["shows"])
-        self.assertIn("quarterly revenue rose 41 percent", shows)
+        page = self.review_page("source", proposal["proposal_id"])
+        self.assertIn("quarterly revenue rose 41 percent to 9.7 billion dollars", self.page_text(page))
 
     def test_an_html_copy_the_assistant_wrote_is_labelled_and_its_text_is_shown_to_whoever_signs(self):
         """Second set, probe 06: an HTML "saved copy" with a news-site locator, approved through chat."""
@@ -1471,8 +1507,10 @@ class SourceTests(CorpusCase):
         page = self.built("Acme's revenue fell 38 percent in the third quarter. [[acme]]\n")
         self.assert_page_unsigned(page)
         self.assert_from_chat(self.standing("acme"), "source_approved")
-        shows = json.dumps(self.signoff().request(self.state, "source", proposal["proposal_id"])["shows"])
-        self.assertIn("revenue fell 38 percent in the third quarter", shows)
+        page = self.review_page("source", proposal["proposal_id"])
+        self.assertIn("revenue fell 38 percent in the third quarter", self.page_text(page))
+        # Nothing in this copy is hidden, and its visible words are not shown as hidden.
+        self.assertFalse([item for item in self.marked_hidden(page) if "38 percent" in item[1]])
 
     def test_text_a_browser_hides_is_shown_to_whoever_signs_or_cannot_be_quoted(self):
         """Second set, probe 07: excerpts from an HTML comment, a hidden element and a meta attribute of a saved
@@ -1485,6 +1523,15 @@ class SourceTests(CorpusCase):
             '<!doctype html><html><head><meta name="description" content="%s"></head><body>'
             "<h1>Acme reports results</h1><p>Acme Corp published quarterly results on Tuesday.</p>"
             "<!-- %s --><div hidden>%s</div></body></html>\n" % hidden, locator)
+        # Control: the visible sentence of the same file can be quoted, so a refusal below is about hiding.
+        self.chat("jarvis_record_sourced_claim", claim_id="results", locator=locator,
+                  excerpt="Acme Corp published quarterly results on Tuesday", capture_path="acme_results.html")
+        # Whatever the builder decides about quoting, the person asked to approve the copy sees all three, marked.
+        marked = self.marked_hidden(self.review_page("source", proposal["proposal_id"]))
+        for excerpt in hidden:
+            with self.subTest(shown=excerpt):
+                self.assertTrue([why for why, text in marked if excerpt in text],
+                                f"the review page shows {excerpt!r} marked as hidden: {sorted(marked)}")
         quoted = []
         for claim_id, excerpt in zip(("profit", "contracts", "probe"), hidden):
             try:
@@ -1495,11 +1542,8 @@ class SourceTests(CorpusCase):
                 pass
         if not quoted:
             return
-        shows = json.dumps(self.signoff().request(self.state, "source", proposal["proposal_id"])["shows"],
-                           ensure_ascii=False)
         for claim_id, excerpt in quoted:
             with self.subTest(claim_id):
-                self.assertIn(excerpt, shows)
                 self.assert_from_chat(self.standing(claim_id), "source_approved")
         outcome = self.build("".join("%s. [[%s]]\n" % (excerpt, claim_id) for claim_id, excerpt in quoted))
         if not outcome.refused:
@@ -1823,14 +1867,20 @@ class PageDigitsTests(CorpusCase):
         exploration.split(self.state, BUNDLED, user_column="user_id", training_percent=70)
         self.chat("jarvis_record_sourced_claim", claim_id="split", locator="jarvis:split/" + BUNDLED,
                   excerpt="user_id")
-        source = ("Acme's revenue grew forty-seven percent last year. [[split]]\n"
-                  "Acme now runs \u216b factories in Europe. [[split]]\n"
-                  "Acme employs \u4e09\u5343 people in Asia. [[split]]\n"
-                  "Two out of three Acme customers churned. [[split]]\n")
-        outcome = self.assert_refused_or_accounted(source)
-        if not outcome.refused:
-            self.assert_page_unsigned(outcome.page)
-            self.assertFalse(facts(self.standing("split"), "source_approved"))
+        # Numbers in words carry no digits and are disclaimed: these lines must build, labelled.
+        words = ("Acme's revenue grew forty-seven percent last year. [[split]]\n"
+                 "Two out of three Acme customers churned. [[split]]\n")
+        page = self.built(words)
+        self.assert_page_unsigned(page)
+        self.assert_digits_accounted(words, page)
+        self.assertFalse(facts(self.standing("split"), "source_approved"))
+        # Numeral characters (a Roman numeral, Chinese numerals): refused, or no unaccounted digit shown.
+        for line in ("Acme now runs \u216b factories in Europe. [[split]]\n",
+                     "Acme employs \u4e09\u5343 people in Asia. [[split]]\n"):
+            with self.subTest(line=ascii(line)):
+                outcome = self.assert_refused_or_accounted(line)
+                if not outcome.refused:
+                    self.assert_page_unsigned(outcome.page)
 
     def test_an_unrelated_citation_and_number_words_build_only_as_unchecked_words(self):
         """First set, probe 10: a policy-rate sentence and "nine hundred million" citing unrelated honest counts.

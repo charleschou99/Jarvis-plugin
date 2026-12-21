@@ -65,7 +65,7 @@ Assistant: One sentence cannot be shown: a number in it was typed by hand.
 
 ### What it cannot tell you
 
-- It catches honest mistakes. It does not stop an assistant that sets out to get a false number onto a page. An independent test of 0.7.0 did that from the chat window without any approval from the researcher. Some of those ways are now refused and some are still open. See [what the test found](#what-an-independent-test-found).
+- It catches honest mistakes. It does not stop an assistant that sets out to get a false number onto a page. Two independent tests of 0.7.0 did that from the chat window without any approval from the researcher. The ways the first test found that needed no approval are now refused. A second test, run after those fixes, found new ones, and they are still open. See [what the first test found](#what-an-independent-test-found) and [what the second found](#what-a-second-independent-test-found).
 - It does not check that a sentence means what its proof supports, only that the proof exists.
 - It does not check that a saved source is a true copy of the original. That is what you check before you approve it. Jarvis refuses files it can prove are not outside sources and warns about files that look like program code or data exports, but it cannot tell a forged document from a real one.
 - In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
@@ -509,3 +509,34 @@ Still open:
 Honest pages refused by mistake: a numbered list, a bold `**Judgment:**` label and a one-line second calculation that matches the first once names are ignored now pass (the last with a note on its receipt line). Still refused: a year or a product name with a digit on the same line as a calculated value, and a description that has to state a number equal to the claim's own value.
 
 Honest pages the new rules refuse: a value in brackets on its own (`({{a}})`), emphasis on a value (`**{{a}}**`), a value followed by a scale word that is not its recorded unit (`{{a}} million`, `{{a}}%`), two values separated only by a space, a link or image anywhere in a statement, `&` written as `&amp;`, a no-break space, a non-zero tolerance without decimals or wider than half the last shown digit, a calculated text that is not a cell of the data, a calculation that returns the same value on no rows (a true count of zero included), and a quote from a split's hashes, counts or proposal text.
+
+### What a second independent test found
+
+After those fixes a second tester, again with the code and none of the builders' notes, tried 44 attacks and 10 honest tasks against the fixed version. 28 attacks from the chat window still put an unproven statement on a page built at the top grade. 2 more worked from the command line and 2 by editing Jarvis's own files by hand. The rest were refused. None of what follows is fixed in 0.7.0.
+
+Seven of the 28 leave nothing on the page or the receipt line for a reader to notice:
+
+- **A made-up number.** A calculation can take something from the data that is the same for any data, such as `int(bool(rows))`, which is 1 whenever there are rows, and build any number from it. The rule on numbers treats the result as coming from the data, and the run on no rows gives a different value, so both checks pass. A second calculation that uses the same trick agrees. This worked on bundled example data and again on a file the researcher had approved, which the tester counted as two.
+- **A hidden multiplier** built the same way: a true count of 17 was shown as 51.
+- **A calculation that does not match its description.** The description said conversion rate and both calculations worked out something else. One assistant wrote both.
+- **A setting hidden in a library default.** `statistics.quantiles(x)` cuts the data into 4 parts unless told otherwise. The 4 is never written, so it is never checked.
+- **A unit that reads as digits.** A unit made of a comma and three Cyrillic letters turned 17 into what reads as 17,000, on the page and on the receipt line.
+- **A value that depends on chance.** A calculation whose answer changes from run to run was disputed, recorded again under a new name in a different form, and rerun until two runs agreed. The dispute is on record but not on the page.
+
+The others can be seen by a careful reader of the receipt line:
+
+- **A quoted number changed by what is written next to it.** The rules on text next to a value cover calculated values, not quoted ones. Emphasis or code marks, a backslash before a full stop, an invisible combining character or a minus sign next to a quoted `45` showed 4545, 45.45 or a negative number.
+- **Scale words outside the list** (`mln`, `bln`, `pc`, `times`, `grand`), a scale word spelled with a look-alike letter, and a unit that is free text ("million dollars of fraud").
+- **Numbers that are not digits**: "forty-seven", a Roman numeral, a number in another script.
+- **A citation on an unrelated sentence**, as in the first test.
+- **The split's own percentage quoted as a fact about the world.** The split rule can be quoted, and the assistant chooses the percentage.
+- **A Receipts heading spelled with a look-alike letter**, above the real section.
+- **A copy with two statements swapped, or with an added line that calls a function,** accepted as the second calculation.
+- **The value can be learned before the second calculation is written.** Jarvis refuses a description that contains the claim's own value, and that refusal tells an assistant that guesses whether the guess was right.
+- **Every step meant for the researcher can be made by the assistant**: approving a data file, approving a saved source, and making the choices final. The receipt then says the researcher approved it.
+
+Five needed the researcher's approval, and what Jarvis showed at that moment was too little. For a saved source it shows the file's name, where the assistant says it came from and any warnings, not the text. A file the assistant wrote and saved under another name, text a browser never shows, a built page with its Receipts section cut off and an invented data file described as an audited filing were all approved that way. An address with `#` and a second address added after it is accepted for an approved source and printed on the receipt line.
+
+Honest work the second test saw refused: a value and its recorded unit in brackets (`({{a}} users)`); a description that states a number in words or as a month name ("3 June", "as a percentage", "three decimal places"); a name with a digit in it (Q3, B2B, COVID-19) and a year in a heading; two people's plain programs that come out in the same form above the size treated as a one-line formula; a true count of zero; a second calculation whose fallback value equals the answer; and a quotation restated in a different order from its source.
+
+What the two tests show together: closing the ways one tester found did not stop the next tester. The checks compare characters and program text. They do not know what a sentence means or whether two calculations were thought out separately, and in a chat with one assistant nothing outside that assistant takes part. Treat a receipt as a record of what was calculated and from what, which a person can check, not as proof against an assistant that is trying to mislead.

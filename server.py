@@ -44,7 +44,7 @@ OperationId = Annotated[str, Field(min_length=1, max_length=128)]
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.6.3", instructions=(
+mcp = MCPServer("Jarvis", version="0.6.4", instructions=(
     "Use Jarvis for research across topics. For a morning agenda, memory or a follow-up, "
     "read jarvis-daily first. Preserve jarvis_daily order. Resolve numbered ideas with "
     "jarvis_investigate before requesting a new briefing. Memory never grants permission. "

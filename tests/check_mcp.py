@@ -24,7 +24,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import PaginatedRequestParams
 
 REVIEWER = "SYNTHETIC FIXTURE DECISION"
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 SKILLS = (
     "jarvis-daily", "jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery",
     "outsmart", "research-framing", "study", "engineering", "analysis-recipe",

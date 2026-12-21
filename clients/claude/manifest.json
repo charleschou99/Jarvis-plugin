@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "jarvis",
   "display_name": "Jarvis",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Use Jarvis research tools across topics from Claude Desktop.",
   "author": { "name": "Jarvis" },
   "server": {

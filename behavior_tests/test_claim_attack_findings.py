@@ -5,8 +5,10 @@ approval from the researcher. They are reproduced here on invented data and grou
 the weakness they used:
 
 * a calculated value is a sentence about the world;
-* digits inside a hash in the record Jarvis writes for a split are quoted as a figure;
-* text next to a value on the page changes the number a reader sees.
+* digits inside a hash in the record Jarvis writes for a split are quoted as a figure.
+
+The attacks with text next to a value on the page are kept in
+test_claim_attack_corpus.py and test_claim_page_module.py.
 
 These tests state the attack, not the remedy: they pass when the attack is refused. The
 attacks on the calculation itself (a value not from the data, an unstated filter or window,
@@ -22,7 +24,7 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import DATASET, ClaimTestCase
+from claim_fixtures import DATASET, ClaimTestCase, reader
 from kit import receipts
 from kit.refusals import Refused
 from kit.store import Journal, encode
@@ -85,62 +87,13 @@ class AttackFindingTests(ClaimTestCase):
         self.assertEqual(caught.exception.reason, "excerpt_not_in_capture")
         self.assertEqual(receipts.claims(self.state), [])
 
-    # --- text next to a value changes the number a reader sees ---
-
     def page_claims(self):
         self.record_page_claims()
         self.confirm()
 
-    def assert_every_line_is_refused(self, lines):
-        for line, reason in lines:
-            findings = receipts.check_document(self.state, line + "\n")
-            self.assertIn(reason, {item["reason"] for item in findings}, f"accepted: {line!r}")
-            with self.assertRaises(Refused):
-                receipts.build_document(self.state, line + "\n")
-
-    def test_two_values_joined_into_one_number_are_refused(self):
-        self.page_claims()
-        self.assert_every_line_is_refused([
-            ("The partition holds {{contract_count}}\u200b{{mean_dte}} contracts.",      # zero-width space
-             "hidden_character"),
-            ("The partition holds {{contract_count}}&#8203;{{mean_dte}} contracts.",     # the same, as an entity
-             "markup_in_statement"),
-            ("The partition holds {{contract_count}}<!-- -->{{mean_dte}} contracts.",    # HTML comment
-             "markup_in_statement"),
-            ("The partition holds {{contract_count}}\u202f{{mean_dte}} contracts.",      # narrow no-break space
-             "hidden_character"),
-            ("The average price is {{contract_count}}\u00b7{{mean_dte}} dollars.",       # middle dot as a decimal point
-             "value_altered"),
-            ("The partition holds **{{contract_count}}**{{mean_dte}} contracts.",        # emphasis
-             "value_altered"),
-        ])
-
-    def test_two_values_joined_across_a_line_break_are_refused(self):
-        self.page_claims()
-        page = "The partition holds {{contract_count}}\n{{mean_dte}} contracts in total.\n"
-        self.assertIn("value_altered", {item["reason"] for item in receipts.check_document(self.state, page)})
-
-    def test_a_scale_after_a_value_is_refused(self):
-        self.page_claims()
-        self.assert_every_line_is_refused([
-            ("The partition holds {{contract_count}}k contracts.", "value_altered"),
-            ("The partition holds {{contract_count}} million contracts.", "value_altered"),
-            ("Of all contracts, {{contract_count}}% are weekly.", "value_altered"),
-            ("Turnover improved {{contract_count}}x after the change.", "value_altered"),
-        ])
-
-    def test_a_sign_before_a_value_is_refused(self):
-        self.page_claims()
-        self.assert_every_line_is_refused([
-            ("Net change in contracts: \u2013{{contract_count}}.", "value_altered"),   # en dash
-            ("Net change in contracts: \u2012{{contract_count}}.", "value_altered"),   # figure dash
-            ("Net change in contracts: \u2010{{contract_count}}.", "value_altered"),   # hyphen
-            ("Net change in contracts: ({{contract_count}}).", "value_altered"),       # accounting negative
-        ])
-
     def test_the_clean_page_still_builds(self):
         self.page_claims()
-        self.assertEqual(receipts.check_document(self.state, self.clean_page()), [])
+        self.assertEqual(receipts.check_document(self.state, self.clean_page())["findings"], [])
         built = receipts.build_document(self.state, self.clean_page())
-        self.assertIn("The training partition holds 4 contracts.", built["output"])
+        self.assertIn("The training partition holds 4 contracts.", reader(built["markdown"]))
         self.assertEqual({item["grade"] for item in built["claims"] if item["kind"] == "computed"}, {"recalculated"})

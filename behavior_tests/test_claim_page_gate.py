@@ -1,8 +1,8 @@
-"""The page gate reads a statement the way a chat window shows it.
+"""What is checked when a calculated claim is recorded, and how author text reaches a page.
 
-A calculated value must read as a word of its own; a statement may hold no hidden
-characters and no markup; a receipt line shows every author field as typed. (These page
-rules are replaced by kit/page.py; the record-time tests below stay.) Honest pages
+The rules for page text itself live in kit/page.py and are tested in
+test_claim_page_module.py; this file keeps the record-time checks (unit, tolerance, text
+values, inputs) and shows that author text on a receipt line cannot act as markup. Honest pages
 that once tripped the gate (a numbered list, a bold judgment label) build, and the
 constructs the gate now refuses on honest pages are written down here as tests too.
 """
@@ -14,8 +14,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import COUNT_DEFINITION, DATASET, TRAINING_THROUGH, ClaimTestCase, reasons
-from kit import dataset_proposals, exploration, receipts, recompute
+from claim_fixtures import COUNT_DEFINITION, DATASET, TRAINING_THROUGH, ClaimTestCase, reasons, receipt_line
+from kit import dataset_proposals, exploration, page, receipts, recompute
 from kit.refusals import Refused
 from kit.store import encode
 
@@ -29,88 +29,6 @@ TAIL = '''
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump({"values": values}, handle)
 '''
-
-
-class PageGateTests(ClaimTestCase):
-    def setUp(self):
-        super().setUp()
-        self.record_page_claims()
-        self.confirm()
-
-    def found(self, text):
-        return reasons(receipts.check_document(self.state, text + "\n"))
-
-    def test_honest_constructs_still_build(self):
-        for line in ("1. The training partition holds {{contract_count}} contracts.",
-                     "**Judgment:** the short tenor suggests weekly rolls will dominate. [[outlook]]",
-                     "- *Judgment:* the short tenor suggests weekly rolls will dominate. [[outlook]]",
-                     "The values are {{contract_count}}, {{mean_dte}} and nothing else.",
-                     "Their mean time to expiry ({{mean_dte}} days) is short.",
-                     "Their mean time to expiry is {{mean_dte}}. [[split_rule]]",
-                     "## Count of {{contract_count}} contracts",
-                     "The note is *about* the {{contract_count}} contracts.",
-                     "The partition holds {{contract_count}} \u2014 fewer than planned."):
-            with self.subTest(line):
-                self.assertEqual(self.found(line), set())
-        numbered = ("1. The training partition holds {{contract_count}} contracts.\n"
-                    "2. Their mean time to expiry is {{mean_dte}} days.\n")
-        self.assertEqual(receipts.check_document(self.state, numbered), [])
-
-    def test_a_list_number_that_is_not_the_items_place_is_a_typed_number(self):
-        self.assertEqual(self.found("2031. The training partition holds {{contract_count}} contracts."),
-                         {"hand_typed_number"})
-        self.assertEqual(receipts.check_document(self.state, "1. The partition holds {{contract_count}} contracts.\n"
-                                                 "3. Their mean is {{mean_dte}} days.\n")[0]["reason"],
-                         "hand_typed_number")
-
-    def test_the_label_must_still_open_the_judgment(self):
-        self.assertEqual(self.found("The tenor is short. **Judgment:** rolls dominate. [[outlook]]"),
-                         {"judgment_unlabelled"})
-        self.assertEqual(self.found("**Judgment** rolls dominate. [[outlook]]"), {"judgment_unlabelled"})
-
-    def test_markup_and_hidden_characters_anywhere_in_a_statement(self):
-        cases = {
-            "Contracts are split by date.\u00a0[[split_rule]]": "hidden_character",       # no-break space
-            "Contracts are split by\u00addate. [[split_rule]]": "hidden_character",        # soft hyphen
-            "Contracts are split by date. [[split_rule]]\u2028": "hidden_character",       # line separator
-            "Contracts are <b>split</b> by date. [[split_rule]]": "markup_in_statement",
-            "Contracts are split by date &amp; time. [[split_rule]]": "markup_in_statement",
-            "Contracts are split by date. ![chart](https://img.example/x.png) [[split_rule]]": "markup_in_statement",
-            "Contracts are split by [date](https://evil.example). [[split_rule]]": "markup_in_statement",
-            "Contracts are split by date. [[split_rule]](https://evil.example)": "markup_in_statement",
-            "[[split_rule]]: https://evil.example": "markup_in_statement",
-            "# Desk note <!-- hidden -->": "markup_in_statement",
-        }
-        for line, reason in cases.items():
-            with self.subTest(line):
-                self.assertIn(reason, self.found(line))
-
-    def test_every_spelling_of_a_receipts_heading_is_reserved(self):
-        for line in ("## Receipts:", "## Receipts\u200b", "### R e c e i p t s", "**Receipts**", "# Receipt",
-                     "Receipts [[split_rule]]"):
-            with self.subTest(line):
-                self.assertIn("reserved_heading", self.found(line))
-
-    def test_a_value_joined_to_the_line_before_or_after(self):
-        for page in ("Net change in contracts was \u2013\n{{contract_count}} in total.",
-                     "The minimum [[tick_notice]] increment is 0.05 from the 2031\n{{contract_count}} contracts.",
-                     "The partition holds {{contract_count}}\nmillion contracts."):
-            with self.subTest(page):
-                self.assertIn("value_altered", reasons(receipts.check_document(self.state, page + "\n")))
-        separate = "The partition holds {{contract_count}}\n\n{{mean_dte}} days is the mean.\n"
-        self.assertNotIn("value_altered", reasons(receipts.check_document(self.state, separate)))
-
-    def test_signs_and_scale_words_by_class(self):
-        for line in ("Net change: \u2212 {{contract_count}} contracts.", "Net change: minus {{contract_count}}.",
-                     "Net change: \u2014 {{contract_count}} contracts.", "Net change: [{{contract_count}}] contracts.",
-                     "Turnover is {{contract_count}} per cent higher.", "Turnover is {{contract_count}} bn.",
-                     "Turnover is {{contract_count}}-fold higher.", "Turnover is {{contract_count}}/{{mean_dte}}.",
-                     "Turnover is {{contract_count}}\u0336 contracts.", "Turnover is `{{contract_count}}` contracts.",
-                     "Turnover is _{{contract_count}}_ contracts.", "Turnover is {{contract_count}} {{mean_dte}}.",
-                     "Turnover is {{contract_count}} * {{mean_dte}}.", "Turnover is \u00d7 {{contract_count}}.",
-                     "Turnover is {{contract_count}} \u2013 {{mean_dte}}."):
-            with self.subTest(line):
-                self.assertIn("value_altered", self.found(line))
 
 
 STATES_THREE = "Number of distinct contract ids in the input, across at most 3 underlyings."
@@ -134,15 +52,11 @@ class RecordTimeTests(ClaimTestCase):
             self.record(*args, **kwargs)
         self.assertEqual(caught.exception.reason, reason)
 
-    def test_markup_in_a_unit_or_definition_is_recorded_and_shown_literally(self):
-        self.record("contract_count", self.COUNT, unit="contracts\u200b<!--",
-                    definition=COUNT_DEFINITION + " <!-- the hash is hidden")
-        built = receipts.build_document(self.state, "The partition holds {{contract_count}} contracts.\n",
-                                        require="recorded")
-        line, = [item for item in built["output"].splitlines() if item.startswith("- [contract_count]")]
-        self.assertNotIn("<!--", line)
-        self.assertIn("&lt;!--", line)
-        self.assertIn("(U+200B)", line)
+    def test_a_unit_that_reads_as_digits_or_markup_is_refused(self):
+        for unit in ("contracts\u200b<!--", "lOO", "v2 units", "contracts."):
+            with self.subTest(unit=unit):
+                self.refused("unit_not_allowed", "contract_count", self.COUNT, unit=unit)
+        self.assertEqual(receipts.claims(self.state), [])
         script = self.work / "count.py"
         script.write_text(HEAD + self.COUNT + TAIL, encoding="utf-8")
         with self.assertRaises(Refused) as caught:
@@ -151,16 +65,15 @@ class RecordTimeTests(ClaimTestCase):
                                      definition=COUNT_DEFINITION)
         self.assertEqual(caught.exception.reason, "input_not_gated")
 
-    def test_author_text_on_a_receipt_line_cannot_hide_the_rest(self):
-        self.record("contract_count", self.COUNT, unit="~~contracts",
-                    definition="Number of distinct contract ids in the input [see](https://x.example) ~~")
-        built = receipts.build_document(self.state, "The partition holds {{contract_count}} ~~contracts.\n",
-                                        require="recorded")
-        line, = [item for item in built["output"].splitlines() if item.startswith("- [contract_count]")]
+    def test_author_text_on_a_receipt_line_cannot_act_as_markup(self):
+        self.record("contract_count", self.COUNT, unit="contracts",
+                    definition="Number of distinct contract ids in the input [see](https://x.example) ~~ <!-- x")
+        built = receipts.build_document(self.state, "The partition holds {{contract_count}}.\n", require="recorded")
+        line = receipt_line(built["markdown"], "contract_count")
         self.assertNotRegex(line, r"(?<!\\)~~")      # every ~ escaped: no strikethrough
-        self.assertNotRegex(line, r"(?<!\\)\]\(")   # no live link
-        self.assertIn("\\[see\\]", line)
-        self.assertLess(line.index("Script sha256"), line.index("Number of distinct"))
+        self.assertNotIn("](", line)                  # no live link
+        self.assertNotIn("<!--", line)
+        self.assertIn("&lsqb;see&rsqb;", line)
 
     def test_a_tolerance_wider_than_the_page_shows_is_refused(self):
         self.refused("invalid_option", "contract_count", self.COUNT, tolerance=1e300, decimals=0)
@@ -220,8 +133,7 @@ class RecordTimeTests(ClaimTestCase):
         receipts.record_computed(self.state, "row_count", script=script, inputs={"ledger": {"read_id": read["read_id"]}},
                                  definition="Number of rows in the input.")
         built = receipts.build_document(self.state, "The ledger holds {{row_count}} rows.\n", require="recorded")
-        line, = [item for item in built["output"].splitlines() if item.startswith("- [row_count]")]
-        self.assertIn("bundled example data that no person approved", line)
+        self.assertIn(page.NOTE_WORDS["bundled_example_data"], receipt_line(built["markdown"], "row_count"))
 
 
 class SplitCaptureTests(ClaimTestCase):

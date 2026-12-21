@@ -51,7 +51,6 @@ result.json`` there. The script exits 0 and writes ``{"values": {key: number-or-
 Storage: tables created lazily on the journal, append-only by trigger; split captures
 under ``<state>/claims/captures``.
 """
-import ast
 from hashlib import sha256 as _sha256
 import html
 import json
@@ -66,7 +65,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import datasets, exploration, plain_words, program_identity, script_constants
+from . import datasets, exploration, page, program_identity, script_constants
 from .refusals import Refused, finding  # noqa: F401  (Refused re-exported for callers)
 from .store import Journal, digest, encode, now
 
@@ -101,9 +100,6 @@ CREATE TRIGGER IF NOT EXISTS claim_regenerations_no_delete BEFORE DELETE ON clai
 
 _CLAIM_RE = re.compile(CLAIM_ID)
 _TOKEN_RE = re.compile(NUMBER_TOKEN)
-_VALUE_MARKER = re.compile(r"\{\{([^{}]*)\}\}")
-_CITE_MARKER = re.compile(r"\[\[([^\[\]]*)\]\]")
-_ANY_MARKER = re.compile(r"\{\{([^{}]*)\}\}|\[\[([^\[\]]*)\]\]")
 _SPLIT_LOCATOR = re.compile(r"jarvis:split/(.+)", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
 _INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -169,6 +165,12 @@ def _insert_claim(state, record):
 
 def _seal(record):
     return {**record, "receipt_sha256": digest(record)}
+
+
+def _sealed(record):
+    """True while a stored claim still hashes to the ``receipt_sha256`` it was sealed with."""
+    body = {key: value for key, value in record.items() if key != "receipt_sha256"}
+    return isinstance(record.get("receipt_sha256"), str) and digest(body) == record["receipt_sha256"]
 
 
 def _check_new_id(state, claim_id):
@@ -374,12 +376,12 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
     ``exploration.read_partition``); anything else is ``input_not_gated``. ``value_key``
     (default ``claim_id``) selects the value. ``decimals`` (None or 0-12) is display only.
     ``tolerance`` is the absolute tolerance of the second calculation: nonzero only with
-    ``decimals`` and at most half a unit of the last decimal shown. ``unit`` is optional
-    single-line text of at most 40 characters. ``channel`` is the surface the call came in
+    ``decimals`` and at most half a unit of the last decimal shown. ``unit`` is optional and
+    must pass ``page.unit_problem`` (it is printed in bold with the value). ``channel`` is the surface the call came in
     on (``who``); the chat tools pass ``chat``.
 
     Refusals: invalid_claim_id, claim_exists, definition_missing, invalid_option,
-    input_not_gated, unknown_read, source_changed (a read's dataset registration changed
+    unit_not_allowed, input_not_gated, unknown_read, source_changed (a read's dataset registration changed
     since its split), script_missing, script_failed, value_missing, invalid_value,
     text_value_not_in_data (a text value that is not exactly a cell of the input rows) and
     recompute_disagreed (these exact script bytes on these partitions were already
@@ -403,9 +405,8 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
     if decimals is not None and (not isinstance(decimals, int) or isinstance(decimals, bool)
                                  or not 0 <= decimals <= 12):
         raise Refused("invalid_option", "decimals must be None or an integer from 0 to 12.", subject=claim_id)
-    if unit is not None and (not isinstance(unit, str) or not unit.strip() or _CONTROL.search(unit)
-                             or len(unit) > 40):
-        raise Refused("invalid_option", "unit must be None or nonempty single-line text of at most 40 characters.",
+    if unit is not None and (not isinstance(unit, str) or page.unit_problem(unit)):
+        raise Refused("unit_not_allowed", page.unit_problem(unit) if isinstance(unit, str) else "A unit must be text.",
                       subject=claim_id)
     if not _is_number(tolerance) or tolerance < 0:
         raise Refused("invalid_option", "tolerance must be a finite number >= 0.", subject=claim_id)
@@ -560,8 +561,9 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     For ``locator == "jarvis:split/<dataset_id>"`` the capture is omitted and Jarvis writes
     the split's rule (``split_capture``) under the state directory; other ``jarvis:``
     locators are ``unsupported_locator``. Otherwise ``capture`` is the path of a saved copy
-    whose bytes must be an approved source under ``locator`` (equal, or plus a ``#``
-    fragment; ``source_approvals.approval_for``).
+    whose bytes must be an approved source under exactly ``locator``
+    (``source_approvals.approval_for``). In a saved HTML page the excerpt is matched against
+    the text a browser shows (``signoff_page.reveal``), never hidden text.
 
     ``excerpt`` must occur in the capture, whitespace runs collapsed and case kept, on word
     boundaries (``_occurs_on_boundaries``). Refusals: invalid_claim_id, claim_exists,
@@ -605,6 +607,10 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise Refused("excerpt_not_in_capture", "The capture is not UTF-8 text.", subject=claim_id) from None
+    if capture_path is not None:
+        from .signoff_page import reveal
+        if re.search(r"<[A-Za-z!/?]", text):  # a saved web page: only the text a reader sees can be quoted
+            text = "".join(item["text"] for item in reveal(text) if not item["hidden"])
     if not _occurs_on_boundaries(_collapse(excerpt), _collapse(text)):
         raise Refused("excerpt_not_in_capture", "The excerpt does not occur in the capture, or it starts or ends "
                       "inside a number of the capture.", subject=claim_id)
@@ -687,7 +693,10 @@ def standing(state, claim_id):
     ``data_approved`` / ``data_not_approved`` (one per input dataset, with ``dataset_id``
     and, when not approved, ``origin``), ``source_approved``, ``split_rule`` (Jarvis wrote
     the capture from a recorded split) and ``signed``. A fact's ``label`` is a name the
-    caller typed, kept as typed and never vouched for.
+    caller typed, kept as typed and never vouched for. ``choices_frozen`` (with
+    ``dataset_id``) is added for every input read from a part kept aside. ``data_approved``,
+    ``source_approved`` and ``choices_frozen`` are ``by`` ``person`` through ``review_page``
+    only when ``kit/signoff.py`` holds a current review-page approval of them.
 
     Note codes: ``number_not_in_description``, ``word_not_in_description`` and
     ``reads_outside_inputs`` (``kit/script_constants.py``; ``calculation`` says first or
@@ -697,13 +706,19 @@ def standing(state, claim_id):
     and ``split_rule_chosen_by_author``.
 
     Problem reasons: computed script_changed, input_changed (grade invalid),
-    recompute_disagreed, value_changed, script_failed (grade disputed); sourced
+    recompute_disagreed, value_changed, script_failed (grade disputed; one rerun that
+    differed is enough, for good); sourced
     capture_missing, capture_changed, capture_not_split_rule (grade invalid),
     source_not_approved (grade unapproved). Raises ``Refused("unknown_claim")``.
     """
     record = claim(state, claim_id)
     found = {"claim_id": claim_id, "kind": record["kind"], "grade": "judgment", "facts": [], "notes": [],
              "problems": []}
+    if not _sealed(record):
+        found["problems"].append(finding("receipt_changed", claim_id, "The stored receipt no longer matches its "
+                                         "own hash: it was edited after it was recorded."))
+        found["grade"] = "judgment" if record["kind"] == "judgment" else "invalid"
+        return found
     if record["kind"] == "computed":
         found["grade"] = _computed_standing(state, record, found)
     elif record["kind"] == "sourced":
@@ -718,6 +733,13 @@ def _computed_standing(state, record, found):
     invalid = bool(problems)
     status = recompute.status(state, claim_id)
     first = recompute.first_attempt(state, claim_id)
+    second_code = None if first is None else (
+        _intact_bytes(first.get("script_path"), first["script_sha256"])
+        or _intact_bytes(Path(state) / "claims" / "programs" / (first["script_sha256"] + ".py"), first["script_sha256"]))
+    if status["state"] == "agreed" and second_code is None:
+        # An agreement whose program Jarvis cannot find is not a second calculation.
+        notes.append({"note": "second_calculation_missing"})
+        status = {**status, "state": "pending"}
     if status["state"] == "disagreed":
         problems.append(finding("recompute_disagreed", claim_id, "A second calculation disagreed."))
     if not invalid:
@@ -734,7 +756,7 @@ def _computed_standing(state, record, found):
 
     notes += _program_notes(_intact_bytes(record["script_path"], record["script_sha256"]), record, "first")
     if first is not None:
-        notes += _program_notes(_intact_bytes(first.get("script_path"), first["script_sha256"]), record, "second")
+        notes += _program_notes(second_code, record, "second")
         if first.get("same_form") or first.get("identical_form"):
             notes.append({"note": "same_form_as_first"})
         notes += [{"note": "same_value_without_data", "calculation": which}
@@ -745,7 +767,9 @@ def _computed_standing(state, record, found):
                                                                             + " " + (record["unit"] or "")))):
         notes.append({"note": "value_in_description"})
 
-    signature = _signature(state, record)
+    signature = None
+    if not invalid and not problems and regenerated and status["state"] == "agreed":
+        signature = _signature(state, record, notes)
     if signature is not None:
         facts.append(signature)
     if invalid:
@@ -759,13 +783,30 @@ def _computed_standing(state, record, found):
     return "signed" if signature is not None else "recalculated"
 
 
-def _signature(state, record):
-    """The ``signed`` fact for a recalculated claim, or None.
-
-    The one place the sign-off module's decisions are read (phase 2: ``kit/signoff.py``).
-    Only a decision recorded on the review page, covering exactly what the claim shows now,
-    can be returned here. Until then nothing is signed."""
+def _signature(state, record, notes):
+    """The ``signed`` fact for a recalculated claim, or None: the one place a claim's
+    sign-off is read. Only the latest review-page decision counts, and only when it is an
+    approval and what the person was shown is still exactly what Jarvis would show now."""
+    from . import signoff
+    page_decisions = [item for item in signoff.decisions(state, "claim", record["claim_id"], notes=notes)
+                      if item["channel"] == "review_page"]
+    if page_decisions and page_decisions[-1]["decision"] == "approved" and page_decisions[-1]["current"]:
+        latest = page_decisions[-1]
+        return {"fact": "signed", "by": "person", "channel": "review_page", "request_id": latest["request_id"],
+                "at": latest["at"]}
     return None
+
+
+def _decided_by(state, kind, subject_id, record):
+    """Who recorded an approval: a person when the latest approving decision came through the
+    review page and still covers what is there now; otherwise the record's own channel."""
+    from . import signoff
+    approved = [item for item in signoff.decisions(state, kind, subject_id) if item["decision"] == "approved"]
+    if approved and approved[-1]["channel"] == "review_page" and approved[-1]["current"]:
+        return {"by": "person", "channel": "review_page"}
+    if approved and approved[-1]["channel"] == "chat":
+        return {"by": "assistant", "channel": "chat"}
+    return recorded_by(record)
 
 
 def _data_facts(state, record, notes):
@@ -774,13 +815,18 @@ def _data_facts(state, record, notes):
     for dataset_id in dict.fromkeys(item["dataset_id"] for item in record["inputs"].values()):
         approved = dataset_proposals.approval(state, dataset_id)
         if approved is not None:
-            facts.append({"fact": "data_approved", **recorded_by(approved), "dataset_id": dataset_id,
-                          "label": approved.get("reviewer")})
+            facts.append({"fact": "data_approved", **_decided_by(state, "dataset", approved["proposal_id"], approved),
+                          "dataset_id": dataset_id, "label": approved.get("reviewer")})
         else:
             origin = "bundled_example" if dataset_id in datasets.EXAMPLES else "operator_registry"
             bundled = bundled or origin == "bundled_example"
             facts.append({"fact": "data_not_approved", "by": "jarvis", "channel": None, "dataset_id": dataset_id,
                           "origin": origin})
+    for dataset_id in dict.fromkeys(item["dataset_id"] for item in record["inputs"].values()
+                                    if item["role"] == "holdout"):
+        freeze = exploration.frozen(state, dataset_id) or {}
+        facts.append({"fact": "choices_frozen", **_decided_by(state, "freeze", dataset_id, freeze),
+                      "dataset_id": dataset_id})
     if bundled:
         notes.append({"note": "bundled_example_data"})
     return facts
@@ -832,7 +878,8 @@ def _sourced_standing(state, record, found):
     else:
         approved = _source_approval(state, record)
         if approved is not None:
-            found["facts"].append({"fact": "source_approved", **recorded_by(approved),
+            found["facts"].append({"fact": "source_approved",
+                                   **_decided_by(state, "source", approved["proposal_id"], approved),
                                    "label": approved.get("reviewer")})
         elif not problems:
             problems.append(finding("source_not_approved", claim_id, "The capture is not a source the researcher "
@@ -880,41 +927,40 @@ def _integrity(state, record):
     return found
 
 
-def _latest_rerun(state, record):
-    """The latest recorded rerun of the pinned script on the pinned inputs, or None."""
+def _reruns(state, record):
+    """Every recorded rerun of the pinned script on the pinned inputs, oldest first."""
     pinned_inputs = {name: pinned["sha256"] for name, pinned in record["inputs"].items()}
-    latest = None
-    for item in _query(state, "SELECT record FROM claim_regenerations WHERE claim_id=? ORDER BY seq",
-                       (record["claim_id"],)):
-        if (item.get("script_sha256") == record["script_sha256"] and item.get("inputs") == pinned_inputs
-                and not {"script_changed", "input_changed"} & set(item.get("reasons", ()))):
-            latest = item
-    return latest
+    return [item for item in _query(state, "SELECT record FROM claim_regenerations WHERE claim_id=? ORDER BY seq",
+                                    (record["claim_id"],))
+            if item.get("script_sha256") == record["script_sha256"] and item.get("inputs") == pinned_inputs
+            and not {"script_changed", "input_changed"} & set(item.get("reasons", ()))]
 
 
 def _rerun_findings(record, state):
-    """value_changed / script_failed while the latest rerun of the unchanged script was not identical."""
-    latest = _latest_rerun(state, record)
-    if latest is None or latest.get("identical") is True:
-        return []
-    found = [finding(reason, record["claim_id"], "The latest rerun of the unchanged script on unchanged "
-                     "inputs did not reproduce the value; an identical rerun clears this.")
-             for reason in ("value_changed", "script_failed") if reason in latest.get("reasons", ())]
-    return found or [finding("value_changed", record["claim_id"], "The latest rerun was not identical.")]
+    """value_changed / script_failed once any rerun of the unchanged script on unchanged
+    inputs was not identical. Permanent: later identical reruns do not clear it."""
+    found = []
+    for item in _reruns(state, record):
+        if item.get("identical") is not True:
+            reasons = [reason for reason in ("value_changed", "script_failed") if reason in item.get("reasons", ())]
+            found += [finding(reason, record["claim_id"], "A rerun of the unchanged script on unchanged inputs did "
+                              "not reproduce the value; record a new claim with a fixed program.")
+                      for reason in reasons or ["value_changed"] if reason not in {f["reason"] for f in found}]
+    return found
 
 
 def _regenerated(state, record):
-    latest = _latest_rerun(state, record)
-    return (latest is not None and latest.get("identical") is True
-            and encode(latest.get("value")) == encode(record["value"]))
+    reruns = _reruns(state, record)
+    return bool(reruns) and all(item.get("identical") is True and encode(item.get("value")) == encode(record["value"])
+                                for item in reruns)
 
 
 def regenerate(state, claim_id):
     """Rerun a computed claim's pinned script on its pinned inputs and append the result.
 
     When the script or an input changed, nothing runs and those problems are returned.
-    Otherwise a different value gives value_changed and a failure script_failed. The grade
-    follows the latest rerun of the unchanged script on unchanged inputs.
+    Otherwise a different value gives value_changed and a failure script_failed. One rerun of
+    the unchanged script on unchanged inputs that differs makes the claim disputed for good.
 
     Returns ``{"claim_id", "identical": bool, "findings": [...], "grade"}``. Raises
     ``Refused`` with unknown_claim, not_computed or source_changed (nothing recorded).
@@ -972,429 +1018,62 @@ def regenerate(state, claim_id):
     return {"claim_id": claim_id, "identical": identical, "findings": findings, "grade": grade(state, claim_id)}
 
 
-def check_document(state, source, *, require="recalculated"):
-    """Check a document source (str, format in the module docstring); return findings.
+def _view(state, claim_id):
+    """What ``kit/page.py`` needs about one claim: its standing plus the fields a receipt
+    line prints. None for a claim that was never recorded."""
+    try:
+        record = claim(state, claim_id)
+    except Refused:
+        return None
+    view = standing(state, claim_id)
+    if record["kind"] == "computed":
+        view.update(value=record["value"], unit=record["unit"], decimals=record["decimals"],
+                    description=record["definition"])
+    elif record["kind"] == "sourced":
+        view.update(excerpt=record["excerpt"], origin=record["locator"])
+    else:
+        view.update(reasoning=record["rationale"], depends_on=list(record["depends_on"]))
+    return view
 
-    Reports every document finding and, for each distinct claim the document uses (and
-    every claim a used judgment depends on, transitively), the
-    ``check_claim`` findings plus grade_below_minimum when a used computed claim's grade is
-    below ``require`` (one of ``MINIMUM_GRADES``). A recompute disagreement is always a
-    finding, whatever ``require`` is. Document findings carry the 1-based ``line``; claim
-    findings carry the line of the claim's first use. Returns ``[]`` when the document
-    may be built. Raises ``Refused("invalid_option")`` for an unknown ``require``.
-    """
-    return _analyse(state, source, require)["findings"]
 
-
-def _analyse(state, source, require):
-    """Document findings, claim findings and the used claims (first-use order, with grades)."""
-    if not isinstance(require, str) or require not in MINIMUM_GRADES:
-        raise Refused("invalid_option", f"require must be one of {', '.join(MINIMUM_GRADES)}.")
-    if not isinstance(source, str):
-        raise Refused("invalid_option", "The document source must be a string.")
+def _page(state, source, require):
     cache = {}
 
     def lookup(claim_id):
         if claim_id not in cache:
-            try:
-                cache[claim_id] = claim(state, claim_id)
-            except Refused:
-                cache[claim_id] = None
+            cache[claim_id] = _view(state, claim_id) if isinstance(claim_id, str) else None
         return cache[claim_id]
 
-    # Split on line ends only: a chat window does not break a line at U+2028 or the other
-    # characters str.splitlines() treats as line ends, so they stay in the line and are found.
-    lines = re.split(r"\r\n|\n|\r", source)
-    if lines and lines[-1] == "":
-        lines.pop()
-    findings, first_use = [], {}
-    last_ordered = None
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        heading = _ATX_HEADING.match(line) is not None
-        if _reserved_title(line):
-            findings.append(finding("reserved_heading", None, "Jarvis appends the only Receipts section; "
-                                    "rename this line.", number))
-        for reason, detail in dict.fromkeys(text_problems(line)):
-            findings.append(finding(reason, None, detail, number))
-        ordered = _ORDERED_ITEM.match(line)
-        list_number = None
-        if ordered:
-            value = int(ordered.group(1))
-            if value == 1 or (last_ordered is not None and value == last_ordered + 1):
-                list_number = ordered  # rendered as list numbering, not as a figure
-                last_ordered = value
-            else:
-                last_ordered = None
-        elif heading or (not _joins(lines, number - 1) and not _BULLET.match(line)):
-            last_ordered = None
-        markers = [(match.group(1) is not None, match.group(1) if match.group(1) is not None else match.group(2))
-                   for match in _ANY_MARKER.finditer(line)]
-        value_ids = [claim_id for is_value, claim_id in markers if is_value]
-        cited_ids = [claim_id for is_value, claim_id in markers if not is_value]
-        reported = set()
-        for _, claim_id in markers:
-            record = lookup(claim_id)
-            if record is None:
-                if claim_id not in reported:
-                    reported.add(claim_id)
-                    findings.append(finding("unknown_claim", claim_id, "No claim with this id was recorded.",
-                                            number))
-            else:
-                first_use.setdefault(claim_id, number)
-        for claim_id in dict.fromkeys(value_ids):
-            record = lookup(claim_id)
-            if record is not None and record["kind"] != "computed":
-                findings.append(finding("value_marker_not_computed", claim_id,
-                                        f"{{{{{claim_id}}}}} names a {record['kind']} claim.", number))
-        if not heading and not markers:
-            findings.append(finding("unreceipted_statement", None, "This statement carries no receipt marker.",
-                                    number))
-        cited = [lookup(claim_id) for claim_id in dict.fromkeys(cited_ids)]
-        cited = [record for record in cited if record is not None]
-        judgments = [record for record in cited if record["kind"] == "judgment"]
-        if judgments:
-            body = line[_body_start(line):]
-            if not _JUDGMENT_START.match(body):
-                for record in judgments:
-                    findings.append(finding("judgment_unlabelled", record["claim_id"],
-                                            f"A statement citing a judgment must start with {JUDGMENT_LABEL!r}.",
-                                            number))
-        units = {}
-        for claim_id in value_ids:
-            record = lookup(claim_id)
-            if record is not None and record.get("unit"):
-                units[claim_id] = _normalise(record["unit"]).casefold().strip()
-        altered = _value_problems(lines, number - 1, units)
-        if altered:
-            findings.append(finding("value_altered", None, "Text right next to a calculated value changes the "
-                                    "number a reader sees (a sign, a bracket, a scale word, markup, another "
-                                    "number or a character other than a plain space): " + ", ".join(altered),
-                                    number))
-        counted = line[list_number.end():] if list_number else line
-        tokens = _tokens(_ANY_MARKER.sub(" ", counted))
-        if tokens:
-            sources = [record for record in cited if record["kind"] == "sourced"]
-            if sources and not judgments and not value_ids:
-                excerpts = [_tokens(record["excerpt"]) for record in sources]
-                covered = set().union(*excerpts)
-                uncovered = [token for token in tokens if token not in covered]
-                if not uncovered and not _in_excerpt_order(tokens, excerpts):
-                    findings.append(finding("hand_typed_number", None,
-                                            "Every number occurs in a cited excerpt, but in a different order "
-                                            "than the excerpt gives them; reorder the sentence to follow the "
-                                            "excerpt: " + ", ".join(tokens), number))
-            else:
-                uncovered = tokens
-            if uncovered:
-                findings.append(finding("hand_typed_number", None,
-                                        "Numbers not covered by an excerpt cited on this line: "
-                                        + ", ".join(uncovered), number))
-    used = []
-    for claim_id, number in first_use.items():
-        found = standing(state, claim_id)
-        for item in found["problems"]:
-            findings.append({**item, "line": number})
-        current = found["grade"]
-        if (found["kind"] == "computed" and current not in ("invalid", "disputed")
-                and MINIMUM_GRADES.index(current) < MINIMUM_GRADES.index(require)):
-            findings.append(finding("grade_below_minimum", claim_id,
-                                    f"Grade {current!r} is below the required {require!r}.", number))
-        used.append({"claim_id": claim_id, "kind": found["kind"], "grade": current, "record": cache[claim_id],
-                     "standing": found})
-    # Judgments: every claim reachable through depends_on (transitively) is checked too.
-    reported = set(first_use)
-    for item in used:
-        if item["kind"] != "judgment":
-            continue
-        line_no, pending = first_use[item["claim_id"]], list(item["record"]["depends_on"])
-        while pending:
-            dependency = pending.pop(0)
-            if dependency in reported:
-                continue
-            reported.add(dependency)
-            record = lookup(dependency)
-            if record is None:
-                findings.append(finding("unknown_claim", dependency, "A judgment depends on an unrecorded claim.",
-                                        line_no))
-                continue
-            for problem in check_claim(state, dependency):
-                findings.append({**problem, "line": line_no,
-                                 "detail": f"Dependency of judgment {item['claim_id']}: {problem['detail']}"})
-            if record["kind"] == "judgment":
-                pending.extend(record["depends_on"])
-    return {"findings": findings, "used": used, "lines": lines}
+    return page.build(source, lookup, require=require)
 
 
-_ATX_HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
-_ORDERED_ITEM = re.compile(r"(\d{1,9})([.)])[ \t]")
-_BULLET = re.compile(r"[-*+][ \t]")
-_JUDGMENT_START = re.compile(r"Judgment:|(\*\*|__|\*|_)Judgment(?::\1|\1:)")
-# Anything a chat window would treat as markup rather than text: an HTML tag, comment or
-# declaration, a character reference, an image, or a Markdown link bracket.
-_HTML_TAG = re.compile(r"<[A-Za-z!/?]")
-_ENTITY = re.compile(r"&#|&[A-Za-z][A-Za-z0-9]{0,31};")
-# Signs and operators that change a number's sign or size when written next to it: every
-# dash (Unicode Pd), every minus and plus form, multiplication, division and power signs,
-# and, before a value, every opening bracket (Unicode Ps, the accounting negative).
-_SIGN_CHARS = "+*/^\\\u2212\u00b1\u2213\u00d7\u00f7\u2052\u2215\u2217\u22c5\uff0b\uff0d\u207a\u207b\u208a\u208b"
-_SIGN_WORDS = frozenset({"minus", "negative"})
-# Words that rescale a number when written after it. A word equal to the claim's own unit
-# is allowed: the unit is recorded with the claim and shown on its receipt line.
-_SCALE_WORDS = frozenset({
-    "%", "\u2030", "\u2031", "percent", "per-cent", "pct", "percentage", "permille", "bp", "bps", "pp",
-    "hundred", "hundreds", "thousand", "thousands", "k", "m", "mm", "mn", "mio", "million", "millions",
-    "b", "bn", "billion", "billions", "t", "tn", "trillion", "trillions", "quadrillion", "lakh", "lakhs",
-    "crore", "crores", "dozen", "dozens", "x", "fold", "-fold", "squared", "cubed"})
-_SCALE_PAIRS = frozenset({("per", "cent"), ("basis", "point"), ("basis", "points"), ("per", "mille"),
-                          ("percentage", "point"), ("percentage", "points")})
-# Characters that may close a value (sentence punctuation and a closing bracket).
-_CLOSERS = ".,;:!?)"
+def check_document(state, source, *, require="recalculated"):
+    """Check a page source without building it (``kit/page.py`` has the rules).
 
-
-def _hidden(char):
-    """True for a character a reader cannot see or that is not an ordinary space: control,
-    format (zero-width, joiners, bidi controls, soft hyphen), private-use, surrogate or
-    unassigned code points, and every separator other than the plain space (no-break and
-    narrow spaces, line and paragraph separators). A tab counts as an ordinary space."""
-    if char in " \t":
-        return False
-    category = unicodedata.category(char)
-    return category in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") or category == "Zs"
-
-
-def text_problems(text, *, brackets=True):
-    """Plain-language problems with author text that a chat window would render: hidden
-    characters or markup (see ``_hidden``, ``_HTML_TAG``, ``_ENTITY``, images and link
-    brackets). Used for statements and for every author field of a receipt line."""
-    problems = []
-    hidden = sorted({f"U+{ord(char):04X}" for char in text if _hidden(char)})
-    if hidden:
-        problems.append(("hidden_character", "Characters a reader cannot see, or spaces other than a plain "
-                         "space: " + ", ".join(hidden)))
-    if _HTML_TAG.search(text) or _ENTITY.search(text):
-        problems.append(("markup_in_statement", "HTML or an HTML character reference."))
-    bare = _ANY_MARKER.sub(" ", text)
-    if brackets and ("[" in bare or "]" in bare or re.search(r"\]\][(\[:]", text)):
-        problems.append(("markup_in_statement", "Square brackets outside a [[label]] marker, a link or an "
-                         "image."))
-    return problems
-
-
-def _body_start(line):
-    """Index where a statement's text starts: after an ATX heading's marks, a bullet, an
-    ordered-list number or a block-quote mark, and the spaces after them."""
-    index = 0
-    while True:
-        rest = line[index:]
-        match = (_ATX_HEADING.match(rest) if index == 0 else None) or _BULLET.match(rest) \
-            or _ORDERED_ITEM.match(rest) or re.match(r">[ \t]?", rest)
-        if match is None or not match.group(0):
-            break
-        index += match.end()
-        while index < len(line) and line[index] in " \t":
-            index += 1
-    return index
-
-
-def _starts_block(line):
-    return (_ATX_HEADING.match(line) is not None or _BULLET.match(line) is not None
-            or _ORDERED_ITEM.match(line) is not None or line.startswith(">"))
-
-
-def _joins(lines, index):
-    """True when line ``index`` continues the paragraph of line ``index - 1``: a chat window
-    renders them as one paragraph, the line break as a space."""
-    if index <= 0 or index >= len(lines):
-        return False
-    previous, line = lines[index - 1], lines[index]
-    return (bool(previous.strip()) and bool(line.strip()) and _ATX_HEADING.match(previous) is None
-            and not _starts_block(line))
-
-
-def _words(text):
-    """The first two words of ``text`` as a reader sees them (casefolded, NFKC), and
-    whether it starts with a value marker or a digit."""
-    rest = _normalise(text).lstrip(" \t")
-    if rest.startswith("{{") or rest[:1].isdigit():
-        return [], True
-    tokens = re.findall(r"[^\s.,;:!?()\[\]\"']+", rest)[:2]
-    return [token.casefold() for token in tokens], False
-
-
-def _value_problems(lines, index, units):
-    """Value markers on line ``index`` whose surroundings change the number a reader sees.
-
-    Principle: a calculated value must read as a word of its own. Right before it there is
-    the start of the statement or an ordinary space, and before that space no sign, dash,
-    opening bracket, digit or the word minus/negative. Right after it there is the end of
-    the statement, an ordinary space, or closing punctuation (``_CLOSERS``) followed by a
-    space or the end; then no digit or value marker after spaces alone, and no scale word
-    (``_SCALE_WORDS``) unless it is the claim's own unit. A line the chat window joins to
-    the one before or after (``_joins``) is read across the break."""
-    line = lines[index]
-    body = _body_start(line)
-    before_text = (lines[index - 1] + " ") if _joins(lines, index) else ""
-    after_text = (" " + lines[index + 1]) if _joins(lines, index + 1) else ""
-    bad = []
-    for match in _VALUE_MARKER.finditer(line):
-        start, end = match.span()
-        label = match.group(0)
-        # Left side. An opening parenthesis may touch the value only when the value is not
-        # closed right after it: "(4 days)" reads as 4, "(4)" reads as minus 4.
-        opened = start > body and line[start - 1] == "(" and not re.match(
-            r"\s*(" + re.escape(units.get(match.group(1)) or "\0") + r")?\s*\)",
-            _normalise(line[end:]).casefold())
-        if start > body:
-            if line[start - 1] not in " \t" and not opened:
-                bad.append(label)
-                continue
-            left = line[:start - 1] if opened else line[:start]
-        else:
-            left = before_text
-        left = _normalise(left).rstrip(" \t")
-        if left:
-            last = left[-1]
-            word = re.findall(r"[^\s]+$", left)
-            if (last in _SIGN_CHARS or unicodedata.category(last) in ("Pd", "Ps") or last.isdigit()
-                    or (word and word[0].casefold().strip(".,;:") in _SIGN_WORDS)):
-                bad.append(label)
-                continue
-        # Right side: the claim's own unit, written right after the value, is skipped first.
-        rest = line[end:] + after_text
-        unit = units.get(match.group(1))
-        if unit:
-            shown = _normalise(rest).casefold()
-            for candidate in (unit, " " + unit):
-                if shown.startswith(candidate) and not shown[len(candidate):len(candidate) + 1].isalnum():
-                    rest = _normalise(rest)[len(candidate):]
-                    break
-        closers = re.match(r"[" + re.escape(_CLOSERS) + r"]*", rest).group(0)
-        after = rest[len(closers):]
-        if after and after[0] not in " \t":
-            bad.append(label)
-            continue
-        words, numeric = _words(after)
-        # An operator after a value joins it to what follows. A dash or plus/minus sign is
-        # refused when a number or value follows it ("{{a}} - {{b}}", a range or a
-        # difference); in prose ("{{a}} - a lot") it is a pause. Other operators always.
-        stripped = after.lstrip(" \t")
-        operator = stripped[:1]
-        if operator and (operator in _SIGN_CHARS or unicodedata.category(operator) == "Pd"):
-            if operator in "*/^\\\u00d7\u00f7\u2215\u2217\u22c5" or _words(stripped[1:])[1]:
-                bad.append(label)
-                continue
-        if numeric and not closers:
-            bad.append(label)
-            continue
-        if words and not numeric and (words[0] in _SCALE_WORDS or tuple(words[:2]) in _SCALE_PAIRS
-                                      or words[0].lstrip("-") in _SCALE_WORDS) and words[0] != unit:
-            bad.append(label)
-    return bad
-
-
-def _reserved_title(line):
-    """True when a line reads as a Receipts heading: its letters alone are "receipts"."""
-    letters = "".join(char for char in _normalise(_ANY_MARKER.sub("", line)) if char.isalnum()).casefold()
-    return letters in ("receipts", "receipt")
-
-
-def _in_excerpt_order(tokens, excerpts):
-    """True when the line's tokens can be read off the cited excerpts left to right, each
-    excerpt in its own order (a token may repeat the one just used)."""
-    from functools import lru_cache
-
-    @lru_cache(maxsize=None)
-    def fits(index, positions):
-        if index == len(tokens):
-            return True
-        token = tokens[index]
-        for which, excerpt in enumerate(excerpts):
-            for at in range(positions[which], len(excerpt)):
-                if excerpt[at] == token:
-                    if fits(index + 1, positions[:which] + (at,) + positions[which + 1:]):
-                        return True
-                    break  # the earliest match leaves the most room in this excerpt
-        return False
-
-    return fits(0, (0,) * len(excerpts))
-
-
-def _format_value(record):
-    value = record["value"]
-    if record["decimals"] is not None and _is_number(value):
-        return f"{value:.{record['decimals']}f}"
-    return str(value)
-
-
-def _one_line(text):
-    return _collapse(str(text)).strip()
-
-
-def _shown(text):
-    """Author text as a receipt line shows it: one line, every hidden character written out
-    as its code point, and HTML and Markdown link syntax escaped, so the rendered line
-    reads exactly as recorded and nothing in it can hide the rest of the line."""
-    text = _one_line(text)
-    text = "".join(f"(U+{ord(char):04X})" if _hidden(char) else char for char in text)
-    for raw, escaped in (("\\", "\\\\"), ("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["),
-                         ("]", "\\]"), ("`", "\\`"), ("*", "\\*"), ("_", "\\_"), ("~", "\\~")):
-        text = text.replace(raw, escaped)
-    return text
-
-
-def _receipt_line(item):
-    """One receipt line from the claim's standing. Fixed facts (grade, who did what and how,
-    hashes, notes) come before the author's free text, which goes through ``_shown``."""
-    record, found = item["record"], item["standing"]
-    head = f"- [{item['claim_id']}] {item['kind']}, grade {item['grade']}"
-    said = " ".join(_shown(plain_words.fact(fact)) for fact in found["facts"])
-    notes = " ".join(_shown(plain_words.note(note)) for note in found["notes"])
-    notes = f" To look at: {notes}" if notes else ""
-    if item["kind"] == "computed":
-        unit = f" {_shown(record['unit'])}" if record.get("unit") else ""
-        inputs = "; ".join(f"{_shown(name)} = {_shown(pinned['dataset_id'])} {pinned['role']} partition "
-                           f"{pinned['partition_id']} (sha256 {pinned['sha256']})"
-                           for name, pinned in record["inputs"].items())
-        tolerance = (f" Second calculation tolerance {record['tolerance']} (agreement means within this)."
-                     if record.get("tolerance") else "")
-        return (f"{head}: {said}{notes}{tolerance} Value {_shown(_format_value(record))}{unit}. Script sha256 "
-                f"{record['script_sha256']}. {_shown(record['definition'])} Inputs: {inputs}.")
-    if item["kind"] == "sourced":
-        return (f"{head}: {said}{notes} Capture sha256 {record['capture_sha256']}; locator "
-                f"{_shown(record['locator'])}; excerpt \"{_shown(record['excerpt'])}\".")
-    depends = ", ".join(record["depends_on"]) or "none"
-    return f"{head}: Depends on: {depends}. {_shown(record['rationale'])}"
+    Returns ``{"buildable": bool, "findings": [...], "standing": {"grade", "by_person",
+    "typed", "notes"}, "claims": [...]}``. Findings carry the 1-based ``line``; a claim's
+    problems carry the line of its first use, and a judgment's dependencies are checked
+    too. Raises ``Refused("invalid_option")`` for an unknown ``require`` (one of
+    ``MINIMUM_GRADES``) or a source that is not text.
+    """
+    built = _page(state, source, require)
+    return {"buildable": not built["findings"], "findings": built["findings"], "standing": built["standing"],
+            "claims": built["claims"]}
 
 
 def build_document(state, source, *, require="recalculated"):
-    """Build the output document, or refuse.
+    """Build the page Jarvis prints, or refuse.
 
-    Raises ``Refused("build_refused", findings=check_document(...))`` when there is any
-    finding. Otherwise returns::
-
-        {"output": str,                       # built Markdown, see the module docstring
-         "claims": [{"claim_id": str, "kind": str, "grade": str}, ...],  # first-use order
-         "source_sha256": str, "output_sha256": str}   # sha256 of the UTF-8 text
+    Raises ``Refused("build_refused", findings=...)`` when there is any finding (the same
+    findings ``check_document`` returns). Otherwise returns ``{"markdown": str, "standing":
+    {...}, "findings": [], "claims": [...]}``.
     """
-    analysis = _analyse(state, source, require)
-    if analysis["findings"]:
-        raise Refused("build_refused", f"The document has {len(analysis['findings'])} finding(s).",
-                      findings=analysis["findings"])
-    records = {item["claim_id"]: item["record"] for item in analysis["used"]}
+    built = _page(state, source, require)
+    if built["findings"]:
+        raise Refused("build_refused", f"The document has {len(built['findings'])} finding(s).",
+                      findings=built["findings"])
+    return {"markdown": built["markdown"], "standing": built["standing"], "findings": [], "claims": built["claims"]}
 
-    def render(match):
-        if match.group(1) is not None:
-            return _format_value(records[match.group(1)])
-        return f"[{match.group(2)}]"
 
-    body = [_ANY_MARKER.sub(render, line) for line in analysis["lines"]]
-    receipt_lines = [_receipt_line(item) for item in analysis["used"]]
-    output = ("\n".join(body).rstrip("\n") + "\n\n## Receipts\n\n" + plain_words.LEGEND + "\n\n"
-              + "\n".join(receipt_lines) + "\n")
-    return {"output": output,
-            "claims": [{"claim_id": item["claim_id"], "kind": item["kind"], "grade": item["grade"]}
-                       for item in analysis["used"]],
-            "source_sha256": _sha256(source.encode("utf-8")).hexdigest(),
-            "output_sha256": _sha256(output.encode("utf-8")).hexdigest()}
+def _format_value(record):
+    return page._format_value(record)

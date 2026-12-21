@@ -16,9 +16,10 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import (DATASET, DTE_DEFINITION, NOTICE_EXCERPT, PRIMARY_VALUES, ClaimTestCase, reasons,
-                            subjects)
-from kit import dataset_proposals, exploration, receipts, recompute
+from claim_fixtures import (DATASET, DTE_DEFINITION, FIXTURES, NOTICE_EXCERPT, PRIMARY_VALUES, TRAINING_THROUGH,
+                            ClaimTestCase, reasons, subjects)
+from test_claim_signoff import SignoffTestCase
+from kit import dataset_proposals, exploration, receipts, recompute, signoff, source_approvals
 from kit.refusals import Refused
 from kit.store import encode
 
@@ -302,3 +303,66 @@ class StandingTests(ClaimTestCase):
         self.assertNotIn("25.5", json.dumps(receipts.standing(self.state, "mean_dte")))
         self.assertEqual(recompute.status(self.state, "mean_dte")["state"], "pending")
 
+
+class SignedOnTheReviewPageTests(SignoffTestCase):
+    """Only a decision made on the review page makes a claim ``signed`` and a page ``by_person``."""
+
+    def signed_claim(self):
+        self.approved_dataset_on_page()
+        exploration.split(self.state, DATASET, training_through=TRAINING_THROUGH)
+        self.catalog = dataset_proposals.catalog(self.state)
+        self.record_dte("mean_dte", decimals=1)
+        receipts.regenerate(self.state, "mean_dte")
+        verifier = (FIXTURES / "dte_verifier.py").read_bytes()
+        stored = self.state / "claims" / "programs" / (sha256(verifier).hexdigest() + ".py")
+        stored.parent.mkdir(parents=True, exist_ok=True)
+        stored.write_bytes(verifier)
+        issued = recompute.packet(self.state, ["mean_dte"])
+        recompute.submit(self.state, issued["packet_id"], "mean_dte", stored, submitted_by="Second analyst")
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), "recalculated")
+        asked = signoff.request(self.state, "claim", "mean_dte")
+        status, _, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved"})
+        self.assertEqual(status, 303)
+
+    def test_a_claim_signed_on_the_page_is_signed_by_a_person(self):
+        self.signed_claim()
+        found = receipts.standing(self.state, "mean_dte")
+        self.assertEqual(found["grade"], "signed")
+        self.assertEqual(brief(found)[0], [("calculated", "command_line", "command_line"),
+                                           ("rerun_identical", "jarvis", None),
+                                           ("second_calculation_agreed", "command_line", "command_line"),
+                                           ("data_approved", "person", "review_page"),
+                                           ("signed", "person", "review_page")])
+        built = receipts.build_document(self.state, "Their mean time to expiry is {{mean_dte}} days.\n")
+        self.assertEqual((built["standing"]["grade"], built["standing"]["by_person"]), ("signed", True))
+
+    def test_a_chat_approval_behind_the_page_keeps_it_from_reading_as_a_persons(self):
+        self.signed_claim()
+        notice = self.copy("listing_notice.txt")
+        proposal = source_approvals.propose(self.state, path=notice, locator="fixture://zephyr-quorum/circular",
+                                            proposed_by="agent")
+        source_approvals.approve(self.state, proposal["proposal_id"], proposal["proposal_sha256"],
+                                 reviewer="Researcher", channel="chat")
+        signoff.record_chat(self.state, "source", proposal["proposal_id"], sha256=proposal["proposal_sha256"])
+        receipts.record_sourced(self.state, "listing_notice", locator="fixture://zephyr-quorum/circular",
+                                capture=notice, excerpt=NOTICE_EXCERPT)
+        built = receipts.build_document(self.state, "Their mean time to expiry is {{mean_dte}} days.\n"
+                                        "The exchange lists weekly contracts. [[listing_notice]]\n")
+        self.assertEqual((built["standing"]["grade"], built["standing"]["by_person"]), ("signed", False))
+        self.assertEqual(brief(receipts.standing(self.state, "listing_notice"))[0],
+                         [("source_approved", "assistant", "chat")])
+
+    def test_a_signature_stops_counting_when_what_was_signed_changes(self):
+        self.signed_claim()
+        issued = recompute.packet(self.state, ["mean_dte"])  # a later attempt changes what the page showed
+        recompute.submit(self.state, issued["packet_id"], "mean_dte", self.copy("dte_verifier.py", "again.py"),
+                         submitted_by="Second analyst")
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), "recalculated")
+
+    def test_nothing_from_chat_can_sign(self):
+        with self.assertRaises(Refused) as caught:
+            signoff.record_chat(self.state, "claim", "mean_dte")
+        self.assertEqual(caught.exception.reason, "signing_needs_review_page")
+        with self.assertRaises(Refused) as caught:
+            receipts.who("review_page")
+        self.assertEqual(caught.exception.reason, "invalid_option")

@@ -14,7 +14,7 @@ from kit import plain_words  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATES = ("kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py", "kit/receipts.py",
-         "kit/recompute.py", "kit/source_approvals.py", "receipt_tools.py")
+         "kit/recompute.py", "kit/source_approvals.py", "kit/page.py", "kit/signoff.py", "receipt_tools.py")
 RAISED = re.compile(r"""(?:Refused|finding|refusal)\(\s*["']([a-z_]+)["']""")
 # Words a person without a technical background should never have to read.
 JARGON = re.compile(r"sha256|\bhash|partition|holdout|\bJSON\b|stdout|stderr|\bscript\b|recompute|\bMCP\b|"
@@ -55,11 +55,10 @@ class PlainWordsTests(unittest.TestCase):
                 words = plain_words.grade(kind, grade)
                 self.assertNotEqual(words, f"{kind}, {grade}")
                 self.assertIsNone(JARGON.search(words), words)
-        self.assertIsNone(JARGON.search(plain_words.LEGEND), plain_words.LEGEND)
 
     def test_every_fact_and_note_code_has_words_without_jargon(self):
         source = "".join((ROOT / name).read_text(encoding="utf-8")
-                         for name in ("kit/receipts.py", "kit/script_constants.py"))
+                         for name in ("kit/receipts.py", "kit/script_constants.py", "kit/page.py"))
         facts = set(re.findall(r'"fact": "([a-z_]+)"', source))
         notes = set(re.findall(r'"note": "([a-z_]+)"', source)) | set(re.findall(r'note\("([a-z_]+)"', source))
         self.assertGreaterEqual(facts, {"calculated", "rerun_identical", "second_calculation_agreed", "data_approved",

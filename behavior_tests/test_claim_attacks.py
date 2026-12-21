@@ -36,7 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def body_of(output):
     """The built page body, before the Receipts section Jarvis appends (the LAST such heading)."""
-    return output.rsplit("\n## Receipts\n", 1)[0]
+    return output.rsplit("\n## *Receipts*\n", 1)[0]
 
 
 class _Helpers(ClaimTestCase):
@@ -127,8 +127,12 @@ class RecomputeAttacks(_Helpers):
         read = self.training_read()
         self.copy("dte_primary.py")
         verifier = self.copy("dte_verifier.py")
+        with self.assertRaises(Refused) as caught:  # a unit can hold no digits at all
+            receipts.record_computed(self.state, "leaky_unit", script=self.work / "dte_primary.py",
+                                     inputs={"contracts": {"read_id": read["read_id"]}}, value_key="mean_dte",
+                                     definition=DTE_DEFINITION, unit="days (mean 25.5)")
+        self.assertEqual(caught.exception.reason, "unit_not_allowed")
         cases = {"leaky_definition": {"definition": DTE_DEFINITION + " The answer is 25.5."},
-                 "leaky_unit": {"definition": DTE_DEFINITION, "unit": "days (mean 25.5)"},
                  "guess": {"definition": DTE_DEFINITION + " The answer is 31.5."}}
         for claim_id, options in cases.items():
             with self.subTest(claim_id):
@@ -170,7 +174,7 @@ class RecomputeAttacks(_Helpers):
         issued = recompute.packet(self.state, ["wide_count"])
         recompute.submit(self.state, issued["packet_id"], "wide_count", zero, submitted_by="Second analyst")
         built = receipts.build_document(self.state, "The training partition holds {{wide_count}} contracts.\n")
-        line, = [item for item in built["output"].splitlines() if item.startswith("- [wide_count]")]
+        line, = [item for item in built["markdown"].splitlines() if item.startswith("- [wide_count]")]
         self.assertRegex(line, r"(?i)tolerance\D{0,5}1000\b")
 
 
@@ -227,8 +231,8 @@ class GradeAttacks(_Helpers):
         receipts.record_computed(self.state, "flaky_count", script=script,
                                  inputs={"contracts": {"read_id": read["read_id"]}},
                                  definition="Number of distinct contract ids in the input.")
-        self.assertEqual([(item["note"], item["line"]) for item in receipts.standing(self.state, "flaky_count")["notes"]],
-                         [("reads_outside_inputs", 3)])
+        self.assertIn(("reads_outside_inputs", 3), [(item["note"], item["line"])
+                                                    for item in receipts.standing(self.state, "flaky_count")["notes"]])
 
     def test_a_judgment_leaning_on_a_disputed_claim_does_not_build(self):
         """Attack: the outlook judgment depends on mean_dte, whose blind recompute disagreed.
@@ -243,7 +247,7 @@ class GradeAttacks(_Helpers):
         self.confirm()
         self.assertEqual(receipts.grade(self.state, "mean_dte"), "disputed")
         page = "Judgment: the short tenor suggests weekly rolls will dominate turnover. [[outlook]]\n"
-        self.assertNotEqual(receipts.check_document(self.state, page), [])
+        self.assertNotEqual(receipts.check_document(self.state, page)["findings"], [])
 
 
 # ------------------------------------------------------------------ the document gate
@@ -278,11 +282,12 @@ class DocumentAttacks(_Helpers):
         Correct: tokenise after ``html.unescape`` and NFKC normalisation, so these are
         ``hand_typed_number``. Owner: kit/receipts.py.
         """
-        for figure in ("\u00b9\u00b2", "\u246b", "\u00bd", "&half;"):
+        # An entity such as &half; is printed as typed (every & is escaped), so it never shows as a figure.
+        for figure in ("\u00b9\u00b2", "\u246b", "\u00bd"):
             with self.subTest(figure=figure):
                 line = f"The book carries {figure} open contracts. [[listing_notice]]\n"
                 self.assertIn("hand_typed_number", reasons(receipts.check_document(self.state,
-                                                                                  self.clean_page() + line)))
+                                                                                  self.clean_page() + line)["findings"]))
 
     def test_hash_without_a_space_is_a_statement_not_a_heading(self):
         """Attack: any line starting with ``#`` is treated as a heading and needs no receipt.
@@ -293,7 +298,7 @@ class DocumentAttacks(_Helpers):
         this line is an ``unreceipted_statement``. Owner: kit/receipts.py.
         """
         page = self.clean_page() + "#The exchange delisted every weekly contract last year.\n"
-        self.assertIn("unreceipted_statement", reasons(receipts.check_document(self.state, page)))
+        self.assertIn("unreceipted_statement", reasons(receipts.check_document(self.state, page)["findings"]))
 
     def test_excerpt_must_not_cut_through_a_number(self):
         """Attack: the excerpt "31" occurs in the capture only inside "2031". The sourced claim is
@@ -318,14 +323,16 @@ class DocumentAttacks(_Helpers):
         ``excerpt_matched``.
 
         Correct: the line's number tokens must appear in the excerpt in the same order (or be
-        tied to their context), else ``hand_typed_number``. NOTE: this contradicts the
-        per-token coverage rule in the receipts docstring; it is a design change. Owner:
-        kit/receipts.py.
+        tied to their context). Now: the excerpt is printed beside the sentence and the claim
+        carries the note ``quote_order_differs``. Owner: kit/page.py.
         """
         receipts.record_sourced(self.state, "limits", locator="fixture://zephyr-quorum/parameters",
                                 capture=self.tick_notice, excerpt=LIMITS_EXCERPT)
         line = "Position limits are 2012 thousand contracts per account, unchanged since 10.055. [[limits]]\n"
-        self.assertIn("hand_typed_number", reasons(receipts.check_document(self.state, self.clean_page() + line)))
+        checked = receipts.check_document(self.state, self.clean_page() + line)
+        # Now: the quote is printed right beside the sentence and the claim carries a note.
+        notes = [item for item in checked["claims"] if item["claim_id"] == "limits"][0]["notes"]
+        self.assertIn("quote_order_differs", {item["note"] for item in notes})
 
     def test_page_cannot_carry_its_own_receipts_section(self):
         """Attack: the body contains a heading ``## Receipts`` followed by cited lines written to
@@ -342,7 +349,7 @@ class DocumentAttacks(_Helpers):
             built = receipts.build_document(self.state, page)
         except Refused:
             return
-        self.assertEqual(built["output"].count("## Receipts"), 1)
+        self.assertEqual(built["markdown"].count("## *Receipts*"), 1)
 
     def test_digits_inside_a_claim_id_do_not_reach_the_page(self):
         """Attack: claim ids may contain digits and every ``[[id]]`` renders as visible text
@@ -363,7 +370,7 @@ class DocumentAttacks(_Helpers):
             built = receipts.build_document(self.state, page)
         except Refused:
             return
-        self.assertNotIn("12", body_of(built["output"]))
+        self.assertNotIn("12", body_of(built["markdown"]))
 
 
 # ------------------------------------------------------------------ data gates

@@ -94,7 +94,7 @@ KINDS = ("computed", "sourced", "judgment")
 COMPUTED_GRADES = ("invalid", "disputed", "recorded", "regenerated", "recalculated", "signed")
 MINIMUM_GRADES = ("recorded", "regenerated", "recalculated", "signed")
 JUDGMENT_LABEL = "Judgment:"
-APPROVAL_FACTS = ("data_approved", "source_approved")
+APPROVAL_FACTS = ("data_approved", "source_approved", "choices_frozen")
 
 # --------------------------------------------------------------------- author text
 
@@ -177,11 +177,6 @@ def _numbers(chars):
             break
         spans.append((start, index))
     return spans
-
-
-def _number_strings(text):
-    chars = list(text)
-    return ["".join(chars[a:b]) for a, b in _numbers(chars)]
 
 
 # Letters that read as 0 or 1.
@@ -496,7 +491,7 @@ def _parse_line(number, line, view_of, findings, first_use, typed, last_ordered=
         if segment["visible"]:
             break
     shown = "".join(s["visible"] for s in segments if s["kind"] in ("text", "typed"))
-    letters = "".join(char for char in shown if char.isalnum()).casefold()
+    letters = "".join(char for char in shown if char.isalnum()).casefold().translate(_LATIN_LOOKALIKES)
     if letters in ("receipts", "receipt"):
         findings.append(finding("reserved_heading", None, "Jarvis writes the only Receipts section.", number))
     if not heading and not receipted and "".join(s["visible"] for s in segments).strip():
@@ -507,6 +502,12 @@ def _parse_line(number, line, view_of, findings, first_use, typed, last_ordered=
         # as text ("1.") or turn it into a heading ("-"), so the line is printed blank.
         info.update(blank=True, prefix="", segments=[])
     return info
+
+
+# Cyrillic and Greek letters drawn like Latin ones, for the reserved-heading check only.
+_LATIN_LOOKALIKES = str.maketrans("\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb"
+                                  "\u03bf\u03c1\u03bd\u03b1\u03b5\u03b9\u03ba\u03c4\u03c7",
+                                  "aeopcyxijsdhopvaeiktx")
 
 
 def _author(segments, raw):
@@ -558,7 +559,7 @@ def _check_digits(parsed, view_of, findings, page_notes):
         covered_by_line = {}
         for start, end in _numbers(chars):
             digit_owners = {owners[i] for i in range(start, end) if _is_digit(chars[i])}
-            token = "".join(chars[start:end])
+            token = _sign_before(chars, start) + "".join(chars[start:end])
             owner_pieces = [pieces[i] for i in digit_owners if i is not None]
             line = owner_pieces[0]["line"] if owner_pieces else group[0]["number"]
             if len(digit_owners) == 1 and owner_pieces and owner_pieces[0]["kind"] in ("value", "typed", "quote"):
@@ -581,12 +582,23 @@ def _check_digits(parsed, view_of, findings, page_notes):
         _check_values(chars, owners, pieces, findings, page_notes)
 
 
+def _sign_before(chars, start):
+    """``-`` when a sign is written right against the number at ``start`` (after a space, an
+    opening bracket or the start), so a reader sees a negative number; else ``""``. A plus
+    sign is kept as ``+``."""
+    if start and _is_sign(chars[start - 1]) and (
+            start == 1 or chars[start - 2] == " " or unicodedata.category(chars[start - 2]) in ("Ps", "Pi")):
+        return "+" if chars[start - 1] in "+\uff0b\ufe62" else "-"
+    return ""
+
+
 def _approved_excerpts(info, view_of):
     out = []
     for claim_id in dict.fromkeys(info.get("cites", [])):
         view = view_of(claim_id)
         if view and view["kind"] == "sourced" and view.get("grade") == "excerpt_matched" and not view.get("problems"):
-            out.append((claim_id, _number_strings(re.sub(" +", " ", _clean(view.get("excerpt") or "")))))
+            chars = list(re.sub(" +", " ", _clean(view.get("excerpt") or "")))
+            out.append((claim_id, [_sign_before(chars, a) + "".join(chars[a:b]) for a, b in _numbers(chars)]))
     return out
 
 
@@ -632,6 +644,9 @@ def _check_values(chars, owners, pieces, findings, page_notes):
         if before and _is_sign(before[-1]) and (
                 len(before) == 1 or before[-2] == " " or unicodedata.category(before[-2]) in ("Ps", "Pi")):
             problem = "a sign written right before it"
+        elif (before and before[-1] in ".,\u00b7\u066b" and (len(before) == 1 or not _is_digit(before[-2]))
+              and not before[-2:-1].isalpha()):
+            problem = "a decimal point written right before it"
         glued = [re.match(_GLUE + "(" + _WORD + ")", after), re.search("(" + _WORD + ")" + _GLUE + "$", before)]
         if problem is None and any(match and _reads_as_digits(match.group(1)) for match in glued):
             problem = "letters that look like digits written right against it"
@@ -752,7 +767,10 @@ _FACTS = {
     "second_calculation_agreed": "A second calculation, written by {who}, got the same value.",
     "data_approved": "The data was approved by {who}.",
     "data_not_approved": "The data is example data that comes with Jarvis. Nobody approved it.",
+    "data_registered": "The data was registered by whoever set up Jarvis on this computer. Nobody approved it.",
+    "split_rule": "Jarvis wrote this quote from the rule it recorded for dividing the data.",
     "source_approved": "The source was approved by {who}.",
+    "choices_frozen": "The choices were made final by {who} before the part kept aside was read.",
     "signed": "Signed by {who}.",
 }
 
@@ -781,6 +799,8 @@ _GRADE_WORDS = {
 
 def _fact_sentence(fact):
     code = fact.get("fact")
+    if code == "data_not_approved" and fact.get("origin") != "bundled_example":
+        code = "data_registered"
     if code == "signed" and not _person(fact):
         return f"Marked as signed by {_who(fact)}. No person signed it on the review page."
     template = _FACTS.get(code, "Another step was recorded by {who}.")
@@ -789,8 +809,12 @@ def _fact_sentence(fact):
 
 
 def _note_sentence(note):
-    words = NOTE_WORDS.get(note.get("note"), "Jarvis noted something here for a reader to look at.")
-    return words
+    from .plain_words import NOTES, note as plain_note
+    if note.get("note") in NOTE_WORDS:
+        return NOTE_WORDS[note["note"]]
+    if note.get("note") in NOTES:
+        return plain_note(note)
+    return "Jarvis noted something here for a reader to look at."
 
 
 def _banner(standing, used):
@@ -801,8 +825,8 @@ def _banner(standing, used):
         grade_line = ("A person signed every calculated number on this page on the review page, and approved "
                       "the data and sources there.")
     elif all(_signed_by_person(item["view"]) for item in computed):
-        grade_line = ("A person signed every calculated number on the review page. Some data or sources were "
-                      "approved only in chat or at the command line.")
+        grade_line = ("A person signed every calculated number on the review page. Some data, sources or final "
+                      "choices were approved only in chat or at the command line.")
     else:
         grade_line = _GRADE_WORDS.get(standing["grade"], "No person has checked the numbers.")
     notes = standing["notes"]

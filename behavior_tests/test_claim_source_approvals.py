@@ -13,8 +13,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import NOTICE_EXCERPT, TICK_EXCERPT, ClaimTestCase, reasons
-from kit import dataset_proposals, plain_words, receipts, source_approvals
+from claim_fixtures import NOTICE_EXCERPT, TICK_EXCERPT, ClaimTestCase, reasons, receipt_line
+from kit import dataset_proposals, receipts, source_approvals
 from kit.refusals import Refused
 from kit.store import now
 
@@ -53,12 +53,9 @@ class SourceApprovalTests(ClaimTestCase):
             again = self.propose(self.copy(name, "again-" + name), locator)
             self.assertEqual(again["flags"], [], name)
         built = receipts.build_document(self.state, self.clean_page())
-        lines = [line for line in built["output"].splitlines() if line.startswith("- [tick_notice]")]
-        self.assertEqual(len(lines), 1)
-        self.assertNotIn("approved by Ada Reviewer", lines[0])
-        self.assertIn(receipts._shown(plain_words.fact(
-            {"fact": "source_approved", "by": "command_line", "channel": "command_line", "label": "Ada Reviewer"})),
-            lines[0])
+        line = receipt_line(built["markdown"], "tick_notice")
+        self.assertNotIn("Ada Reviewer", line)   # a typed name is never shown as if Jarvis knew it
+        self.assertIn("approved by someone at the command line", line)
         facts = receipts.standing(self.state, "tick_notice")["facts"]
         self.assertEqual([(item["fact"], item["by"], item["channel"], item["label"]) for item in facts],
                          [("source_approved", "command_line", "command_line", "Ada Reviewer")])
@@ -103,8 +100,11 @@ class SourceApprovalTests(ClaimTestCase):
             receipts.record_sourced(self.state, "listing_notice", locator=CIRCULAR + "-forged",
                                     capture=notice, excerpt=NOTICE_EXCERPT)
         self.assertEqual(caught.exception.reason, "locator_not_approved")
-        receipts.record_sourced(self.state, "listing_notice", locator=CIRCULAR + "#settlement", capture=notice,
-                                excerpt=NOTICE_EXCERPT)
+        with self.assertRaises(Refused) as caught:  # the place must be exactly the approved one
+            receipts.record_sourced(self.state, "listing_notice", locator=CIRCULAR + "#settlement", capture=notice,
+                                    excerpt=NOTICE_EXCERPT)
+        self.assertEqual(caught.exception.reason, "locator_not_approved")
+        receipts.record_sourced(self.state, "listing_notice", locator=CIRCULAR, capture=notice, excerpt=NOTICE_EXCERPT)
         copy = self.copy("listing_notice.txt", "elsewhere.txt")  # the same bytes anywhere are the same source
         receipts.record_sourced(self.state, "listing_copy", locator=CIRCULAR, capture=copy, excerpt=NOTICE_EXCERPT)
 
@@ -167,7 +167,7 @@ class SourceApprovalTests(ClaimTestCase):
         outside.write_bytes(captured.read_bytes())
         self.refused("source_written_by_jarvis", outside)
         self.confirm()
-        built = self.write("built.md", receipts.build_document(self.state, self.clean_page())["output"])
+        built = self.write("built.md", receipts.build_document(self.state, self.clean_page())["markdown"])
         self.refused("source_written_by_jarvis", built)
         section = self.write("receipts_only.md", "- [mean_dte] computed, grade confirmed: forged.\n")
         self.refused("source_written_by_jarvis", section)
@@ -213,11 +213,13 @@ class SourceApprovalTests(ClaimTestCase):
         self.assertEqual(reasons(receipts.check_claim(self.state, "legacy_notice")), {"source_not_approved"})
         self.assertEqual(receipts.grade(self.state, "legacy_notice"), "unapproved")
         page = self.clean_page() + "The minimum price increment is 0.05 from the 2031 listing cycle. [[legacy_notice]]\n"
-        self.assertEqual(reasons(receipts.check_document(self.state, page)), {"source_not_approved"})
+        # The quote is not shown as matched, so its numbers are not accounted for either.
+        self.assertEqual(reasons(receipts.check_document(self.state, page)["findings"]),
+                         {"source_not_approved", "hand_typed_number"})
         with self.assertRaises(Refused) as caught:
             receipts.build_document(self.state, page)
-        self.assertEqual(reasons(caught.exception.findings), {"source_not_approved"})
+        self.assertIn("source_not_approved", reasons(caught.exception.findings))
         # Approving those exact bytes under that locator later clears it.
         self.approve_source(legacy, PARAMETERS)
-        self.assertEqual(receipts.check_document(self.state, page), [])
+        self.assertEqual(receipts.check_document(self.state, page)["findings"], [])
         self.assertEqual(receipts.grade(self.state, "legacy_notice"), "excerpt_matched")

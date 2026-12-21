@@ -5,6 +5,7 @@
 """Jarvis developer commands. Run python run.py --help."""
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -295,7 +296,7 @@ def receipt_command(args):
             text = args.choices
             choices = json.loads(Path(text).read_text(encoding="utf-8")) if Path(text).is_file() else json.loads(text)
             result = exploration.freeze(state, args.dataset_id, choices=choices,
-                                        frozen_by=f"command line (name given: {args.frozen_by})")
+                                        frozen_by=f"command line (name given: {args.frozen_by})", channel=CHANNEL)
         elif action == "record-computed":
             inputs = {name: {"read_id": read} for name, read in _pairs(args.input, "--input").items()}
             result = receipts.record_computed(state, args.claim_id, script=args.script, inputs=inputs,
@@ -322,18 +323,20 @@ def receipt_command(args):
         else:
             source = args.document.read_text(encoding="utf-8")
             if action == "check-document":
-                found = receipts.check_document(state, source, require=args.require)
+                checked = receipts.check_document(state, source, require=args.require)
+                found = checked["findings"]
                 if found:
                     print(f"{len(found)} finding(s):", file=sys.stderr)
                     for item in found:
                         print(f"  {item['reason']} subject={item['subject']} line={item['line']}", file=sys.stderr)
                     return 1
-                result = {"findings": []}
+                result = {"findings": [], "standing": checked["standing"]}
             else:
                 built = receipts.build_document(state, source, require=args.require)
-                args.output.write_text(built["output"], encoding="utf-8", newline="\n")
-                result = {"output_file": str(args.output), "claims": built["claims"],
-                          "source_sha256": built["source_sha256"], "output_sha256": built["output_sha256"]}
+                args.output.write_text(built["markdown"], encoding="utf-8", newline="\n")
+                result = {"output_file": str(args.output), "claims": built["claims"], "standing": built["standing"],
+                          "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                          "output_sha256": hashlib.sha256(built["markdown"].encode("utf-8")).hexdigest()}
     except Refused as error:
         return _refusal(error)
     print(json.dumps(result, ensure_ascii=False, indent=2))

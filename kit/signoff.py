@@ -2,7 +2,7 @@
 
 Two functions are the interface for chat tools::
 
-    request(state, kind, subject_id, *, choices=None)
+    request(state, kind, subject_id, *, choices=None)   # freeze: no choices asks about the freeze on record
         -> {"request_id": str, "sha256": str, "url": str | None, "shows": [{"part": str, "count": int}],
             "browser": "opened" | "not_opened"}
     status(state, request_id)
@@ -54,7 +54,6 @@ bad_token, invalid_decision, signing_needs_review_page; reasons from the approva
 """
 from hashlib import sha256 as _sha256
 import hmac
-import inspect
 import json
 import os
 from pathlib import Path
@@ -368,6 +367,8 @@ def request(state, kind, subject_id, *, choices=None):
         raise Refused("unknown_kind", f"kind must be one of {KINDS}.", subject=str(kind))
     if not isinstance(subject_id, str) or not subject_id:
         raise Refused("unknown_request", "Name what is to be decided.", subject=str(subject_id))
+    if kind == "freeze" and choices is None and exploration.frozen(state, subject_id) is not None:
+        choices = exploration.frozen(state, subject_id)["choices"]  # ask about the freeze already recorded
     for earlier in reversed(_rows(state, "SELECT record FROM signoff_requests ORDER BY rowid")):
         if (earlier["kind"], earlier["subject_id"]) != (kind, subject_id) or _decision_for(state, earlier["request_id"]):
             continue
@@ -453,8 +454,8 @@ def record_chat(state, kind, subject_id, *, sha256=None, decision="approved"):
 # ---------------------------------------------------------------- the page's only way in
 
 def _with_channel(function, *args, **kwargs):
-    if "channel" in inspect.signature(function).parameters:
-        kwargs["channel"] = "review_page"
+    """Call an approval function as a direct call. No caller can pass ``review_page`` (the
+    core refuses it); who decided is read from this module's decisions instead."""
     return function(*args, **kwargs)
 
 

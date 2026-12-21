@@ -17,6 +17,11 @@ reaches Jarvis through the chat channel, so whatever it records is recorded as t
 assistant's (``by`` "assistant", ``channel`` "chat"), whatever name the call carries. A
 name such as ``reviewer`` is kept as a label and never shown as if Jarvis knew it.
 
+A person's own word goes through the review page (``kit/signoff.py``): the assistant asks
+for it with ``jarvis_request_signoff`` and reads the outcome with ``jarvis_signoff_status``.
+Neither returns the page itself or its form secret; only a decision made on the page is
+recorded as a person's, and only that can sign a calculated number.
+
 What Jarvis will run: a calculation written in chat runs only if it passes the screen in
 ``kit/calc_programs.py`` (arithmetic on rows read through Jarvis; no files, network or
 other programs). That module says plainly what the screen does not prove.
@@ -36,7 +41,8 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from kit import calc_programs, dataset_proposals, exploration, plain_words, receipts, recompute, source_approvals
+from kit import (calc_programs, dataset_proposals, exploration, plain_words, receipts, recompute, signoff,
+                 source_approvals)
 from kit.refusals import Refused
 
 
@@ -53,7 +59,8 @@ INSTRUCTIONS = (
     "plain summary and every warning, and call jarvis_approve_source only after their explicit yes. Never quote "
     "a file you wrote or exported yourself. "
     "Call jarvis_freeze_exploration only after the researcher says their choices are final. "
-    "A number is recalculated only after Jarvis reran it and a second, separately written calculation agrees. "
+    "A number is recalculated only after Jarvis reran it and a second, separately written calculation agrees; "
+    "it is signed only when the researcher signs it on the review page (jarvis_request_signoff). "
     "Whatever you record in chat is recorded as yours, not as the researcher's."
 )
 GUIDE = """\
@@ -63,61 +70,70 @@ Speak in plain words. Never ask the researcher to type a command, set a variable
 terminal or read a hash. Every result carries plain_words: use them. Their files live in
 their Jarvis folder: {folder}
 
+What Jarvis can back up, and who said what
+- A calculated number climbs these grades: recorded (calculated once), regenerated (Jarvis
+  ran it again and got the same value), recalculated (a second, separately written
+  calculation agreed), signed (the researcher signed it on the review page). A quotation is
+  excerpt matched when its exact words are in an approved saved copy. A judgment is an
+  opinion.
+- Everything you do through these tools is recorded as done by the assistant in chat,
+  whatever name you give. An approval you record in chat is your word that the researcher
+  agreed; the page says so. Only the review page records the researcher's own decision.
+- Jarvis never refuses honest work for looking unusual. What only looks unusual (a number
+  or a word the description does not mention, a second program of the same form as the
+  first, the same value with no rows) is listed as a note for the researcher.
+
 1. Data. Ask the researcher to put the CSV file in their Jarvis folder. Propose it with
-   jarvis_propose_dataset. Read them the headline, every warning and every note from
-   plain_words, then ask the question in plain_words. Wait for the answer. Only after an
-   explicit yes, call jarvis_approve_dataset with that proposal's ID and hash and, for each
-   warning, what the researcher said about it. A request to look at, load or analyse a
-   file is not an approval. If plain_words lists something blocking, the file has to be
-   fixed first.
+   jarvis_propose_dataset and read them the headline, every warning and every note from
+   plain_words. Best: ask for their decision on the review page (step 10). Otherwise wait
+   for an explicit yes in chat and call jarvis_approve_dataset with that proposal's ID and
+   hash and, for each warning, what the researcher said. A request to look at, load or
+   analyse a file is not an approval.
 2. The dividing line. Ask where the working part of the data ends (a date, or a share of
-   users) and record it with jarvis_split_dataset. Explain it once: Jarvis keeps the rest
-   aside, locked, for one fair final test.
+   users) and record it with jarvis_split_dataset. Jarvis keeps the rest aside, locked,
+   for one fair final test.
 3. Reading. jarvis_read_partition with role "training" returns a reading ID and a preview
    of the rows. Each calculation names the readings it uses.
 4. Numbers. For each number, write a small program (contract below) and record it with
-   jarvis_record_computed_claim. Describe the calculation in plain words, and write in
-   the description every number the program uses other than 0, 1 and 2 (a cut-off, a
-   window, a start date, a rounding) and every word it filters the data on, with what it
-   is for. Jarvis does not refuse a program for these; it lists any it cannot find in the
-   description as notes, which the researcher sees before signing. A program may return a
-   word only if it is a label from the data (a ticker, a date). Give a tolerance only with
-   decimals, at most half of the last digit shown. Jarvis keeps the result hidden until
-   the second check.
-5. The second check. jarvis_issue_recompute_packet, then a second program written from
-   the description alone, sent with jarvis_submit_recompute. The first program itself is
-   refused; one of the same form is accepted and noted for the researcher. If you can start a helper
-   assistant, give it only the packet and let it write and send the program; never show
-   it the first program. If you cannot, write it yourself from the description without
-   looking back at the first program, and tell the researcher both calculations came
-   from the same assistant. If the two disagree, say so plainly. The disagreement stays on
-   record; do not rewrite the first program to make it match.
-6. Quotations. A fact from a paper, a website or a notice needs a saved copy. Ask the
-   researcher to save it in their Jarvis folder as text or HTML. Propose it with
-   jarvis_propose_source, giving where it came from (the web address or the document's
-   reference). Read the researcher the headline and every warning from plain_words, ask
-   them to compare the copy with the real source, then ask the question. Only after an
-   explicit yes, call jarvis_approve_source with that proposal's ID and hash and, for each
-   warning, what the researcher said. Then record the exact words with
-   jarvis_record_sourced_claim, naming the same place it came from. Never quote from
-   memory, and never quote a file you wrote or exported yourself (a figure you calculated
-   is a calculation, step 4; your own code comment is not a source). If plain_words says
-   the file is blocked, it cannot be quoted at all.
-7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts
-   with "Judgment:" and holds no digits.
-8. The page. One statement per line, in plain text: no links, images, HTML or special
-   spaces. A page shows every number as recalculated at best: only the researcher can
-   sign a claim, and not from chat. {{label}} inserts a calculated number and [[label]] cites a statement. Leave
-   a plain space or sentence punctuation around each number, with no sign, bracket,
-   emphasis or scale word such as "k" or "million" touching it; record a unit with the
-   claim instead. Check with jarvis_check_document and read its plain_words back, line
-   by line. Build with jarvis_build_document only when nothing is left. Never present a
-   page that failed the check as finished.
-9. The part kept aside. Only when the researcher says their choices are final, call
-   jarvis_freeze_exploration with those choices; after that, read role "holdout".
+   jarvis_record_computed_claim. Describe the calculation in plain words, including every
+   number and every filter word the program uses. A unit is plain words or a sign (days,
+   users, %, $), never digits. Give a tolerance only with decimals, at most half of the last
+   digit shown. Jarvis keeps the result hidden until the second calculation is sent.
+5. The second calculation. jarvis_issue_recompute_packet, then a second program written
+   from the description alone, sent with jarvis_submit_recompute. The first program itself
+   is refused; one of the same form is accepted and noted. If you can start a helper
+   assistant, give it only the packet; never show it the first program. If not, write it
+   yourself from the description and tell the researcher both came from the same
+   assistant. If the two disagree, say so plainly; the dispute stays on record.
+6. Quotations. A fact from a paper, a website or a notice needs a saved copy in the Jarvis
+   folder, as text or HTML. Propose it with jarvis_propose_source, giving exactly where it
+   came from. Ask the researcher to compare the copy with the real source and decide, on
+   the review page or by an explicit yes in chat (jarvis_approve_source). Then record the
+   exact words with jarvis_record_sourced_claim, naming exactly the same place. In a saved
+   web page only the words a reader sees can be quoted. Never quote from memory or from a
+   file you wrote yourself.
+7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts with
+   "Judgment:".
+8. The page. One statement per line. {{label}} prints a calculated number: Jarvis prints the
+   value as recorded with its unit, so do not type the unit again unless you want it right
+   after the number. [[label]] cites a quotation or an opinion. Any other digits must be
+   either inside the quotation cited on that line or written as {{"text"}}, which the page
+   lists as typed by the assistant and not checked. Jarvis checks numbers written as digits,
+   not what the words say. Check with jarvis_check_document and read its plain_words back.
+   Build with jarvis_build_document only when nothing is left. The page opens with a box
+   saying how far its numbers were checked and by whom.
+9. The part kept aside. Only when the researcher says their choices are final: ask on the
+   review page (kind "freeze") or call jarvis_freeze_exploration after their explicit yes in
+   chat. Then read role "holdout".
+10. The review page. jarvis_request_signoff opens a page in the researcher's browser on this
+   computer for one decision: kind "dataset" or "source" (the proposal ID), "freeze" (the
+   dataset ID and the choices) or "claim" (a recalculated number's label). Give the
+   researcher the link it returns, ask them to read the page and decide there, then read
+   the outcome with jarvis_signoff_status. You cannot decide on the page for them, and a
+   number can be signed nowhere else. If the page says it is out of date, ask again.
 
-At the end tell the researcher: how many statements are proven, quoted and opinion; what
-was refused and why; and that charts and tables are not checked, only the sentences.
+At the end tell the researcher how far the page's numbers were checked (the box at the
+top says it), what the notes say, and that charts and tables are not checked.
 
 Program contract for jarvis_record_computed_claim and jarvis_submit_recompute:
 {contract}
@@ -284,6 +300,7 @@ def register(mcp, state_dir, read, write):
         """
         approved = call(dataset_proposals.approve, proposal_id, proposal_sha256, reviewer=reviewer,
                         acknowledged_flags=answers or {}, channel=CHANNEL)
+        call(signoff.record_chat, "dataset", proposal_id, sha256=proposal_sha256)
         return {**approved, "plain_words": f"Recorded by the assistant in chat: approval of the data file "
                 f"'{approved['dataset_id']}', said to be the researcher's (name given: {approved['reviewer']}, which "
                 "Jarvis does not check). Next, decide where the working part of the data ends."}
@@ -313,7 +330,8 @@ def register(mcp, state_dir, read, write):
         chat; ``frozen_by`` is kept only as a label.
         """
         stored = call(exploration.freeze, dataset_id, choices=choices,
-                      frozen_by=f"assistant in chat (name given: {frozen_by})")
+                      frozen_by=f"assistant in chat (name given: {frozen_by})", channel=CHANNEL)
+        call(signoff.record_chat, "freeze", dataset_id, sha256=stored["choices_sha256"])
         return {**stored, "plain_words": f"Recorded by the assistant in chat: the choices for '{dataset_id}' are "
                 "final and cannot be changed. The part of the data kept aside can now be read for the final test."}
 
@@ -380,6 +398,7 @@ def register(mcp, state_dir, read, write):
         """
         approved = call(source_approvals.approve, proposal_id, proposal_sha256, reviewer=reviewer,
                         acknowledged_flags=answers or {}, channel=CHANNEL)
+        call(signoff.record_chat, "source", proposal_id, sha256=proposal_sha256)
         return {**approved, "plain_words": "Recorded by the assistant in chat: approval of this saved copy as a "
                 f"source, said to be the researcher's (name given: {approved['reviewer']}, which Jarvis does not "
                 "check). Its exact words can now be quoted, naming the same place it "
@@ -464,9 +483,8 @@ def register(mcp, state_dir, read, write):
     @mcp.tool(annotations=read)
     def jarvis_check_document(source: Document) -> dict[str, Any]:
         """Check page text for numbers or statements without receipts, with plain words. This builds nothing."""
-        findings = call(receipts.check_document, source)
-        return {"buildable": not findings, "plain_words": plain_words.document(source, findings),
-                "findings": findings}
+        checked = call(receipts.check_document, source)
+        return {**checked, "plain_words": plain_words.document(source, checked["findings"])}
 
     @mcp.tool(annotations=read)
     def jarvis_build_document(source: Document) -> dict[str, Any]:
@@ -484,3 +502,30 @@ def register(mcp, state_dir, read, write):
             raise ToolError(f"{words['headline']} {listed} [{error.reason}: {codes}]") from error
         except (ValueError, OSError) as error:
             raise refused(error) from error
+
+    @mcp.tool(annotations=write)
+    def jarvis_request_signoff(kind: Literal["dataset", "source", "freeze", "claim"],
+                               subject_id: Annotated[str, Field(min_length=1, max_length=200)],
+                               choices: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Ask the researcher to decide on the review page: approve data, a saved source or final choices, or sign a number.
+
+        ``subject_id`` is the proposal ID for "dataset" and "source", the dataset ID for
+        "freeze" (with ``choices``) and the claim label for "claim". Returns the page's link
+        for the researcher; only they can decide there.
+        """
+        asked = call(signoff.request, kind, subject_id, choices=choices)
+        where = asked["url"] or "unavailable (the page could not be started on this computer)"
+        return {**asked, "plain_words": f"A review page is ready for the researcher: {where}. Ask them to open it, "
+                "read it and decide there. Then check the outcome with jarvis_signoff_status."}
+
+    @mcp.tool(annotations=read)
+    def jarvis_signoff_status(request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]) -> dict[str, Any]:
+        """Read whether the researcher has decided on a review page, and what."""
+        found = call(signoff.status, request_id)
+        if found["decision"] is not None:
+            words = f"The researcher {found['decision']} this on the review page."
+        elif found["current"]:
+            words = "No decision yet. The researcher can still decide on the page."
+        else:
+            words = "What the page showed has changed. Ask for a new review page."
+        return {**found, "plain_words": words}

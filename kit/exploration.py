@@ -285,7 +285,7 @@ def read_rows(state, read_id):
         db.db.close()
 
 
-def freeze(state, dataset_id, *, choices, frozen_by, catalog=None):
+def freeze(state, dataset_id, *, choices, frozen_by, catalog=None, channel=None):
     """Freeze exploration choices made on the training partition, unlocking holdout reads.
 
     ``choices`` is a JSON-serialisable dict (for example the script hashes or claim ids
@@ -303,8 +303,13 @@ def freeze(state, dataset_id, *, choices, frozen_by, catalog=None):
 
     Freezing again with identical ``choices`` returns the stored freeze; different choices
     raise ``Refused("already_frozen")``. Raises ``Refused("split_missing")`` before a
-    split and ``Refused("unknown_dataset")`` for an unknown id.
+    split and ``Refused("unknown_dataset")`` for an unknown id. ``channel`` (``chat`` or
+    ``command_line``, see ``receipts.who``) is stored with ``by`` when given.
     """
+    caller = {}
+    if channel is not None:
+        from .receipts import who
+        caller = who(channel)
     catalog = _catalog(state, catalog)
     _preflight(state, lambda db: _freeze_gates(db, dataset_id, choices, frozen_by, catalog))
     db = _writer(state)
@@ -317,7 +322,7 @@ def freeze(state, dataset_id, *, choices, frozen_by, catalog=None):
             checksum = digest(choices)
             stored = {"dataset_id": dataset_id, "training_partition_id": record["partitions"]["training"]["partition_id"],
                       "choices": json.loads(encode(choices)), "choices_sha256": checksum,
-                      "frozen_by": frozen_by, "frozen_at": now()}
+                      "frozen_by": frozen_by, "frozen_at": now(), **caller}
             db.db.execute("INSERT INTO exploration_freezes VALUES (?, ?)", (dataset_id, encode(stored)))
         return stored
     finally:

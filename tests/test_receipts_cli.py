@@ -184,15 +184,17 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(self.grades()["contract_count"], "recalculated")
         self.assertEqual(self.grades()["mean_dte"], "recalculated")
 
-        self.assertEqual(self.ok("check-document", page), {"findings": []})
+        checked = self.ok("check-document", page)
+        self.assertEqual((checked["findings"], checked["standing"]["grade"]), ([], "recalculated"))
         built = self.ok("build-document", page, "-o", output)
         self.assertEqual(Path(built["output_file"]), output)
         text = output.read_text(encoding="utf-8")
-        self.assertIn("The training partition holds 4 contracts.", text)
-        self.assertIn("Their mean time to expiry is 25.5 days.", text)
-        self.assertIn("Judgment: the short tenor", text)
-        self.assertIn("## Receipts", text)
-        self.assertIn("[mean_dte] computed, grade recalculated", text)
+        self.assertIn("The training partition holds **4** contracts.", text)
+        self.assertIn("Their mean time to expiry is **25.5** days.", text)
+        self.assertIn("**Judgment:** the short tenor", text)
+        self.assertEqual(text.count("## *Receipts*"), 1)
+        self.assertIn("- **&lsqb;mean&lowbar;dte&rsqb;** *Calculated value* **25.5**, *grade* recalculated", text)
+        self.assertEqual(built["standing"]["grade"], "recalculated")
 
     def test_unacknowledged_flag_is_refused_at_approval(self):
         proposal = self.propose("prices_reused_id.csv", "desk-prices")

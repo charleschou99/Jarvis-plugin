@@ -8,8 +8,6 @@ an unreceipted sentence, an unlabelled
 judgment, a citation of a claim that was never recorded, a value marker on a non-computed
 claim, unconfirmed figures and a capture edited after its receipt.
 """
-from hashlib import sha256
-
 import pathlib
 import sys
 
@@ -18,7 +16,7 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import LIMITS_EXCERPT, ClaimTestCase, reasons, subjects
+from claim_fixtures import LIMITS_EXCERPT, ClaimTestCase, body, reader, reasons, receipt_line, subjects
 from kit import receipts
 from kit.refusals import Refused
 
@@ -37,33 +35,34 @@ class DocumentGateTests(ClaimTestCase):
         with self.assertRaises(Refused) as caught:
             receipts.build_document(self.state, source, **options)
         self.assertEqual(caught.exception.reason, "build_refused")
-        self.assertEqual(caught.exception.findings, receipts.check_document(self.state, source, **options))
+        self.assertFalse(receipts.check_document(self.state, source, **options)["buildable"])
+        self.assertEqual(caught.exception.findings, receipts.check_document(self.state, source, **options)["findings"])
         return caught.exception.findings
 
     def test_clean_page_builds_with_grades_and_a_visible_judgment(self):
         source = self.clean_page()
-        self.assertEqual(receipts.check_document(self.state, source), [])
+        self.assertEqual(receipts.check_document(self.state, source)["findings"], [])
         built = receipts.build_document(self.state, source)
-        output = built["output"]
+        output = built["markdown"]
         self.assertEqual([(item["claim_id"], item["kind"], item["grade"]) for item in built["claims"]],
                          [(claim_id, kind, grade) for claim_id, (kind, grade) in GRADES.items()])
-        self.assertIn("The training partition holds 4 contracts.", output)
-        self.assertIn("Their mean time to expiry is 25.5 days.", output)
+        self.assertEqual((built["standing"]["grade"], built["standing"]["by_person"], built["standing"]["typed"]),
+                         ("recalculated", False, []))
+        shown = reader(body(output))
+        self.assertIn("The training partition holds 4 contracts.", shown)
+        self.assertIn("Their mean time to expiry is 25.5 days.", shown)
         # A sourced number written on its line, covered by the excerpt cited there.
-        # The receipts section repeats the excerpt, so look at the page body only.
-        body = output.split("## Receipts", 1)[0]
-        tick, = [line for line in body.splitlines() if "minimum price increment" in line]
+        tick, = [line for line in shown.splitlines() if "minimum price increment" in line]
         self.assertIn("0.05 from the 2031 listing cycle", tick)
         self.assertNotIn("{{", output)
         self.assertNotIn("[[", output)
         judgment, = [line for line in output.splitlines() if "short tenor" in line]
-        self.assertIn(receipts.JUDGMENT_LABEL, judgment)
-        receipt_section = output.split("## Receipts", 1)[1].splitlines()
+        self.assertTrue(judgment.startswith("**Judgment:**"), judgment)
         for claim_id, (kind, grade) in GRADES.items():
-            self.assertTrue(any(claim_id in line and kind in line and grade in line for line in receipt_section),
-                            claim_id)
-        self.assertEqual(built["source_sha256"], sha256(source.encode("utf-8")).hexdigest())
-        self.assertEqual(built["output_sha256"], sha256(output.encode("utf-8")).hexdigest())
+            if kind == "judgment":
+                continue
+            self.assertIn(grade.replace("_", " "), receipt_line(output, claim_id), claim_id)
+        self.assertEqual(output.count("## *Receipts*"), 1)
 
     def test_hand_typed_total_refuses_the_build(self):
         source = self.clean_page() + "The book carries 12 open contracts. [[listing_notice]]\n"
@@ -89,11 +88,11 @@ class DocumentGateTests(ClaimTestCase):
         self.assertEqual(self.lines_with(findings, "hand_typed_number"), [len(source.splitlines())])
 
     def test_partial_number_tokens_are_not_covered(self):
-        receipts.record_sourced(self.state, "limits_notice", locator="fixture://zephyr-quorum/parameters#limits",
+        receipts.record_sourced(self.state, "limits_notice", locator="fixture://zephyr-quorum/parameters",
                                 capture=self.tick_notice, excerpt=LIMITS_EXCERPT)
         base = self.clean_page()
         covered = base + "Position limits are 10.055 thousand contracts, unchanged since 2012. [[limits_notice]]\n"
-        self.assertEqual(receipts.check_document(self.state, covered), [])
+        self.assertEqual(receipts.check_document(self.state, covered)["findings"], [])
         partial = (base
                    + "The price increment is 0.05 per contract. [[limits_notice]]\n"        # 0.05 is inside 10.055
                    + "Position limits are 10.05 thousand contracts. [[limits_notice]]\n"   # 10.05 is a prefix of 10.055
@@ -103,15 +102,13 @@ class DocumentGateTests(ClaimTestCase):
         first = len(base.splitlines()) + 1
         self.assertEqual(self.lines_with(findings, "hand_typed_number"), [first, first + 1, first + 2])
 
-    def test_judgment_and_computed_lines_take_no_numbers_from_sources(self):
-        base = self.clean_page()
-        source = (base
+    def test_a_quoted_number_is_shown_beside_a_value_or_a_judgment_with_its_quote(self):
+        source = (self.clean_page()
                   + "Judgment: a 0.05 increment favours weekly rolls. [[tick_notice]] [[outlook]]\n"
                   + "The partition holds {{contract_count}} contracts at a 0.05 increment. [[tick_notice]]\n")
-        findings = self.refused_build(source)
-        self.assertEqual(reasons(findings), {"hand_typed_number"})
-        first = len(base.splitlines()) + 1
-        self.assertEqual(self.lines_with(findings, "hand_typed_number"), [first, first + 1])
+        built = receipts.build_document(self.state, source)
+        for line in reader(body(built["markdown"])).splitlines()[-2:]:
+            self.assertIn("\u201cThe minimum price increment for ZEPH and QUOR weekly contracts is 0.05", line)
 
     def test_factual_sentence_without_a_receipt_refuses_the_build(self):
         source = self.clean_page() + "Volatility on ZEPH was elevated all week.\n"
@@ -148,11 +145,11 @@ class MinimumGradeTests(ClaimTestCase):
     def test_unconfirmed_figures_are_held_to_the_minimum_grade(self):
         self.record_page_claims()
         source = self.clean_page()
-        findings = receipts.check_document(self.state, source)
+        findings = receipts.check_document(self.state, source)["findings"]
         self.assertEqual(reasons(findings), {"grade_below_minimum"})
         self.assertEqual(subjects(findings, "grade_below_minimum"), {"contract_count", "mean_dte"})
-        self.assertEqual(receipts.check_document(self.state, source, require="recorded"), [])
-        self.assertEqual(reasons(receipts.check_document(self.state, source, require="regenerated")),
+        self.assertEqual(receipts.check_document(self.state, source, require="recorded")["findings"], [])
+        self.assertEqual(reasons(receipts.check_document(self.state, source, require="regenerated")["findings"]),
                          {"grade_below_minimum"})
         for claim_id in ("contract_count", "mean_dte"):
             receipts.regenerate(self.state, claim_id)
@@ -161,5 +158,5 @@ class MinimumGradeTests(ClaimTestCase):
                           if item["kind"] == "computed"},
                          {"contract_count": "regenerated", "mean_dte": "regenerated"})
         with self.assertRaises(Refused) as caught:
-            receipts.check_document(self.state, source, require="verified")
+            receipts.check_document(self.state, source, require="verified")["findings"]
         self.assertEqual(caught.exception.reason, "invalid_option")

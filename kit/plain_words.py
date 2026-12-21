@@ -144,14 +144,11 @@ WORDS = {
     "value_changed": ("Running the same calculation again gave a different number.",
                       "Do not rely on it until the assistant finds out why it is not repeatable."),
     # the page
-    "value_altered": ("Something written right next to a calculated number changes the number a reader sees.",
-                      "Leave a plain space or sentence punctuation around each calculated number, with no sign, "
-                      "bracket, scale word or markup touching it."),
-    "hidden_character": ("This line holds a character a reader cannot see, or a space that is not a plain space.",
-                         "Retype the line with ordinary spaces and visible characters only."),
-    "markup_in_statement": ("This line holds web-page code, a link or an image, which can change what a reader "
-                            "sees.",
-                            "Write the line as plain text; cite sources with a receipt instead of a link."),
+    "value_altered": ("Something written right against a calculated number changes the number a reader sees.",
+                      "Leave a space between the number and any sign, or letters that look like digits."),
+    "unit_not_allowed": ("The unit given for this number could be read as more digits, or holds characters a "
+                         "unit cannot have.",
+                         "Give the unit in plain words, such as days or users, with no digits or dots."),
     "text_value_not_in_data": ("The calculation returned words that do not appear in the data.",
                                "A calculation may return a label from the data, such as a name or a date; write "
                                "anything else as a quotation or an opinion."),
@@ -175,6 +172,26 @@ WORDS = {
                          "Rename it. Jarvis adds the Receipts section itself."),
     "build_refused": ("The page cannot be built yet because some statements have no proof.",
                       "Fix the lines listed, then build again."),
+    "receipt_changed": ("The stored record of this claim was edited after Jarvis recorded it.",
+                        "Record the claim again; do not edit Jarvis's records by hand."),
+    "unknown_kind": ("Jarvis can only ask a person to decide on data, a saved source, final choices or a number.",
+                     "Ask again for one of those four."),
+    "unknown_request": ("Jarvis has no record of that request for a decision.",
+                        "Ask for a new review page."),
+    "not_recalculated": ("A number can be signed only after a second, separately written calculation agreed.",
+                         "Ask for the second calculation first, then for the signature."),
+    "material_missing": ("Something the review page must show is missing or can no longer be read.",
+                         "Ask the assistant to save it again, then ask for a new review page."),
+    "stale_request": ("What the review page showed has changed since it was opened.",
+                      "Ask for a new review page and decide on what it shows now."),
+    "already_decided": ("A decision was already recorded on this review page.",
+                        "Ask for a new review page if the decision should change."),
+    "bad_token": ("The review page form came from an older session of Jarvis.",
+                  "Open the link again and decide on the page it opens."),
+    "invalid_decision": ("The decision was neither approve nor decline.",
+                         "Choose Approve or Decline on the review page."),
+    "signing_needs_review_page": ("Only you can sign a number, and only on the review page.",
+                                  "Ask the assistant for the review page link and sign it there."),
 }
 GRADES = {
     ("computed", "signed"): "Signed: recalculated, and a person signed it on the review page.",
@@ -194,12 +211,6 @@ GRADES = {
     ("sourced", "invalid"): "Broken: the saved source document is missing or has changed.",
     ("judgment", "judgment"): "Opinion: the author's view, not a fact.",
 }
-LEGEND = ("How to read the receipts: 'computed, recalculated' means Jarvis ran the calculation again and got the "
-          "same number and a second, separately sent calculation agreed; 'signed' means a person also signed it "
-          "on the review page. Each line says who did each step and through which channel: what the assistant "
-          "recorded in chat is the assistant's word, not the researcher's. 'sourced' means the words are quoted "
-          "from a saved document that was approved or from the rule Jarvis recorded for dividing the data. "
-          "'judgment' means it is the author's opinion, not a fact.")
 BY = {"jarvis": "Jarvis did this itself and can redo it",
       "assistant": "recorded by the assistant in chat",
       "command_line": "recorded outside chat, through Jarvis's developer commands",
@@ -211,6 +222,7 @@ FACTS = {"calculated": "The first calculation was sent",
          "data_not_approved": "The data '{dataset_id}' was never approved by anyone",
          "source_approved": "The saved source was approved",
          "split_rule": "The words are the rule Jarvis recorded for dividing the data",
+         "choices_frozen": "The choices for '{dataset_id}' were made final before its kept-aside part was read",
          "signed": "The claim was signed"}
 NOTES = {
     "number_not_in_description": "The {calculation} calculation uses the number {value}, which its description "
@@ -229,6 +241,11 @@ NOTES = {
                             "calculation was not written blind.",
     "bundled_example_data": "It is calculated from bundled example data that no person approved.",
     "scale_word_after_value": "A word right after the value changes its size (such as 'million' or '%').",
+    "second_calculation_missing": "A second calculation is on record as agreeing, but Jarvis cannot find its "
+                                  "program, so it does not count.",
+    "quote_order_differs": "A sentence gives the quoted numbers in a different order from the source.",
+    "digit_lookalike_next_to_value": "Next to this value is a word of letters that look like 0 or 1, which can "
+                                     "read as more digits.",
     "split_rule_chosen_by_author": "The dividing line was chosen by whoever recorded the split; it is not a fact "
                                    "about the world.",
 }

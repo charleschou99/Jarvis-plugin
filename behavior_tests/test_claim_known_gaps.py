@@ -20,8 +20,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import DTE_DEFINITION, ClaimTestCase
-from kit import plain_words, receipts
+from claim_fixtures import DTE_DEFINITION, ClaimTestCase, receipt_line
+from kit import page, receipts
 from kit.refusals import Refused
 
 
@@ -89,4 +89,4 @@ class KnownGapTests(ClaimTestCase):
         self.assertEqual([(item["note"], item["literal"], item["value"]) for item in notes],
                          [("number_not_in_description", "1100", 1100)])
         built = receipts.build_document(self.state, "Mean days to expiry: {{mean_dte}}.\n", require="recorded")
-        self.assertIn(receipts._shown(plain_words.note({**notes[0]})), built["output"])
+        self.assertIn(page.NOTE_WORDS["number_not_in_description"], receipt_line(built["markdown"], "mean_dte"))

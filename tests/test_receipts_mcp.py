@@ -1,10 +1,11 @@
 """Claim-receipt tools behind JARVIS_RECEIPTS, through the real stdio server.
 
 Off (anything but "1" or "true", case and surrounding spaces ignored): the same 39 tools,
-the same instructions, and none of the receipt modules imported. On: 19 more tools, so a
+the same instructions, and none of the receipt modules imported. On: 21 more tools, so a
 researcher who never opens a command line can do every step from chat: propose and approve
 a data file, divide and read it, record calculations written in chat, run the blind second
-check, propose and approve saved sources and quote them, record opinions and build a page.
+check, propose and approve saved sources and quote them, record opinions, build a page and
+ask the researcher to decide on the review page.
 
 Every call goes through ``ReceiptsHarness``: read-only tools leave every state file
 unchanged, each write tool may change only its own stores and add rows only to its own
@@ -42,7 +43,7 @@ from claim_fixtures import (  # noqa: E402
     COUNT_DEFINITION, DATASET, DTE_DEFINITION, NOTICE_EXCERPT, PRIMARY_VALUES, TICK_EXCERPT, TRAINING_THROUGH,
 )
 from kit.calc_programs import CONTRACT  # noqa: E402
-from kit.plain_words import LEGEND  # noqa: E402
+from kit.page import LEGEND  # noqa: E402
 
 
 FIXTURES = ROOT / "behavior_tests" / "fixtures" / "receipts"
@@ -54,13 +55,13 @@ NEW_TOOLS = {
     "jarvis_receipts_guide": (True, frozenset(), frozenset()),
     "jarvis_propose_dataset": (False, frozenset({"dataset_proposals"}), frozenset()),
     "jarvis_get_dataset_proposal": (True, frozenset(), frozenset()),
-    "jarvis_approve_dataset": (False, frozenset({"dataset_proposals"}), frozenset({"approvals"})),
+    "jarvis_approve_dataset": (False, frozenset({"dataset_proposals", "journal"}), frozenset({"approvals"})),
     "jarvis_read_partition": (False, frozenset({"journal"}), frozenset({"exploration_reads"})),
     "jarvis_freeze_exploration": (False, frozenset({"journal"}), frozenset({"exploration_freezes"})),
     "jarvis_record_computed_claim": (False, frozenset({"journal", "claims"}), frozenset({"computed"})),
     "jarvis_propose_source": (False, frozenset({"source_proposals"}), frozenset()),
     "jarvis_get_source_proposal": (True, frozenset(), frozenset()),
-    "jarvis_approve_source": (False, frozenset({"source_proposals"}), frozenset({"source_approvals"})),
+    "jarvis_approve_source": (False, frozenset({"source_proposals", "journal"}), frozenset({"source_approvals"})),
     "jarvis_record_sourced_claim": (False, frozenset({"journal", "claims"}), frozenset()),
     "jarvis_record_judgment": (False, frozenset({"journal"}), frozenset()),
     "jarvis_list_claims": (True, frozenset(), frozenset()),
@@ -70,14 +71,17 @@ NEW_TOOLS = {
     "jarvis_recompute_status": (True, frozenset(), frozenset()),
     "jarvis_check_document": (True, frozenset(), frozenset()),
     "jarvis_build_document": (True, frozenset(), frozenset()),
+    "jarvis_request_signoff": (False, frozenset({"journal"}), frozenset()),
+    "jarvis_signoff_status": (True, frozenset(), frozenset()),
 }
 ALL_TOOLS = {**{name: (readonly, stores, frozenset()) for name, (readonly, stores) in BASE_TOOLS.items()},
              **NEW_TOOLS}
 NEW_MODULES = ("receipt_tools", "kit.dataset_proposals", "kit.exploration", "kit.receipts", "kit.recompute",
-               "kit.refusals", "kit.calc_programs", "kit.plain_words", "kit.source_approvals")
+               "kit.refusals", "kit.calc_programs", "kit.plain_words", "kit.source_approvals", "kit.page",
+               "kit.signoff")
 BUNDLED_FILES = ("receipt_tools.py", "kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py",
                  "kit/plain_words.py", "kit/program_identity.py", "kit/receipts.py", "kit/recompute.py",
-                 "kit/refusals.py",
+                 "kit/refusals.py", "kit/page.py", "kit/signoff.py", "kit/signoff_page.py",
                  "kit/script_constants.py", "kit/source_approvals.py")
 OFF_VALUES = (None, "", "0", "false", "yes", "on", "${user_config.receipts}")
 ON_VALUES = ("1", "true", "TRUE", " True ", " 1")
@@ -147,7 +151,8 @@ def server_env(state, home, receipts=None, folder=None):
     """A minimal server environment. The home folder is always a temporary one: the stdio
     client would otherwise pass the real USERPROFILE/HOME through."""
     env = {"JARVIS_STATE_DIR": str(state), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
-           "PYTHONDONTWRITEBYTECODE": "1", "USERPROFILE": str(home), "HOME": str(home)}
+           "PYTHONDONTWRITEBYTECODE": "1", "USERPROFILE": str(home), "HOME": str(home),
+           "JARVIS_SIGNOFF_BROWSER": "0"}
     for key in ("SYSTEMROOT", "WINDIR"):
         if key in os.environ:
             env[key] = os.environ[key]
@@ -359,10 +364,10 @@ class ReceiptsMcpTests(unittest.TestCase):
         for flag, result in off.items():
             self.assertEqual(result, baseline, flag)
 
-        self.assertEqual(len(NEW_TOOLS), 19)
+        self.assertEqual(len(NEW_TOOLS), 21)
         for flag in ON_VALUES:
             tools, count, instructions = self.run_session(self.env(flag), listing)
-            self.assertEqual(count, 58, flag)
+            self.assertEqual(count, 60, flag)
             self.assertEqual(set(tools), set(ALL_TOOLS), flag)
             for name, (readonly, _, _) in ALL_TOOLS.items():
                 self.assertEqual(tools[name], readonly, (flag, name))
@@ -442,7 +447,7 @@ class ReceiptsMcpTests(unittest.TestCase):
         off = self.run_session(self.env(None, state=self.root / "bundle-off"), names_of, server)
         unfilled = self.run_session(self.env("${user_config.receipts}", state=self.root / "bundle-raw"),
                                     names_of, server)
-        self.assertEqual((len(on), on), (58, set(ALL_TOOLS)))
+        self.assertEqual((len(on), on), (60, set(ALL_TOOLS)))
         self.assertEqual((len(off), off), (39, set(BASE_TOOLS)))
         self.assertEqual(unfilled, set(BASE_TOOLS))
 
@@ -581,6 +586,29 @@ class ReceiptsMcpTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ approval
 
+    def test_signoff_is_asked_from_chat_and_never_answered_there(self):
+        async def body(client):
+            harness = ReceiptsHarness(self, client, self.state)
+            proposed = await harness.call("jarvis_propose_dataset", {
+                "dataset_id": DATASET, "kind": "observations", "source": "Synthetic desk", "version": "1",
+                "csv_path": "contracts_clean.csv", "checks": UNIQUE})
+            await harness.refused("jarvis_request_signoff", {"kind": "claim", "subject_id": "mean_dte"},
+                                  "unknown_claim")
+            asked = await harness.call("jarvis_request_signoff", {"kind": "dataset",
+                                                                  "subject_id": proposed["proposal_id"]})
+            text = json.dumps(asked)
+            self.assertTrue(asked["url"].startswith("http://127.0.0.1:"), asked)
+            self.assertNotIn("<", text)
+            self.assertNotIn("token", text)
+            self.assertIn("review page", asked["plain_words"])
+            found = await harness.call("jarvis_signoff_status", {"request_id": asked["request_id"]})
+            self.assertIsNone(found["decision"])
+            self.assertNotIn("token", json.dumps(found))
+            await harness.refused("jarvis_signoff_status", {"request_id": "ab" * 16}, "unknown_request")
+            self.assertEqual(approvals(self.state), ())
+
+        self.run_session(self.env("true", self.work), body)
+
     def test_dataset_approval_is_in_chat_and_disciplined(self):
         base = {"kind": "observations", "source": "Synthetic operator fixture", "version": "1"}
 
@@ -680,7 +708,7 @@ class ReceiptsMcpTests(unittest.TestCase):
                 return await self.chat_flow(harness, folder)
 
         built = self.run_session(self.env("true"), body)
-        self.assertIn("holds 4 contracts", built)
+        self.assertIn("holds **4** contracts", built)
         held = authority(self.state)
         self.assertEqual(held["runs"], ())
         self.assertEqual(held["dataset_freezes"], ())
@@ -845,16 +873,19 @@ class ReceiptsMcpTests(unittest.TestCase):
                          (True, [], []))
         self.assertIn("can be built", checked["plain_words"]["headline"])
         built = await harness.call("jarvis_build_document", {"source": page})
-        output = built["output"]
-        self.assertIn("## Receipts\n\n" + LEGEND + "\n", output)
-        self.assertIn("[mean_dte] computed, grade recalculated", output)
-        self.assertIn("[tick_notice] sourced, grade excerpt_matched: The saved source was approved: recorded by the "
-                      "assistant in chat", output)
-        self.assertNotIn(f"approved by {REVIEWER}", output)
-        self.assertIn("locator fixture://zephyr-quorum/parameters;", output)
-        self.assertIn("holds 4 contracts", output)
-        self.assertIn("is 25.5 days", output)
-        self.assertIn("Judgment: the short tenor", output)
+        output = built["markdown"]
+        self.assertEqual((built["standing"]["grade"], built["standing"]["by_person"]), ("recalculated", False))
+        self.assertIn("## *Receipts*\n\n*" + LEGEND.replace(":", "&colon;") + "*\n", output)
+        mean, = [line for line in output.splitlines() if line.startswith("- **&lsqb;mean&lowbar;dte&rsqb;**")]
+        self.assertIn("*grade* recalculated", mean)
+        self.assertIn("written by the assistant in chat", mean)
+        tick, = [line for line in output.splitlines() if line.startswith("- **&lsqb;tick&lowbar;notice&rsqb;**")]
+        self.assertIn("The source was approved by the assistant in chat.", tick)
+        self.assertNotIn(REVIEWER, output)
+        self.assertIn("fixture&colon;//zephyr-quorum/parameters", tick)
+        self.assertIn("holds **4** contracts", output)
+        self.assertIn("is **25.5** days", output)
+        self.assertIn("**Judgment:** the short tenor", output)
 
         choices = {"claims": ["contract_count", "mean_dte"], "method": "mean days to expiry"}
         final = await harness.call("jarvis_freeze_exploration", {"dataset_id": DATASET, "choices": choices})

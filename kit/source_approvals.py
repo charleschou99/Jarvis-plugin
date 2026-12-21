@@ -71,7 +71,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from . import plain_words, program_identity
+from . import program_identity
 from .refusals import Refused  # noqa: F401  (re-exported for callers)
 from .store import digest, encode, now
 
@@ -88,7 +88,8 @@ _JS = re.compile(r"^[ \t]*(?:(?:var|let|const)\s+[A-Za-z_$][\w$]*\s*=|(?:window|
                  r"(?:\.[\w$]+)+\s*=|export\s+(?:default|const|let|var|function)\b|function\s+[\w$]+\s*\()",
                  re.MULTILINE)
 _HTML = re.compile(r"<!doctype\s+html|<html[\s>]", re.IGNORECASE)
-_RECEIPT_LINE = re.compile(r"^- \[[a-z][a-z_-]{0,63}\] (?:computed|sourced|judgment), grade ", re.MULTILINE)
+_RECEIPT_LINE = re.compile(r"^- (?:\[[a-z][a-z_-]{0,63}\] (?:computed|sourced|judgment), grade "
+                           r"|\*\*&lsqb;[a-z][a-z_-]{0,63}&rsqb;\*\* )", re.MULTILINE)
 _LOCAL_LOCATOR = re.compile(r"^(?:file:|[A-Za-z]:[\\/]|/|\\\\|\.{1,2}[\\/]|~[\\/])", re.IGNORECASE)
 _CODE_NODES = (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Import, ast.ImportFrom, ast.FunctionDef,
                ast.AsyncFunctionDef, ast.ClassDef)
@@ -160,7 +161,8 @@ def _stored_hashes(state):
 
 def _is_built_page(text):
     collapsed = re.sub(r"\s+", " ", text)
-    return plain_words.LEGEND in collapsed or _RECEIPT_LINE.search(text) is not None
+    from .page import LEGEND
+    return LEGEND in collapsed or "## *Receipts*" in text or _RECEIPT_LINE.search(text) is not None
 
 
 def _inside(path, folder):
@@ -419,15 +421,26 @@ def approvals(state):
 
 
 def locator_matches(approved, locator):
-    """A claim's locator matches an approved one when equal, or equal plus a ``#`` fragment."""
-    return isinstance(locator, str) and (locator == approved or locator.startswith(approved + "#"))
+    """A claim's locator matches an approved one only when it is exactly equal."""
+    return isinstance(locator, str) and locator == approved
+
+
+def _genuine(state, item):
+    """True when an approval file has the proposal it names behind it: same proposal hash,
+    same bytes, same locator. A hand-written approval file is not an approval."""
+    try:
+        proposal = _load(_proposal_file(state, item.get("proposal_id", "")))
+    except (OSError, ValueError, TypeError):
+        return False
+    return (proposal.get("proposal_sha256") == item.get("proposal_sha256") and proposal.get("sha256") == item.get("sha256")
+            and proposal.get("locator") == item.get("locator"))
 
 
 def approval_for(state, sha256, locator):
     """``(approval, reason)`` for a capture: the first approval of these bytes whose locator
     matches, with reason None; else ``(None, "locator_not_approved")`` when the bytes are
     approved only under other locators, or ``(None, "source_not_approved")``."""
-    same_bytes = [item for item in approvals(state) if item.get("sha256") == sha256]
+    same_bytes = [item for item in approvals(state) if item.get("sha256") == sha256 and _genuine(state, item)]
     for item in same_bytes:
         if locator_matches(item["locator"], locator):
             return item, None

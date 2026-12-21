@@ -4,6 +4,7 @@ Everything here is invented: tickers, prices, dates and text. Fixture files are 
 into a temporary work folder so tests can edit them without touching the checkout.
 """
 from hashlib import sha256
+import html
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -27,6 +28,23 @@ LIMITS_EXCERPT = "Position limits are 10.055 thousand contracts per account, unc
 
 def reasons(findings):
     return {item["reason"] for item in findings}
+
+
+def reader(markdown):
+    """A built page as a reader sees it: Jarvis's bold and italic marks and escapes gone."""
+    return html.unescape(markdown.replace("**", "").replace("\\-", "-").replace("\\~", "~"))
+
+
+def receipt_line(markdown, claim_id):
+    """The one Receipts line Jarvis printed for ``claim_id`` on a built page."""
+    head = "- **&lsqb;" + claim_id.replace("_", "&lowbar;") + "&rsqb;**"
+    line, = [item for item in markdown.splitlines() if item.startswith(head)]
+    return line
+
+
+def body(markdown):
+    """A built page without its banner and its Receipts section."""
+    return markdown.split("\n## *Receipts*", 1)[0].split("\n\n", 1)[1]
 
 
 def subjects(findings, reason):

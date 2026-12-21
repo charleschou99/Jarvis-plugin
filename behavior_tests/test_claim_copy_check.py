@@ -14,8 +14,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import COUNT_DEFINITION, FIXTURES, ClaimTestCase
-from kit import plain_words, receipts, recompute
+from claim_fixtures import COUNT_DEFINITION, FIXTURES, ClaimTestCase, receipt_line
+from kit import page, receipts, recompute
 from kit.refusals import Refused
 
 HEAD = '''import json
@@ -89,8 +89,7 @@ class CopyCheckTests(ClaimTestCase):
         self.assertEqual(self.submit("contract_count", COUNT_ELSEWHERE)["outcome"], "agreed")
         self.assertEqual(self.notes("contract_count"), ["same_form_as_first"])
         built = receipts.build_document(self.state, "The partition holds {{contract_count}} contracts.\n")
-        line, = [item for item in built["output"].splitlines() if item.startswith("- [contract_count]")]
-        self.assertIn(receipts._shown(plain_words.note({"note": "same_form_as_first"})), line)
+        self.assertIn(page.NOTE_WORDS["same_form_as_first"], receipt_line(built["markdown"], "contract_count"))
 
     def test_a_different_form_is_not_marked(self):
         self.record_dte("contract_count")

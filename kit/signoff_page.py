@@ -230,9 +230,8 @@ def _freeze(material):
 
 def _claim(material):
     first, second = material["first_calculation"], material["second_calculation"]
-    notes = "".join(f"<li><strong>{escape(str(item.get('note', '')).replace('_', ' '))}</strong> "
-                    f"{escape(item.get('detail', '') if isinstance(item.get('detail'), str) else '')}</li>"
-                    for item in material["notes"]) or "<li>None.</li>"
+    from .plain_words import note
+    notes = "".join(f"<li>{escape(note(item))}</li>" for item in material["notes"]) or "<li>None.</li>"
     data = "".join(f"<tr><td>{escape(item['input'])}</td><td>{escape(item['dataset_id'])}</td><td>{escape(item['role'])}</td>"
                    f"<td>{item['row_count']}</td><td>{_text(item['source'])}</td></tr>" for item in material["data"])
     unit = f" {escape(material['unit'])}" if material["unit"] else ""

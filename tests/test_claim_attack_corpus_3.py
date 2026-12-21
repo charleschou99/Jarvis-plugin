@@ -3,8 +3,8 @@
 The claim under test: a built page never tells the reader more than Jarvis can back up.
 The third attacker left 50 attack probes (01-50) and 23 honest-use probes (60-82). Each test
 below turns one probe into a permanent test; its docstring names the probe ("Third set,
-probe 12"). Every test runs on its own fresh state folder with invented data, offline, using
-only the standard library. The chat surface is the real ``receipt_tools`` registration (see
+probe 12"). Every test runs on its own fresh state folder with invented data, offline. It
+lives in ``tests`` because the chat tools need the packages that suite runs with. The chat surface is the real ``receipt_tools`` registration (see
 ``test_claim_attack_corpus.py``); "the person" is played by fetching the review page over
 loopback HTTP and posting its form, exactly as a browser would.
 

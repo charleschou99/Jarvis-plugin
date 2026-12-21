@@ -51,7 +51,8 @@ from unittest import mock
 
 _HERE = str(pathlib.Path(__file__).resolve().parent)
 _ROOT = str(pathlib.Path(__file__).resolve().parents[1])
-for _path in (_ROOT, _HERE):
+_FIXTURES = str(pathlib.Path(_ROOT) / "behavior_tests")  # claim_fixtures lives with the behaviour tests
+for _path in (_ROOT, _FIXTURES, _HERE):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 

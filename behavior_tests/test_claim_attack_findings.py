@@ -13,7 +13,7 @@ test_claim_attack_corpus.py and test_claim_page_module.py.
 These tests state the attack, not the remedy: they pass when the attack is refused. The
 attacks on the calculation itself (a value not from the data, an unstated filter or window,
 a near copy as the second calculation) are no longer refused: they are notes on the claim,
-and behavior_tests/test_claim_attack_corpus.py covers what the page then says.
+and tests/test_claim_attack_corpus.py covers what the page then says.
 """
 import pathlib
 import re

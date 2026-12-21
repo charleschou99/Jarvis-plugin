@@ -45,7 +45,9 @@ The renderer does not have to be modelled beyond two facts: a named reference sh
 character, and lines of one paragraph are joined by a space.
 
 Only Jarvis writes markup: the structure kept at the start of a line (a heading, a bullet,
-an ordered item, always printed ``1.`` so the renderer numbers it, a block quote), bold
+a block quote, an ordered item whose number is 1 or one more than the item before, printed
+``1.`` so the renderer numbers it; any other leading number is the author's text and falls
+under the digit rule, its full stop escaped so it cannot start a list), bold
 for values and labels, italics for its own words. The author can write neither bold nor
 italics, so bold and italic text on a built page come from Jarvis.
 
@@ -71,6 +73,17 @@ words, ``% ‰ ‱ °`` and currency signs; no character with a numeric value an
 ; '`` or other separator; it starts with a letter or one of those signs; and every word
 with letters has at least one letter that does not look like 0 or 1 (``O o О о Ο ο``, ``l
 I ı ι ӏ``, ``Ø``). A scale word in a unit (``million users``) is a note, not a refusal.
+When the author wrote the recorded unit right after the value (after at most one space,
+case ignored) it is printed once, with the author's spacing; a unit made only of currency
+signs written right before the value is printed there instead. A value with no recorded
+unit prints bare, and the author's words after it are words.
+
+``value_altered`` is the one refusal about text next to a value, and it is a fact about the
+printed characters: with no space between them, a sign before the value, or letters that
+look like 0 or 1 against it (directly or through one separator), make the word the value
+sits in read as a different number from the one printed. A dash or sign followed by a space
+is a pause. Brackets round a value are prose. A look-alike word one space away is the note
+``digit_lookalike_next_to_value``; a scale word after a value is ``scale_word_after_value``.
 """
 import re
 import unicodedata
@@ -93,7 +106,6 @@ _ESCAPES = {
     "<": "&lt;", ">": "&gt;", "&": "&amp;", "#": "&num;", "|": "&verbar;", "$": "&dollar;",
     "^": "&Hat;", "{": "&lcub;", "}": "&rcub;", ":": "&colon;", "~": "\\~", "=": "&equals;",
 }
-_LEAD_ESCAPES = {"-": "\\-", "+": "&plus;"}
 
 
 def _clean(text):
@@ -120,17 +132,9 @@ def _clean(text):
     return "".join(out)
 
 
-def _escape(text, *, lead=False):
+def _escape(text):
     """Printed form of cleaned text: no character in it can act as markup."""
-    out = [_ESCAPES.get(char, char) for char in text]
-    if lead and text:
-        if text[0] in _LEAD_ESCAPES:
-            out[0] = _LEAD_ESCAPES[text[0]]
-        match = re.match(r"\d+([.)])", text)
-        if match:
-            index = match.end() - 1
-            out[index] = "&period;" if match.group(1) == "." else "&rpar;"
-    return "".join(out)
+    return "".join(_ESCAPES.get(char, char) for char in text)
 
 
 def _inert(text):
@@ -269,10 +273,12 @@ _LABEL = re.compile(r"(?:(\*\*|__|\*|_)Judgment(?::\1|\1:)|Judgment:)[ \t]*")
 _SIGNS = frozenset("+\u2212\u00b1\u2213\ufe62\ufe63\uff0b\uff0d")
 
 
-def _structure(line):
-    """(markdown prefix, is heading, body) for one source line."""
+def _structure(line, last_ordered=None):
+    """(markdown prefix, is heading, body, ordered number) for one source line. An ordered
+    item counts as structure only when its number is 1 or one more than the item before
+    (``last_ordered``); any other number is the author's text and falls under the digit rule."""
     rest = line.lstrip(" \t")
-    parts, heading = [], False
+    parts, heading, ordered = [], False, None
     while True:
         match = _HEADING.match(rest)
         if match:
@@ -284,9 +290,14 @@ def _structure(line):
         if not match:
             break
         token = match.group(0)
+        if token[0].isdigit():
+            value = int(re.match(r"\d+", token).group(0))
+            if value != 1 and (last_ordered is None or value != last_ordered + 1):
+                break
+            ordered = value
         parts.append("> " if token[0] == ">" else "- " if token[0] in "-*+" else "1. ")
         rest = rest[match.end():]
-    return "".join(parts), heading, rest
+    return "".join(parts), heading, rest, ordered
 
 
 def _format_value(view):
@@ -296,12 +307,54 @@ def _format_value(view):
     return str(value)
 
 
-def _value_text(view):
-    """(visible, markdown) of a value with its unit; the value is printed as recorded."""
+def _value_text(view, joint=" ", before=False):
+    """(visible, markdown) of a value with its unit; the value is printed as recorded. The
+    unit follows after ``joint``, or comes first when ``before`` (a currency sign the author
+    wrote in front of the value)."""
     number = _clean(_format_value(view))
     unit = unicodedata.normalize("NFKC", view.get("unit") or "")
-    visible = number + (" " + unit if unit else "")
+    if not unit:
+        visible = number
+    elif before:
+        visible = unit + number
+    else:
+        visible = number + joint + unit
     return visible, _escape(visible)
+
+
+def _unit_after(view, text):
+    """Length of the author's own copy of the recorded unit at the start of ``text`` (after
+    at most one space), and the space; (0, " ") when the author did not write it."""
+    unit = unicodedata.normalize("NFKC", view.get("unit") or "")
+    if not unit:
+        return 0, " "
+    for joint in ("", " "):
+        size = len(joint) + len(unit)
+        written = unicodedata.normalize("NFKC", text[:size])
+        boundary = text[size:size + 1]
+        if (len(text) >= size and written.casefold() == (joint + unit).casefold()
+                and not (boundary.isalnum() or boundary == "_")):
+            return size, joint
+    return 0, " "
+
+
+def _unit_before(view, text):
+    """True when ``text`` ends with the recorded unit and that unit is a currency sign."""
+    unit = unicodedata.normalize("NFKC", view.get("unit") or "")
+    return (bool(unit) and all(unicodedata.category(char) == "Sc" for char in unit)
+            and unicodedata.normalize("NFKC", text[-len(unit):]) == unit)
+
+
+def _lead(md):
+    """Escape a mark that would start a block at the beginning of a line's text."""
+    if md[:1] == "-":
+        return "\\-" + md[1:]
+    if md[:1] == "+":
+        return "&plus;" + md[1:]
+    match = re.match(r"\d+([.)])", md)
+    if match:
+        return md[:match.end() - 1] + ("&period;" if match.group(1) == "." else "&rpar;") + md[match.end():]
+    return md
 
 
 # --------------------------------------------------------------------- the build
@@ -342,9 +395,15 @@ def build(source, claims, *, require="recalculated"):
     if lines and lines[-1] == "":
         lines.pop()
     findings, first_use, page_notes, typed = [], {}, {}, []
-    parsed = []
+    parsed, last_ordered, previous_blank = [], None, True
     for number, line in enumerate(lines, 1):
-        parsed.append(_parse_line(number, line, view_of, findings, first_use, typed))
+        info = _parse_line(number, line, view_of, findings, first_use, typed, last_ordered)
+        parsed.append(info)
+        if info["ordered"] is not None:
+            last_ordered = info["ordered"]
+        elif info["heading"] or (not line.strip() == "" and not info["structured"] and previous_blank):
+            last_ordered = None
+        previous_blank = not line.strip()
     _check_digits(parsed, view_of, findings, page_notes)
     used = _check_claims(first_use, view_of, findings, require)
     notes = {item["claim_id"]: list(item["view"].get("notes") or []) + page_notes.get(item["claim_id"], [])
@@ -358,11 +417,11 @@ def build(source, claims, *, require="recalculated"):
     return result
 
 
-def _parse_line(number, line, view_of, findings, first_use, typed):
+def _parse_line(number, line, view_of, findings, first_use, typed, last_ordered=None):
     """Split a source line into Jarvis-placed and author pieces, with line findings."""
-    prefix, heading, body = _structure(line)
+    prefix, heading, body, ordered = _structure(line, last_ordered)
     info = {"number": number, "prefix": prefix, "heading": heading, "blank": not line.strip(),
-            "structured": bool(prefix), "segments": []}
+            "structured": bool(prefix), "segments": [], "ordered": ordered}
     if info["blank"]:
         return info
     markers = list(_MARKER.finditer(body))
@@ -384,7 +443,12 @@ def _parse_line(number, line, view_of, findings, first_use, typed):
     for match in markers:
         if match.start() < position:
             continue
-        _author(segments, body[position:match.start()])
+        preceding = body[position:match.start()]
+        view = view_of(match.group(2)) if match.group(2) is not None else None
+        unit_first = bool(view and view["kind"] == "computed" and _unit_before(view, preceding))
+        if unit_first:
+            preceding = preceding[:-len(unicodedata.normalize("NFKC", view.get("unit")))]
+        _author(segments, preceding)
         position = match.end()
         if match.group(1) is not None:
             text = _clean(match.group(1))
@@ -407,9 +471,10 @@ def _parse_line(number, line, view_of, findings, first_use, typed):
                                         "Only a calculated value can be printed with {{ }}.", number))
                 segments.append({"kind": "cite", "visible": "[?]", "md": "&lsqb;?&rsqb;"})
                 continue
-            visible, md = _value_text(view)
-            segments.append({"kind": "value", "visible": visible, "md": md, "claim_id": claim_id,
-                             "unitless": not view.get("unit")})
+            size, joint = (0, " ") if unit_first else _unit_after(view, body[position:])
+            position += size
+            visible, md = _value_text(view, joint, unit_first)
+            segments.append({"kind": "value", "visible": visible, "md": md, "claim_id": claim_id})
         else:
             label = _clean(claim_id)
             segments.append({"kind": "cite", "visible": f"[{label}]", "md": f"&lsqb;{_escape(label)}&rsqb;",
@@ -427,7 +492,7 @@ def _parse_line(number, line, view_of, findings, first_use, typed):
         if segment["kind"] not in ("text", "typed"):
             break
         segment["visible"] = segment["visible"].lstrip(" ")
-        segment["md"] = _escape(segment["visible"], lead=True)
+        segment["md"] = _escape(segment["visible"])
         if segment["visible"]:
             break
     shown = "".join(s["visible"] for s in segments if s["kind"] in ("text", "typed"))
@@ -543,33 +608,43 @@ def _in_order(tokens, excerpts):
     return fits(0, positions)
 
 
+def _is_sign(char):
+    return char in _SIGNS or char == "-" or unicodedata.category(char) == "Pd"
+
+
+_GLUE = "[.,'\u2019\u00b7_]?"
+_WORD = "[^\\s.,;:!?()\\[\\]\u201c\u201d\"]+"
+
+
 def _check_values(chars, owners, pieces, findings, page_notes):
-    """A sign written before a value, brackets round a value with no unit and a word that
-    reads as digits next to a value change the number a reader sees (``value_altered``). A
-    scale word after a value is a note on the claim."""
-    for index, piece in enumerate(pieces):
+    """One fact about what a reader sees, checked on the printed characters: the word a
+    printed value sits in, with no space around it, reads as a different number from the
+    one Jarvis printed (``value_altered``). That is a sign glued in front (a reader sees
+    -17 where 17 was recorded) or letters that look like 0 or 1 glued to it directly or by
+    one separator (17,ооо). A dash or sign with a space after it is a pause, not a sign.
+    Notes, never refusals: a scale word after the value, a look-alike word one space away."""
+    for piece in pieces:
         if piece["kind"] != "value":
             continue
-        before = "".join(chars[:piece["start"]]).rstrip(" ")
+        before = "".join(chars[:piece["start"]])
         after = "".join(chars[piece["end"]:])
         problem = None
-        if before and before[-1] in _SIGNS | {"-"} or (before and unicodedata.category(before[-1]) == "Pd"):
-            ahead = before[:-1]
-            if not ahead or ahead[-1] == " " or unicodedata.category(ahead[-1]) == "Ps":
-                problem = "a sign written before it"
-        if problem is None and piece["unitless"] and before.endswith("(") and after.lstrip(" ").startswith(")"):
-            problem = "brackets round a value with no unit, which reads as a negative number"
-        if problem is None:
-            next_word = re.match(r"([ .,'\u2019]*)([^\s.,;:!?()]*)", after)
-            prev_word = re.search(r"([^\s.,;:!?()]*)([ .,'\u2019]*)$", "".join(chars[:piece["start"]]))
-            for joint, word in ((next_word.group(1), next_word.group(2)), (prev_word.group(2), prev_word.group(1))):
-                if word and _reads_as_digits(word) and (len(word) > 1 or " " not in joint):
-                    problem = "a word next to it that reads as digits"
+        if before and _is_sign(before[-1]) and (
+                len(before) == 1 or before[-2] == " " or unicodedata.category(before[-2]) in ("Ps", "Pi")):
+            problem = "a sign written right before it"
+        glued = [re.match(_GLUE + "(" + _WORD + ")", after), re.search("(" + _WORD + ")" + _GLUE + "$", before)]
+        if problem is None and any(match and _reads_as_digits(match.group(1)) for match in glued):
+            problem = "letters that look like digits written right against it"
         if problem:
             findings.append(finding("value_altered", piece["claim_id"],
-                                    f"Text next to a printed value changes the number a reader sees: {problem}.",
+                                    f"Text touching a printed value changes the number a reader sees: {problem}.",
                                     piece["line"]))
-        elif _scale_word(after):
+            continue
+        spaced = [re.match(" (" + _WORD + ")", after), re.search("(" + _WORD + ") $", before)]
+        if any(match and len(match.group(1)) > 1 and _reads_as_digits(match.group(1)) for match in spaced):
+            page_notes.setdefault(piece["claim_id"], []).append({"note": "digit_lookalike_next_to_value",
+                                                                 "line": piece["line"]})
+        if _scale_word(after):
             page_notes.setdefault(piece["claim_id"], []).append({"note": "scale_word_after_value",
                                                                  "line": piece["line"]})
 
@@ -691,6 +766,8 @@ NOTE_WORDS = {
     "scale_word_after_value": "A word that changes the size of a number, such as million or percent, is written "
                               "next to this value. The value itself is as calculated.",
     "quote_order_differs": "A sentence gives the quoted numbers in a different order from the source.",
+    "digit_lookalike_next_to_value": "Next to this value is a word made of letters that look like 0 or 1, "
+                                     "which can read as more digits.",
 }
 
 _GRADE_WORDS = {
@@ -810,7 +887,7 @@ def _render(parsed, used, notes, standing):
             previous = segments[index - 1]["visible"][-1:] if index else ""
             following = segments[index + 1]["visible"][:1] if index + 1 < len(segments) else ""
             out.append(_segment_md(previous, segment, following))
-        body.append((info["prefix"] + "".join(out)).rstrip(" "))
+        body.append((info["prefix"] + _lead("".join(out))).rstrip(" "))
     receipts = [_receipt_line(item, notes[item["claim_id"]]) for item in used]
     page = (_banner(standing, used) + "\n\n" + "\n".join(body).strip("\n") + "\n\n## *Receipts*\n\n"
             + _italic(LEGEND) + "\n\n" + "\n".join(receipts) + "\n")

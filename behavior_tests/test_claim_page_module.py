@@ -150,7 +150,7 @@ class HonestPages(unittest.TestCase):
                        "In brackets with its unit ({{share}}).",
                        "**Judgment:** it will grow. [[outlook]]",
                        "*Judgment:* it will grow. [[outlook]]",
-                       "1. first {{count}}\n2. second {{count}}\n7. seventh {{count}}",
+                       "1. first {{count}}\n2. second {{count}}\n\n3. third {{count}}",
                        "A name with digits, {{\"B2B\"}} and {{\"COVID-19\"}}, beside {{count}}.",
                        "## Results for {{\"2031\"}}\n\nThe value is {{count}}.",
                        "A true zero is fine: {{count}} with &amp; and a code `span`.",
@@ -207,8 +207,8 @@ class HostileText(unittest.TestCase):
                 self.assertRefused(source, "hand_typed_number")
 
     def test_text_that_changes_how_a_value_reads(self):
-        for source in ("Value -{{count}}.", "Value \u2212 {{count}}.", "Value ({{count}}).",
-                       "Value {{count}} OOO.", "Value {{count}},\u043e\u043e\u043e.", "Value lO {{count}}."):
+        for source in ("Value -{{count}}.", "Value \u2212{{count}}.", "Value (-{{count}}).", "-{{share}} now.",
+                       "Value {{count}}OOO.", "Value {{count}},\u043e\u043e\u043e.", "Value lO{{count}}."):
             with self.subTest(source=source):
                 self.assertRefused(source, "value_altered")
 
@@ -227,6 +227,71 @@ class HostileText(unittest.TestCase):
     def test_the_receipts_heading_is_reserved(self):
         self.assertRefused("## Receipts", "reserved_heading")
         self.assertRefused("## R e c e i p t s:", "reserved_heading")
+
+
+class CoordinatorFollowUp(unittest.TestCase):
+    """Honest prose from the follow-up: the unit once, brackets, a dash as a pause, and a
+    line that starts with a number and a full stop."""
+
+    def claims(self):
+        return dict(standard_claims(), mean=computed("mean", 11.46, unit="days", decimals=1),
+                    pct=computed("pct", 12.5, unit="%"), total=computed("total", 300, unit="$"),
+                    eur=computed("eur", 40, unit="EUR"))
+
+    def built(self, source):
+        result = page.build(source, self.claims())
+        self.assertEqual(result["findings"], [], source)
+        return reader_lines(body_of(result["markdown"])[1])
+
+    def test_a_unit_the_author_wrote_after_the_value_is_printed_once(self):
+        self.assertEqual(self.built("It is {{mean}} days."), ["It is 11.5 days."])
+        self.assertEqual(self.built("It is {{mean}} Days long."), ["It is 11.5 days long."])
+        self.assertEqual(self.built("It is ({{share}} users) now."), ["It is (0.5 users) now."])
+        self.assertEqual(self.built("It is {{pct}}%."), ["It is 12.5%."])
+        self.assertEqual(self.built("It is {{pct}} %."), ["It is 12.5 %."])
+        self.assertEqual(self.built("It is {{mean}} daysofweek."), ["It is 11.5 days daysofweek."])
+        self.assertEqual(self.built("It is {{count}} days."), ["It is 17 days."])
+
+    def test_a_currency_sign_before_a_value_whose_unit_it_is(self):
+        self.assertEqual(self.built("It cost ${{total}} in all."), ["It cost $300 in all."])
+        self.assertEqual(self.built("It cost {{total}} in all."), ["It cost 300 $ in all."])
+        self.assertEqual(self.built("It cost ${{eur}} in all."), ["It cost $40 EUR in all."])
+
+    def test_brackets_round_a_value_build(self):
+        for source in ("The count ({{count}}) was high.", "The share ({{share}}) was high.",
+                       "The share ({{share}} users) was high."):
+            with self.subTest(source=source):
+                self.built(source)
+
+    def test_a_dash_used_as_a_pause_builds(self):
+        for source in ("Revenue \u2013 {{count}}.", "Revenue - {{count}}.", "Revenue \u2014 {{share}}, then more.",
+                       "Rose by {{count}} - a record.", "COVID-{{count}} wave."):
+            with self.subTest(source=source):
+                self.built(source)
+
+    def test_a_number_and_full_stop_at_the_start_is_the_authors(self):
+        result = page.build("2019. A long year for {{count}}.", self.claims())
+        self.assertEqual([(item["reason"], item["line"]) for item in result["findings"]], [("hand_typed_number", 1)])
+        self.assertEqual(self.built('{{"2019"}}. A long year for {{count}}.'), ["2019. A long year for 17."])
+        markdown = page.build('{{"2019"}}. A long year for {{count}}.', self.claims())["markdown"]
+        self.assertTrue(body_of(markdown)[1].lstrip("\n").startswith("2019&period;"))
+        broken = page.build("1. one {{count}}\n3. three {{count}}", self.claims())
+        self.assertEqual([(item["reason"], item["line"]) for item in broken["findings"]], [("hand_typed_number", 2)])
+        self.assertEqual(page.build("1. one {{count}}\n2. two {{count}}\n\n# Next\n\n1. again {{count}}",
+                                    self.claims())["findings"], [])
+        self.assertEqual(reasons(page.build("# Next\n\n2. second {{count}}", self.claims())), {"hand_typed_number"})
+
+    def test_a_lookalike_word_one_space_away_is_a_note(self):
+        result = page.build("Value {{count}} OOO.", self.claims())
+        self.assertEqual(result["findings"], [])
+        self.assertEqual([note["note"] for note in result["claims"][0]["notes"]], ["digit_lookalike_next_to_value"])
+
+    def test_the_banner_comes_first_and_the_receipts_heading_is_marked(self):
+        markdown = page.build("Value {{count}}.", self.claims())["markdown"]
+        lines = markdown.split("\n")
+        self.assertTrue(lines[0].startswith(">"))
+        headings = [line for line in lines if line.startswith("## ") and "Receipts" in line]
+        self.assertEqual(len(headings), 1)
 
 
 class Units(unittest.TestCase):
@@ -341,7 +406,7 @@ FRAGMENTS = (
     "\u0301", "\u20e3", "\u200b", "\u2060", "\u00a0", "\u2009", "\u202e", "\u043e", "O", "l", "\uff17", "\u00b2",
     "\u00b9", "\u0663", "\u4e09", "\u2469", "\u00bd", "\n", "-", "\u2212", ",", ".", " ", "_", "~~", "$", ":one:",
     "(", ")", "[x](y)", "1", "45", "0.05", "2031", "7", "7,5", "000", "Judgment:", "# ", "> ", "1. ", "\t",
-    "million", "%", "\\.", "&#8203;", '{{count}} {{"000"}}', '{{count}}\n{{"000"}}', '{{"2019"}} {{"000"}}')
+    "million", "%", "\\.", "&#8203;", '{{count}} {{"000"}}', '{{count}}\n{{"000"}}', '{{"2019"}} {{"000"}}', "users", " users", "contracts", "2019. ", "3. ", "2. ")
 
 
 def random_page(rng):

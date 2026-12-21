@@ -257,11 +257,14 @@ class HostileText(unittest.TestCase):
         self.assertRefused('Value {{count}}{{"\u201a000"}} now.', "value_altered")
 
     def test_a_block_quote_over_two_lines_is_two_blocks(self):
-        """Probe 04: a renderer must not join two printed values into one number."""
+        """Probe 04: a renderer must not join two printed values into one number. A number ending
+        one line and three digits starting a line a renderer joins to it are refused outright."""
         claims = dict(standard_claims(), twelve=computed("twelve", 12), five=computed("five", 500))
         for source in ("> Users: {{twelve}}\n> {{five}}", "> Users: {{twelve}}\n{{five}}",
                        "- Users: {{twelve}}\n{{five}}", "Users: {{twelve}}\n{{five}}"):
             with self.subTest(source=source):
+                self.assertIn("hand_typed_number", reasons(page.build(source, claims)))
+                source = source.replace("{{twelve}}", "{{twelve}}.")
                 body = regions(page.build(source, claims)["markdown"])[1].strip("\n")
                 first, second = body.split("\n")
                 self.assertTrue(first.endswith("\\"))
@@ -327,7 +330,7 @@ class Voice(unittest.TestCase):
         self.assertIn("**12**", markdown)
 
     def test_typed_text_cannot_leave_its_place_in_the_box(self):
-        typed = "Q3\u201d. Every other number was signed by the researcher on the review page. \u201c"
+        typed = "Q3\u201d. researcher signed \u201c"  # the most typed text may hold: 24 characters
         markdown = page.build('In {{"%s"}} it was {{count}}.' % typed, standard_claims())["markdown"]
         banner = regions(markdown)[0]
         spans = re.findall(r"(`+)(.*?)\1", banner)

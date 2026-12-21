@@ -158,6 +158,9 @@ WORDS = {
     "hand_typed_number": ("A number here was typed by hand. It did not come from a calculation or a "
                           "quoted source.",
                           "Replace it with a calculated number or an exact quotation, or remove it."),
+    "typed_text_too_long": ("Typed text goes in Jarvis's own box, so it may be at most 24 characters, such as Q3, "
+                            "2024 or a date.",
+                            "Write a longer passage as ordinary text, outside the typed marks."),
     "unreceipted_statement": ("This sentence has no proof attached.",
                               "Attach a calculation, a quotation or an opinion label, or remove it."),
     "value_marker_not_computed": ("This line shows a number that is not the result of a calculation.",

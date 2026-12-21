@@ -53,8 +53,11 @@ What a reader sees as one block
 -------------------------------
 Every source line is printed on a line of its own: a line that a renderer would join to the
 one before it (a block quote continued over two lines, a lazy list or quote continuation, two
-plain lines) ends with a hard line break (``\\``). A renderer that does not know hard
-breaks shows the backslash, which still keeps the two numbers apart. Ordered items are printed as bullets: a renderer never numbers anything on
+plain lines) ends with a hard line break (``\\``). Numbers are still read as if the two
+lines were one, joined by a plain space (a renderer that drops the break, or a narrow column
+that wraps, shows them so): a number ending one line and three digits starting the next are
+one number across two pieces, ``hand_typed_number``. Typed text (``{{"text"}}``) is at most
+24 characters after cleaning (``typed_text_too_long``): it is listed in Jarvis's box. Ordered items are printed as bullets: a renderer never numbers anything on
 a page Jarvis built. An ordered item counts as structure only when its number is 1 or one
 more than the item before; any other leading number is the author's text.
 
@@ -129,6 +132,11 @@ _ESCAPES = {
     "<": "&lt;", ">": "&gt;", "&": "&amp;", "#": "&num;", "|": "&verbar;", "$": "&dollar;",
     "^": "&Hat;", "{": "&lcub;", "}": "&rcub;", ":": "&colon;", "~": "\\~", "=": "&equals;",
 }
+
+
+# Typed text is for short things Jarvis cannot check (Q3, 2024, ISO 9001, a date). It is listed
+# inside Jarvis's box, so a longer passage, which could read as Jarvis's own sentence, is refused.
+TYPED_MAX = 24
 
 
 def _clean(text):
@@ -583,6 +591,10 @@ def _parse_line(number, line, view_of, findings, first_use, typed, last_ordered=
         position = match.end()
         if match.group(1) is not None:
             text = _clean(match.group(1))
+            if len(text) > TYPED_MAX:
+                findings.append(finding("typed_text_too_long", None, f"Typed text is limited to {TYPED_MAX} "
+                                        f"characters, because Jarvis lists it in its own box: {text[:TYPED_MAX]}…",
+                                        number))
             segments.append({"kind": "typed", "visible": text, "md": _escape(text)})
             if text.strip():
                 typed.append({"text": text, "line": number})
@@ -711,6 +723,7 @@ def _check_digits(parsed, view_of, findings, page_notes, typed):
             if (all(pieces[owners[i]]["kind"] == "text" for i in range(match.start(), match.end()))
                     and _numeric_shortcode(match.group(1))):
                 report(None, match.group(0))
+        info["seen"] = text
         for piece in pieces:
             if piece["kind"] != "value":
                 continue
@@ -726,7 +739,25 @@ def _check_digits(parsed, view_of, findings, page_notes, typed):
             if not _in_order(covered, [numbers for _, numbers, _ in excerpts]):
                 for claim_id, _, _ in excerpts:
                     page_notes.setdefault(claim_id, []).append({"note": "quote_order_differs", "line": number})
+    _check_joins(parsed, findings)
     return restated
+
+
+def _check_joins(parsed, findings):
+    """Two lines a renderer would join (printed with a hard break between them) are read as
+    one text with a plain space at the join: a renderer without hard breaks shows them on
+    one line, and a narrow column wraps "12 500" the same way. A number that reaches across
+    the join ("12" ending one line, "500" starting the next) spans two pieces and is refused."""
+    for info, following in zip(parsed, parsed[1:]):
+        if info["blank"] or following["blank"] or not _continues(info, following):
+            continue
+        left, right = info.get("seen", ""), following.get("seen", "")
+        joined = left + " " + right
+        for start, end in numbers_seen(joined):
+            if start < len(left) < end:
+                findings.append(finding("hand_typed_number", None, "A number at the end of this line and digits "
+                                        "at the start of the next read as one number, because a reader may see "
+                                        f"the two lines as one: {joined[start:end]}", info["number"]))
 
 
 def _value_notes(text, piece, number, page_notes):

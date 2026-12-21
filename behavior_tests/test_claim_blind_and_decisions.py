@@ -309,5 +309,46 @@ class ExcerptBoundaryTests(ClaimTestCase):
         self.refused("Enrolment reached 1 500 patients.\n", "Enrolment reached 1")
 
 
+
+class JoinedLinesAndTypedText(unittest.TestCase):
+    """Two coordinator rulings after the third attack: lines a renderer joins are read as one
+    text, and typed text is short."""
+
+    def build(self, source):
+        from kit import page
+        from test_claim_page_module import computed
+        claims = {"twelve": computed("twelve", 12), "five": computed("five", 500), "users": computed("users", 12)}
+        return page.build(source, claims)
+
+    def reasons(self, source):
+        return {item["reason"] for item in self.build(source)["findings"]}
+
+    def test_a_number_across_a_joined_line_is_refused(self):
+        for source in ("Users: {{twelve}}\n{{five}} in total.", "> Users: {{twelve}}\n> {{five}} in total.",
+                       "> Users: {{twelve}}\n{{five}} in total.", "- Users: {{twelve}}\n  {{five}} in total.",
+                       'In {{"2023"}}\n{{five}} users came.'):
+            with self.subTest(source=source):
+                self.assertIn("hand_typed_number", self.reasons(source))
+
+    def test_lines_that_do_not_read_as_one_number_still_build(self):
+        for source in ("Users: {{twelve}}\n\n{{five}} in total.", "Users: {{twelve}}.\n{{five}} in total.",
+                       "Users: {{twelve}}\nIn total {{five}}.", "Users: {{twelve}}\n- {{five}} in total.",
+                       "# Users {{twelve}}\n{{five}} in total."):
+            with self.subTest(source=source):
+                built = self.build(source)
+                self.assertEqual(built["findings"], [])
+
+    def test_the_hard_break_stays_in_the_output(self):
+        self.assertIn("**12**.\\\n**500** in total.", self.build("Users: {{twelve}}.\n{{five}} in total.")["markdown"])
+
+    def test_typed_text_is_at_most_24_characters(self):
+        self.assertEqual(self.build('{{"ISO 9001"}} applies to {{twelve}} sites.')["findings"], [])
+        self.assertEqual(self.build('In {{"%s"}} we had {{twelve}}.' % ("x" * 24))["findings"], [])
+        typed = "\u201d. Every other number was signed by a person. \u201c"
+        self.assertEqual(self.reasons('We counted {{twelve}}, {{"%s"}}.' % typed), {"typed_text_too_long"})
+        self.assertEqual(self.reasons('In {{"%s"}} we had {{twelve}}.' % ("x" * 25)), {"typed_text_too_long"})
+        self.assertIn("typed_text_too_long", plain_words.WORDS)
+
+
 if __name__ == "__main__":
     unittest.main()

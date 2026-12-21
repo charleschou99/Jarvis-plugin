@@ -128,7 +128,10 @@ What Jarvis can back up, and who said what
    value as recorded with its unit, so do not type the unit again unless you want it right
    after the number. [[label]] cites a quotation or an opinion. Any other digits must be
    either inside the quotation cited on that line or written as {{"text"}}, which the page
-   lists as typed by the assistant and not checked. Jarvis checks numbers written as digits,
+   lists as typed by the assistant and not checked. Typed text is for short things such as
+   Q3, 2024, ISO 9001 or a date, at most 24 characters; write a longer passage as ordinary
+   text. A line that ends with a number cannot be followed by a line that starts with three
+   digits: a reader may see them as one number. Jarvis checks numbers written as digits,
    not what the words say. Check with jarvis_check_document and read its plain_words back.
    Build with jarvis_build_document only when nothing is left. The page opens with a box
    saying how far its numbers were checked and by whom.

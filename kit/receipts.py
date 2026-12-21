@@ -1100,15 +1100,12 @@ def regenerate(state, claim_id):
     return {"claim_id": claim_id, "identical": identical, "findings": findings, "grade": grade(state, claim_id)}
 
 
-# What a blind check prints in place of a value that is still hidden: fixed, so that nothing
-# the page builder finds or notes can depend on the value.
-_STAND_IN = {"number": 0, "text": "hidden"}
-
-
 def _view(state, claim_id, blind=False):
     """What ``kit/page.py`` needs about one claim: its standing plus the fields a receipt
     line prints. None for a claim that was never recorded. With ``blind``, a value that is
-    still hidden (``value_hidden``) is replaced by a fixed stand-in."""
+    still hidden (``value_hidden``) is ``page.KEPT_BACK``: no value at all, the same for every
+    hidden value, so nothing the page builder finds, notes or prints can depend on it, and
+    the page cannot format it."""
     try:
         record = claim(state, claim_id)
     except Refused:
@@ -1117,7 +1114,7 @@ def _view(state, claim_id, blind=False):
     if record["kind"] == "computed":
         value = record["value"]
         if blind and value_hidden(state, claim_id):
-            value = _STAND_IN["text" if isinstance(value, str) else "number"]
+            value = page.KEPT_BACK
         view.update(value=value, unit=record["unit"], decimals=record["decimals"],
                     description=record["definition"])
     elif record["kind"] == "sourced":
@@ -1147,8 +1144,9 @@ def check_document(state, source, *, require="recalculated", blind=True):
     Returns ``{"buildable": bool, "findings": [...], "standing": {"grade", "by_person",
     "typed", "notes"}, "claims": [...]}``. Findings carry the 1-based ``line``; a claim's
     problems carry the line of its first use, and a judgment's dependencies are checked
-    too. ``blind`` (the default; it needs ``require`` recalculated or signed) checks every
-    value that is still hidden as a fixed stand-in, so no finding can show or depend on it.
+    too. ``blind`` (the default; it needs ``require`` recalculated or signed) treats every
+    value that is still hidden as kept back (``page.KEPT_BACK``), so no finding can show or
+    depend on it.
     Raises ``Refused("invalid_option")`` for an unknown ``require`` (one of
     ``MINIMUM_GRADES``) or a source that is not text.
     """

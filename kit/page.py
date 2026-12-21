@@ -10,11 +10,17 @@ receipt line prints::
     {"claim_id": str, "kind": "computed" | "sourced" | "judgment", "grade": str,
      "facts": [...], "notes": [...], "problems": [...],      # as standing() returns them
      # computed
-     "value": number | str, "unit": str | None, "decimals": int | None, "description": str,
+     "value": number | str | KEPT_BACK, "unit": str | None, "decimals": int | None, "description": str,
      # sourced
      "excerpt": str, "origin": str,                          # origin: where it is said to come from
      # judgment
      "reasoning": str, "depends_on": [claim_id, ...]}
+
+A value Jarvis keeps back (no second calculation sent yet) arrives as ``KEPT_BACK``, never
+as a stand-in number. It cannot be formatted (``_format_value`` raises). In the body it is
+printed as these fixed words and refused by its grade (it has no second calculation, so it is
+below recalculated, the least a check that keeps values back accepts); a receipt line says
+"kept back until a second calculation is sent" in Jarvis's words.
 
 Printing: what is shown is what was recorded or typed, made inert
 ------------------------------------------------------------------
@@ -414,6 +420,33 @@ def _structure(line, last_ordered=None):
     return "".join(parts), heading, rest, ordered
 
 
+class _KeptBack:
+    """The one value a view holds for a number Jarvis is keeping back until a second
+    calculation is sent. It has no digits and cannot be formatted: any attempt to print it
+    as a value raises, so no later change can print a stand-in by accident."""
+
+    __slots__ = ()
+
+    def _refuse(self, *_):
+        raise TypeError("a kept-back value cannot be printed; print KEPT_BACK_WORDS instead")
+
+    __str__ = __format__ = __int__ = __float__ = __index__ = _refuse
+
+    def __repr__(self):
+        return "KEPT_BACK"
+
+    def __reduce__(self):
+        return "KEPT_BACK"
+
+
+KEPT_BACK = _KeptBack()
+KEPT_BACK_WORDS = "kept back until a second calculation is sent"
+
+
+def kept_back(view):
+    return bool(view) and view.get("value") is KEPT_BACK
+
+
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -422,6 +455,8 @@ def _format_value(view, signed=False):
     """The value exactly as recorded, with the recorded decimals; ``signed`` adds a ``+`` to a
     positive number (``{{+id}}``)."""
     value, decimals = view.get("value"), view.get("decimals")
+    if value is KEPT_BACK:
+        raise TypeError("a kept-back value cannot be printed; print KEPT_BACK_WORDS instead")
     if _is_number(value):
         sign = "+" if signed else ""
         if isinstance(decimals, int):
@@ -611,6 +646,10 @@ def _parse_line(number, line, view_of, findings, first_use, typed, last_ordered=
                 findings.append(finding("value_marker_not_computed", claim_id,
                                         "Only a calculated value can be printed with {{ }}.", number))
                 segments.append({"kind": "cite", "visible": "[?]", "md": "&lsqb;?&rsqb;"})
+                continue
+            if kept_back(view):  # refused by grade (a kept-back value has no second calculation)
+                segments.append({"kind": "kept", "visible": "[" + KEPT_BACK_WORDS + "]",
+                                 "md": _italic("[" + KEPT_BACK_WORDS + "]")})
                 continue
             size, joint = (0, " ") if unit_first else _unit_after(view, body[position:])
             position += size
@@ -1095,10 +1134,13 @@ def _receipt_line(item, notes, view_of, leaned=False):
     if leaned:
         head += " " + _italic("Not printed in the text; an opinion leans on it.")
     parts = []
-    if item["kind"] == "computed":
+    if item["kind"] == "computed" and kept_back(view):
+        value = _italic(KEPT_BACK_WORDS)
+    elif item["kind"] == "computed":
         _, value_parts = _value_piece(view, " ")
         value = "".join(f"**{_escape(text)}**" if kind == "num" else _escape(text)
                         for kind, text in value_parts if kind != "unit")
+    if item["kind"] == "computed":
         parts.append(f"{_italic('Calculated value')} {value}"
                      + (f", {_italic('unit as the assistant gave it')} {_verbatim(view.get('unit'))}"
                         if view.get("unit") else "")

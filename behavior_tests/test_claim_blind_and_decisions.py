@@ -6,6 +6,7 @@ fixture and loopback review pages.
 """
 from hashlib import sha256
 import json
+import re
 import pathlib
 import sys
 import unittest
@@ -107,6 +108,75 @@ class HiddenValueTests(_Constants):
         self.assertEqual([item["reason"] for item in rerun["findings"]], ["script_failed"])
         self.assertNotIn("150", json.dumps(rerun))
         self.assertTrue(receipts.value_hidden(self.state, "secret"))
+
+
+def without_program_literals(result):
+    """``result`` without the program's own literals that a note quotes (``literal``, ``value``):
+    the constant scripts here write the value into the program, which the assistant wrote."""
+    text = json.dumps(result)
+    return json.loads(re.sub(r'"literal": "[^"]*", "value": [0-9.]+', '"literal": "L", "value": "L"', text))
+
+
+class KeptBackTests(_Constants):
+    """A value Jarvis keeps back reaches the page as kept back, never as a stand-in number."""
+
+    LEANING = "# Desk note\n\nJudgment: demand is strong. [[strong]]\n"
+
+    def lean_on(self, claim_id, value):
+        self.constant(claim_id, value)
+        receipts.record_judgment(self.state, "strong", rationale="The total shows strong demand.",
+                                 depends_on=[claim_id])
+
+    def test_an_opinion_on_a_kept_back_number_says_it_is_kept_back(self):
+        """Probe 18 path: the receipt line once read "Calculated value 0" for a value of 150."""
+        self.lean_on("once", 150)
+        built = receipts.build_document(self.state, self.LEANING, blind=True)
+        line = next(item for item in built["markdown"].split("\n") if item.startswith("- **&lsqb;once"))
+        self.assertIn("*Calculated value* *kept back until a second calculation is sent*", line)
+        value_part = line.split("*Calculated value*")[1].split("*grade*")[0]
+        self.assertFalse(any(char.isdigit() for char in value_part), value_part)
+        self.assertNotIn("150", built["markdown"])
+        checked = receipts.check_document(self.state, self.LEANING)
+        self.assertNotIn("150", json.dumps(without_program_literals(checked)))
+
+    def test_the_page_is_the_same_whatever_the_kept_back_value(self):
+        pages = []
+        for value in (150, 7, 7.25):  # each program carries its literal, so each has the same note
+            with self.subTest(value=value):
+                self.state = self.state.parent / f"state_{str(value).replace('.', '_')}"
+                if hasattr(self, "read"):
+                    del self.read
+                self.lean_on("once", value)
+                built = receipts.build_document(self.state, self.LEANING, blind=True)
+                pages.append(without_program_literals((built["markdown"], built["standing"], built["claims"],
+                                                       receipts.check_document(self.state, self.LEANING))))
+        self.assertEqual(len({json.dumps(page, sort_keys=True) for page in pages}), 1)
+
+    def test_a_body_that_prints_a_kept_back_value_is_refused(self):
+        self.constant("once", 150)
+        for line in ("Total {{once}} lots.", "Total {{+once}}.", "Lots {{once}}"):
+            with self.subTest(line=line):
+                found = receipts.check_document(self.state, line + "\n")
+                self.assertFalse(found["buildable"])
+                self.assertEqual({item["reason"] for item in found["findings"]}, {"grade_below_minimum"})
+                self.assertNotIn("150", json.dumps(without_program_literals(found)))
+                with self.assertRaises(Refused):
+                    receipts.build_document(self.state, line + "\n", blind=True)
+
+    def test_the_page_cannot_format_a_kept_back_value(self):
+        from kit import page
+        view = {"value": page.KEPT_BACK, "decimals": 1, "unit": None}
+        for attempt in (lambda: page._format_value(view), lambda: page._value_piece(view), lambda: str(page.KEPT_BACK),
+                        lambda: f"{page.KEPT_BACK:.1f}", lambda: float(page.KEPT_BACK)):
+            with self.assertRaises(TypeError):
+                attempt()
+
+    def test_a_value_with_a_second_calculation_is_printed(self):
+        self.lean_on("once", 150)
+        self.second("once", 150)
+        built = receipts.build_document(self.state, self.LEANING, blind=True)
+        self.assertIn("**150**", built["markdown"])
+        self.assertNotIn("kept back until", built["markdown"])
 
 
 class ToleranceTests(_Constants):

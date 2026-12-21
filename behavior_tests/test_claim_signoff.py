@@ -291,6 +291,180 @@ class WhatIsShown(SignoffTestCase):
         self.assertEqual(caught.exception.reason, "unknown_request")
 
 
+STYLED_PAGE = ("<!doctype html><html><head><style>.fn{display:none}</style></head><body>"
+               "<p>Trial results. Mortality was unchanged.</p>"
+               "<p class=\"fn\">Mortality fell by 40 percent.</p>"
+               "<p><span style=\"font-size:0.01em\">Efficacy was 95 percent.</span></p></body></html>")
+
+
+class DecisionStanding(SignoffTestCase):
+    """How decisions combine: one function, ``decision_standing``, says who a subject rests on."""
+
+    def page_decides(self, kind, subject, decision="approved", answers=None, choices=None):
+        asked = signoff.request(self.state, kind, subject, choices=choices)
+        form = {"token": self.token(asked["url"]), "decision": decision,
+                **{"answer-" + key: value for key, value in (answers or {}).items()}}
+        status, reason, _ = self.http("POST", asked["url"], form)
+        self.assertEqual(status, 303, reason)
+        return asked
+
+    def chat_approves_dataset(self, proposal):
+        dataset_proposals.approve(self.state, proposal["proposal_id"], proposal["proposal_sha256"],
+                                  reviewer="Researcher", channel="chat")
+        signoff.record_chat(self.state, "dataset", proposal["proposal_id"], sha256=proposal["proposal_sha256"])
+
+    def standing(self, kind, subject):
+        return signoff.decision_standing(self.state, kind, subject)
+
+    def test_repeated_chat_approval_never_hides_the_person(self):  # probe 20
+        proposal = self.dataset_proposal()
+        self.chat_approves_dataset(proposal)
+        self.page_decides("dataset", proposal["proposal_id"])
+        self.chat_approves_dataset(proposal)
+        found = self.standing("dataset", proposal["proposal_id"])
+        self.assertEqual((found["rests_on"], found["channel"]), ("person", "review_page"))
+        self.assertEqual((found["person"]["decision"], found["person"]["current"]), ("approved", True))
+        self.assertIsNone(found["declined_at"])
+
+    def test_a_later_decline_by_the_person_replaces_their_approval(self):  # probe 21
+        proposal = self.dataset_proposal()
+        self.page_decides("dataset", proposal["proposal_id"])
+        self.page_decides("dataset", proposal["proposal_id"], "declined")
+        found = self.standing("dataset", proposal["proposal_id"])
+        self.assertIsNone(found["rests_on"])
+        self.assertEqual(found["person"]["decision"], "declined")
+        self.assertEqual(found["declined_at"], found["person"]["at"])
+
+    def test_a_person_decline_after_chat_approval_is_reported(self):  # probe 22
+        proposal = self.dataset_proposal()
+        self.chat_approves_dataset(proposal)
+        self.page_decides("dataset", proposal["proposal_id"], "declined")
+        found = self.standing("dataset", proposal["proposal_id"])
+        self.assertEqual((found["rests_on"], found["channel"]), ("assistant", "chat"))
+        self.assertIsNotNone(found["declined_at"])
+
+    def test_a_person_freeze_after_the_holdout_was_read_is_reported_as_after(self):  # probe 23
+        self.approved_dataset_on_page()
+        exploration.split(self.state, DATASET, training_through=TRAINING_THROUGH)
+        choices = {"claims": ["mean_dte"], "method": "mean days to expiry"}
+        stored = exploration.freeze(self.state, DATASET, choices=choices, frozen_by="Researcher", channel="chat")
+        signoff.record_chat(self.state, "freeze", DATASET, sha256=stored["choices_sha256"])
+        read = exploration.read_partition(self.state, DATASET, "holdout", purpose="final test")
+        self.page_decides("freeze", DATASET, choices=choices)
+        found = self.standing("freeze", DATASET)
+        self.assertEqual(found["first_holdout_read_at"], read["at"])
+        self.assertIs(found["person_after_holdout_read"], True)
+        self.assertEqual((found["rests_on"], found["channel"]), ("assistant", "chat"))
+        self.assertEqual(found["person"]["decision"], "approved")
+
+    def test_a_person_freeze_before_any_holdout_read_rests_on_the_person(self):
+        self.approved_dataset_on_page()
+        exploration.split(self.state, DATASET, training_through=TRAINING_THROUGH)
+        self.page_decides("freeze", DATASET, choices={"claims": ["mean_dte"]})
+        exploration.read_partition(self.state, DATASET, "holdout", purpose="final test")
+        found = self.standing("freeze", DATASET)
+        self.assertIs(found["person_after_holdout_read"], False)
+        self.assertEqual((found["rests_on"], found["channel"]), ("person", "review_page"))
+
+    def test_resaving_the_original_file_keeps_the_persons_source_approval(self):  # probe 24
+        path, proposal = self.source_proposal("Invented bulletin.\nThe programme reached 3 regions.\n", "bulletin.txt")
+        self.page_decides("source", proposal["proposal_id"])
+        path.write_text("Invented bulletin.\nThe programme reached 3 regions.\nUpdated later.\n", encoding="utf-8")
+        found = self.standing("source", proposal["proposal_id"])
+        self.assertEqual((found["rests_on"], found["channel"]), ("person", "review_page"))
+        self.assertIs(found["person"]["current"], True)
+
+    def test_no_decision_rests_on_nobody(self):
+        proposal = self.dataset_proposal()
+        found = self.standing("dataset", proposal["proposal_id"])
+        self.assertEqual((found["rests_on"], found["person"], found["declined_at"]), (None, None, None))
+
+    def test_the_page_signs_the_attempt_the_receipt_stands_on(self):  # probe 25
+        self.approved_dataset_on_page()
+        exploration.split(self.state, DATASET, training_through=TRAINING_THROUGH)
+        self.catalog = dataset_proposals.catalog(self.state)
+        self.record_dte("mean_dte", decimals=1)
+        self.assertTrue(receipts.regenerate(self.state, "mean_dte")["identical"])
+        issued = recompute.packet(self.state, ["mean_dte"])
+        verifier = (FIXTURES / "dte_verifier.py").read_bytes()
+        for program in (verifier, verifier + b"\n# written again\n"):
+            stored = self.state / "claims" / "programs" / (sha256(program).hexdigest() + ".py")
+            stored.parent.mkdir(parents=True, exist_ok=True)
+            stored.write_bytes(program)
+            recompute.submit(self.state, issued["packet_id"], "mean_dte", stored, submitted_by="Second analyst")
+        attempts = recompute.status(self.state, "mean_dte")["attempts"]
+        self.assertEqual([item["outcome"] for item in attempts], ["agreed", "agreed"])
+        asked = signoff.request(self.state, "claim", "mean_dte")
+        _, material, _ = signoff.current_material(self.state, asked["request_id"])
+        self.assertEqual(material["second_calculation"]["sha256"], recompute.first_attempt(self.state, "mean_dte")["script_sha256"])
+        self.assertEqual(material["second_calculation"]["sha256"], attempts[0]["script_sha256"])
+
+    def test_a_styled_page_needs_the_persons_answer_that_display_is_unknown(self):  # probe 26
+        _, proposal = self.source_proposal(STYLED_PAGE, "trial.html")
+        asked = signoff.request(self.state, "source", proposal["proposal_id"])
+        _, material, _ = signoff.current_material(self.state, asked["request_id"])
+        self.assertIn(signoff.DISPLAY_UNKNOWN, [flag["flag_id"] for flag in material["flags"]])
+        _, _, page = self.http("GET", asked["url"])
+        self.assertIn('name="answer-%s"' % signoff.DISPLAY_UNKNOWN, page)
+        status, reason, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved"})
+        self.assertEqual((status, reason), (400, "unacknowledged_flag"))
+        self.assertIsNone(source_approvals.approval(self.state, proposal["proposal_id"]))
+        answer = "Compared with the page in my browser: only the first sentence shows."
+        status, _, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved",
+                                                        "answer-" + signoff.DISPLAY_UNKNOWN: answer})
+        self.assertEqual(status, 303)
+        found = self.standing("source", proposal["proposal_id"])
+        self.assertEqual(found["person"]["answers"], {signoff.DISPLAY_UNKNOWN: answer})
+
+    def test_plain_text_and_unstyled_html_raise_no_display_warning(self):
+        for text, name in (("A plain invented notice.\n", "notice.txt"),
+                           ("<html><body><p>An invented notice.</p></body></html>", "notice.html")):
+            _, proposal = self.source_proposal(text, name)
+            asked = signoff.request(self.state, "source", proposal["proposal_id"])
+            _, material, _ = signoff.current_material(self.state, asked["request_id"])
+            self.assertEqual(material["flags"], [])
+
+    def test_warnings_answered_in_chat_are_shown_and_the_person_answers_them_again(self):  # probe 50
+        path = self.work / "survey.py.txt"
+        path.write_text("x = 41\n# survey result: 41 percent agree\n", encoding="utf-8", newline="\n")
+        proposal = source_approvals.propose(self.state, path=path, locator="C:/Users/me/notes/survey.py",
+                                            proposed_by="agent")
+        flags = [flag["flag_id"] for flag in proposal["flags"]]
+        self.assertTrue(flags)
+        said = {flag_id: "Assistant: compared with the original %d." % index for index, flag_id in enumerate(flags)}
+        source_approvals.approve(self.state, proposal["proposal_id"], proposal["proposal_sha256"],
+                                 reviewer="Researcher", acknowledged_flags=said, channel="chat")
+        signoff.record_chat(self.state, "source", proposal["proposal_id"], sha256=proposal["proposal_sha256"])
+        asked = signoff.request(self.state, "source", proposal["proposal_id"])
+        _, material, _ = signoff.current_material(self.state, asked["request_id"])
+        self.assertEqual(material["assistant_answers"], said)
+        _, _, page = self.http("GET", asked["url"])
+        for flag_id, words in said.items():
+            self.assertIn(words, page)
+            self.assertIn('name="answer-%s"' % flag_id, page)
+        status, reason, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved"})
+        self.assertEqual((status, reason), (400, "unacknowledged_flag"))
+        mine = {flag_id: "Mine: this is my own note, not a source." for flag_id in flags}
+        status, _, _ = self.http("POST", asked["url"], {"token": self.token(asked["url"]), "decision": "approved",
+                                                        **{"answer-" + key: value for key, value in mine.items()}})
+        self.assertEqual(status, 303)
+        found = self.standing("source", proposal["proposal_id"])
+        self.assertEqual((found["rests_on"], found["person"]["answers"]), ("person", mine))
+
+    def test_the_page_decision_function_needs_the_live_page_handler(self):  # probe 34, not a boundary
+        proposal = self.dataset_proposal()
+        asked = signoff.request(self.state, "dataset", proposal["proposal_id"])
+        token = signoff.form_token(self.state, asked["request_id"], asked["sha256"])
+        for handler in (None, object()):
+            with self.assertRaises(Refused) as caught:
+                signoff._decide_from_page(self.state, asked["request_id"], token=token, decision="approved",
+                                          answers={}, handler=handler)
+            self.assertEqual(caught.exception.reason, "bad_token")
+        with self.assertRaises(TypeError):
+            signoff._decide_from_page(self.state, asked["request_id"], token, "approved", {})
+        self.assertIsNone(signoff.status(self.state, asked["request_id"])["decision"])
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

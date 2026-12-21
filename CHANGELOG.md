@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- A study recorded as failed no longer stops repeated lookups from reusing verified results. In 0.6.3 one failed study in a journal made every journal-wide recall, search and daily briefing verify all studies again.
 - Claim receipts, off by default. Switch on **Proof for every number** in the Claude Desktop extension's settings or the Claude Code plugin's options (elsewhere, set `JARVIS_RECEIPTS` to `1` or `true`). A document then builds only when every figure and factual sentence carries a receipt: a computed value whose calculation and inputs are pinned and which a second, separately written calculation must reproduce without seeing the first, a quotation from a saved source, or a labelled judgment. A hand-typed number, a sentence without a receipt, a changed calculation or input, or a disagreeing second check refuses the build. The researcher guide, the document format and the limits are in [Claim receipts](docs/receipts.md).
 - Every step works from the chat window, with no command line. The assistant proposes a data file from the researcher's Jarvis folder and reads out what Jarvis found; the researcher answers each warning and approves in chat, as with a research brief. Proposals are checked for a declared unique key, never-filled columns and rows shared between identifiers. Approved datasets carry `proposal_approved` evidence, which validation still refuses. Reads are journaled and refused before a split is recorded, and the part kept aside is refused until the researcher makes their choices final.
 - With the setting on, the server lists sixteen more tools (55), each result carries `plain_words`, refusals lead with plain words and end with the stable reason code, and each `jarvis_recall` finding carries `receipt_grade`. A calculation sent from chat runs only if it passes a screen that allows arithmetic on the data and nothing else; the screen is not a sandbox, and scripts given to the command line are not screened. With the setting off, tools and results are unchanged. The Claude Desktop extension now includes the feature.
+
+## 0.6.4
+
+- A study recorded as failed no longer stops repeated lookups from reusing verified results. In 0.6.3 one failed study in a journal made every journal-wide recall, search and daily briefing verify all studies again.
 
 ## 0.6.3
 

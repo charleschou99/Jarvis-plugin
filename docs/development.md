@@ -25,6 +25,7 @@ python tests/compare_versions.py --base ../jarvis-base --candidate .
 python tests/check_mcp.py . --save var/contracts.json
 python clients/claude/build_bundle.py
 python tests/check_mcp.py clients/claude/jarvis.mcpb --compare var/contracts.json
+python tests/check_bundle_reproducible.py
 python tests/check_daily_clients.py
 ```
 
@@ -141,3 +142,13 @@ For generic evidence views, return a nonnegative integer `n` and a `metrics` lis
 Off by default. With `JARVIS_RECEIPTS` set to `1` or `true` (the **Proof for every number** setting in the Claude Desktop extension and the Claude Code plugin), a document builds only when every figure and factual sentence carries a receipt: a computed value that a second, separately written calculation reproduced, a quotation from a saved source, or a labelled judgment. The assistant proposes a data file and the researcher approves it in chat. Every step is an MCP tool, so no command line is needed; `run.py` offers the same steps for developers. The researcher guide, the tools, the document format and the limits are in [Claim receipts](receipts.md).
 
 Wording for people lives in `kit/plain_words.py`: every reason code a gate can raise needs an entry there, and `behavior_tests/test_claim_plain_words.py` fails when one is missing. `kit/calc_programs.py` decides which program text the server will run when it arrives from chat; add a module or member to its allowlist only with a test in `behavior_tests/test_claim_programs.py` showing it gives no route to a file, the network or another process.
+
+## Release the Claude extension
+
+The extension file is not kept in Git. Attach it to each release.
+
+1. Check out the release commit. Its version must match `server.py`, the plugin manifests and `clients/claude/manifest.json`.
+2. Run `python clients/claude/build_bundle.py`.
+3. Run `python tests/check_bundle_reproducible.py`. It builds again and prints the SHA-256 of `clients/claude/jarvis.mcpb`. It fails if the two builds differ.
+4. Compare that SHA-256 with the `jarvis-mcpb` artifact of the CI run for the same commit. Download the artifact and hash it. The two must match.
+5. Create the GitHub release for the version. Attach `jarvis.mcpb` under that exact name, so the link `releases/latest/download/jarvis.mcpb` works. Put the SHA-256 in the release notes.

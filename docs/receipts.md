@@ -2,7 +2,7 @@
 
 ## For researchers
 
-**What it does.** Jarvis can refuse to show a number it cannot prove. With this feature on, every number and every factual sentence on a page you ask for comes with proof. A number is proven when it was calculated from your approved data and a second, separately written calculation got the same answer. A fact is proven when its exact words are in a copy of the source that you saved. If any sentence lacks proof, Jarvis lists it and does not build the page.
+**What it does.** Jarvis can refuse to show a number it cannot prove. With this feature on, every number and every factual sentence on a page you ask for comes with proof. A number is proven when it was calculated from your approved data and a second, separately written calculation got the same answer. A fact is proven when its exact words are in a copy of the source that you saved and approved. If any sentence lacks proof, Jarvis lists it and does not build the page.
 
 You do not type commands. You talk to the assistant in the chat window, and it does every step through Jarvis. You make the decisions.
 
@@ -28,7 +28,7 @@ To start, say something like: "Jarvis, I want proof for every number. Use the fi
 3. **Answer each warning in your own words, then say yes or no.** Only an explicit yes counts as approval. Asking the assistant to look at or analyse a file is not approval. Your answers are recorded with it.
 4. **Say where the working part of the data ends.** Give a date or a share of users. Jarvis keeps the rest aside, locked, for one fair final test.
 5. **Ask your questions.** For every number the assistant writes a small calculation and Jarvis runs it on your approved data. A second calculation, written separately, must get the same answer before the number counts as proven.
-6. **Save a copy of any source you want quoted.** For a fact from a paper, website or notice, save the source in your Jarvis folder as text or HTML. The assistant quotes exact words, and Jarvis checks that they are in your copy. Nothing is quoted from memory.
+6. **Save a copy of any source you want quoted, and approve it.** For a fact from a paper, website or notice, save the source in your Jarvis folder as text or HTML. The assistant proposes the copy and says where it came from. Jarvis tells you what it found, and any warnings. Open the real source yourself, compare it with the copy, answer each warning, then say yes or no. Only a copy you approved can be quoted. The assistant then quotes exact words, and Jarvis checks that they are in your copy. Nothing is quoted from memory, and a file the assistant wrote itself is not a source.
 7. **Expect opinions to be labelled.** They start with "Judgment:".
 8. **Ask for the page.** The assistant asks Jarvis to check it. Jarvis lists, line by line and in plain words, every sentence that has no proof. The page is built only when that list is empty. It ends with a Receipts section that starts with one sentence on how to read it.
 9. **Say when your choices are final.** Only then does the assistant record that, and the part kept aside opens for the final test. This cannot be undone.
@@ -58,17 +58,18 @@ Assistant: One sentence cannot be shown: a number in it was typed by hand.
 | computed | recorded | Calculated from your data once. Not yet rechecked. |
 | computed | disputed | In dispute: a second calculation got a different answer. |
 | computed | invalid | Broken: the data or the calculation changed after the number was recorded. |
-| sourced | excerpt_matched | Quoted: these exact words are in the saved source document. |
+| sourced | excerpt_matched | Quoted: these exact words are in a saved source document that you approved. |
+| sourced | unapproved | Not usable yet: nobody has approved the saved source document these words come from. |
 | sourced | invalid | Broken: the saved source document is missing or has changed. |
 | judgment | judgment | Opinion: the author's view, not a fact. |
 
 ### What it cannot tell you
 
 - It does not check that a sentence means what its proof supports, only that the proof exists.
-- It does not check that a saved source is a true copy of the original.
+- It does not check that a saved source is a true copy of the original. That is what you check before you approve it. Jarvis refuses files it can prove are not outside sources and warns about files that look like program code or data exports, but it cannot tell a forged document from a real one.
 - In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
 - Charts, tables and hover values are not checked. Only sentences are.
-- A chat approval is recorded when the assistant records it. It is told to wait for your yes. Nothing technical stops it from recording one you did not give.
+- A chat approval, of a data file or of a saved source, is recorded when the assistant records it. It is told to wait for your yes. Nothing technical stops it from recording one you did not give.
 
 The [full list](#what-a-receipt-does-not-prove) is in the developer half.
 
@@ -79,7 +80,7 @@ The [full list](#what-a-receipt-does-not-prove) is in the developer half.
 A receipt is an immutable record of one claim, with a claim ID you choose (lowercase letters, `_` and `-` only, up to 64 characters, starting with a letter; no digits, because every citation shows the ID on the page). There are three kinds.
 
 - **Computed.** A script produced the value from registered data. The receipt pins the script (its sha256), the exact data partitions it read, a plain-language definition and the value. Jarvis runs the script. You never type the value.
-- **Sourced.** A saved file backs the statement. The receipt holds a locator (where it came from), the capture (the file's path and sha256) and the excerpt you rely on. The excerpt must occur in the capture. The locator `jarvis:split/DATASET_ID` points at a recorded split, and Jarvis writes that split's record as the capture.
+- **Sourced.** A saved file backs the statement. The receipt holds a locator (where it came from), the capture (the file's path and sha256) and the excerpt you rely on. The excerpt must occur in the capture. Any outside capture must be a source the researcher approved by hash, under the same locator (see [Saved sources](#saved-sources-refusals-and-warnings)). The locator `jarvis:split/DATASET_ID` points at a recorded split, and Jarvis writes that split's record as the capture; it needs no approval.
 - **Judgment.** Your opinion. It can depend on other claims by ID. The document must label it.
 
 ### Turn it on
@@ -95,7 +96,7 @@ $env:JARVIS_RECEIPTS = "1"
 - **Other clients:** whoever installed Jarvis sets the variable for the Jarvis process.
 - Exact menu paths and button names inside each app are not verified.
 
-With it off, Jarvis behaves as before, with the same 39 tools, and every command-line command below exits non-zero and prints one line saying how to turn it on. With it on there are 16 more tools (55). The dataset commands also see approved proposals, so `split-dataset` works on them.
+With it off, Jarvis behaves as before, with the same 39 tools, and every command-line command below exits non-zero and prints one line saying how to turn it on. With it on there are 19 more tools (58). The dataset commands also see approved proposals, so `split-dataset` works on them.
 
 All commands take `--state DIR`, as the rest of `run.py` does. The examples use `--state var/receipts`.
 
@@ -116,7 +117,10 @@ Each result carries `plain_words`. Errors lead with plain words and end with the
 | `jarvis_read_partition` | Reads the working part (or, once frozen, the part kept aside) and returns a read ID | Assistant |
 | `jarvis_freeze_exploration` | Makes the choices final and unlocks the holdout | Researcher says choices are final |
 | `jarvis_record_computed_claim` | Runs a chat calculation on read IDs and records the number, hidden | Assistant |
-| `jarvis_record_sourced_claim` | Records exact words from a saved copy | Assistant |
+| `jarvis_propose_source` | Proposes a saved copy from the Jarvis folder with its locator; runs the checks | Assistant |
+| `jarvis_get_source_proposal` | Reads a source proposal, its hash, warnings and status | Assistant |
+| `jarvis_approve_source` | Records approval of the exact source proposal ID and hash, with the researcher's answer to each warning | Researcher's explicit yes, after comparing the copy with the real source |
+| `jarvis_record_sourced_claim` | Records exact words from an approved saved copy, or from `jarvis:split/DATASET_ID` | Assistant |
 | `jarvis_record_judgment` | Records a labelled opinion | Assistant |
 | `jarvis_list_claims` | Lists claims with grades, plain words and integrity findings | Assistant |
 | `jarvis_regenerate_claim` | Reruns a recorded calculation and says whether the number repeats | Assistant |
@@ -263,6 +267,16 @@ The output shows `outcome` (`agreed` or `disagreed`), never the primary value. S
 
 **8. Record sourced claims and a judgment.**
 
+Before an outside capture can be quoted, propose it and have a person approve it, as with a dataset:
+
+```powershell
+python run.py --state var/receipts propose-source work/listing_notice.txt --locator fixture://zephyr-quorum/circular --proposed-by agent
+python run.py --state var/receipts show-source-proposal PROPOSAL_ID
+python run.py --state var/receipts approve-source PROPOSAL_ID --hash PROPOSAL_SHA256 --reviewer "Ada Reviewer"
+```
+
+Do the same for `work/tick_notice.txt` with `--locator fixture://zephyr-quorum/parameters`. Both notices have no warnings. A proposal with warnings needs one `--ack FLAG_ID=ANSWER` per warning.
+
 ```powershell
 python run.py --state var/receipts record-sourced split_rule --locator jarvis:split/desk-contracts --excerpt chronological
 python run.py --state var/receipts record-sourced listing_notice --locator fixture://zephyr-quorum/circular --capture work/listing_notice.txt --excerpt "lists weekly contracts on ZEPH and QUOR"
@@ -270,7 +284,7 @@ python run.py --state var/receipts record-sourced tick_notice --locator fixture:
 python run.py --state var/receipts record-judgment outlook --rationale "Short tenors usually roll weekly." --depends-on mean_dte
 ```
 
-Whitespace runs are collapsed before the excerpt is matched, and matching is case-sensitive. An excerpt may not start or end inside a number of the capture, so `31` does not match inside `2031`. A capture whose bytes equal a registered dataset is refused as `input_not_gated`: dataset values reach a page only through a computed claim on a gated read. A judgment is blocked in a document when anything it depends on, directly or through other judgments, is disputed or invalid. A missing capture file is refused as `capture_missing`, and an excerpt that is not in the capture as `excerpt_not_in_capture`.
+Whitespace runs are collapsed before the excerpt is matched, and matching is case-sensitive. An excerpt may not start or end inside a number of the capture, so `31` does not match inside `2031`. A capture whose bytes equal a registered dataset is refused as `input_not_gated`: dataset values reach a page only through a computed claim on a gated read. A judgment is blocked in a document when anything it depends on, directly or through other judgments, is disputed or invalid. A missing capture file is refused as `capture_missing`, and an excerpt that is not in the capture as `excerpt_not_in_capture`. An outside capture that is not approved is refused as `source_not_approved`, after the excerpt check. If its bytes are approved only under another locator, the refusal is `locator_not_approved`. The locator must equal the approved one, or the approved one followed by a `#` fragment (`fixture://zephyr-quorum/parameters#limits`).
 
 **9. Look at the grades.** `list-claims` prints every claim with its current grade as JSON.
 
@@ -315,7 +329,7 @@ Judgment: the short tenor suggests weekly rolls will dominate turnover. [[outloo
 - Numbers on a sourced line must appear in the same order as in the cited excerpt. Swapping two numbers is `hand_typed_number`.
 - A marker for a claim that was never recorded is `unknown_claim`.
 
-The built file is the same text with values filled in. It ends with a `## Receipts` section that starts with one plain sentence on how to read it, then has one line per claim used, with its kind and grade. A computed line also carries the definition, script sha256 and input partitions. A sourced line carries the locator, capture sha256 and excerpt.
+The built file is the same text with values filled in. It ends with a `## Receipts` section that starts with one plain sentence on how to read it, then has one line per claim used, with its kind and grade. A computed line also carries the definition, script sha256 and input partitions. A sourced line carries the locator, who approved the source (`source approved by Ada Reviewer`, or `written by Jarvis from the recorded split`), the capture sha256 and the excerpt.
 
 ### Grades
 
@@ -327,7 +341,8 @@ The built file is the same text with values filled in. It ends with a `## Receip
 | computed | `regenerated` | An unchanged rerun gave the identical value. The result is repeatable. |
 | computed | `confirmed` | Regenerated, and a blind recompute by a different script agreed. |
 | sourced | `invalid` | The capture is gone or its bytes changed. |
-| sourced | `excerpt_matched` | The excerpt occurs in the capture as it was saved. |
+| sourced | `unapproved` | The capture is intact, but its bytes and locator were never approved. This is a claim recorded before source approval existed. It reports `source_not_approved` and blocks a build until those exact bytes are approved under that locator. |
+| sourced | `excerpt_matched` | The excerpt occurs in the capture as it was saved, and the capture is an approved source (or a Jarvis split record). |
 | judgment | `judgment` | Nothing. It is labelled opinion. |
 
 Grades are live. A confirmed claim drops to `invalid` the moment its script or input changes. They are separate from the evidence status of study findings and do not change it.
@@ -352,6 +367,31 @@ python run.py --state var/receipts approve-proposal PROPOSAL_ID --hash PROPOSAL_
 
 A proposal is approved by a person, not by the agent that wrote it. The hash makes the approval cover those exact bytes and checks. An edited proposal has a different hash. In chat, `jarvis_approve_dataset` takes the same hash and passes the researcher's answers as the acknowledgements.
 
+### Saved sources, refusals and warnings
+
+A saved outside source enters the same way a dataset does: a proposal, then a person's approval by hash. `kit/source_approvals.py` holds the rules.
+
+**Refusals.** Jarvis refuses a proposal when it can prove the file is not an outside source:
+
+- `input_not_gated`: the bytes equal a registered dataset. Dataset values reach a page only through a computed claim.
+- `source_written_by_jarvis`: the file is inside the state folder, its bytes equal a file Jarvis stored there (a captured split, a stored calculation, a dataset snapshot), or it is a page Jarvis built (it carries the Receipts legend or a receipt line).
+- `source_is_calculation`: the bytes, or the program with comments, layout and names ignored, are the script of a recorded computed claim or of a second-check attempt. A calculated number must stay a calculation.
+- `source_not_text`: the file is not UTF-8 text, so no excerpt could match.
+- `unsupported_locator`: the locator starts with `jarvis:`. `capture_missing` and `invalid_option` cover a missing file and an empty locator.
+
+Approval checks `source_is_calculation` and `input_not_gated` again, in case a calculation or a dataset was recorded after the proposal.
+
+**Warnings.** Some shapes are suspicious but a genuine outside source can have them: an exchange publishes JSON, a regulator publishes a CSV, a paper ships code. Jarvis cannot tell who wrote such a file, so it raises a warning and the researcher must answer it at approval:
+
+- `looks_like_code`: valid Python that defines or assigns something, text that is valid Python made only of comments (lines cut from a script), JavaScript that assigns a value or defines a function (outside a saved web page), or a program file extension. A code comment is the programmer's words.
+- `looks_like_data_export`: the whole file is one JSON value, every line has the same number (at least two) of commas or tabs, or a data file extension.
+- `contains_calculated_value`: the file holds the value of a recorded computed claim whose value has already been shown. Values still hidden before their second check are not compared, so a proposal can never be used to learn a hidden value. Integers with fewer than three digits are skipped, because they occur everywhere by chance.
+- `locator_is_local`: the locator is a `file:` address or a path on this computer.
+
+The two synthetic notices raise no warnings. The approval binds to the bytes' sha256 and to the locator. No copy of the source is kept: `record-sourced` hashes the capture it is given, so the same bytes anywhere count as the same approved source.
+
+**Claims recorded earlier.** A sourced claim recorded before this rule has no approval. `check-document` reports it as `source_not_approved`, its grade is `unapproved` and the page does not build. Approving those exact bytes under that locator clears it.
+
 ### Writing a page that passes
 
 The examples below were run against the synthetic state from the workflow. Each is one line checked with `check-document`.
@@ -370,14 +410,15 @@ The examples below were run against the synthetic state from the workflow. Each 
 - **Independence is procedural.** Jarvis refuses a reused script. It cannot prove the second party never saw the first.
 - **In a chat with a single assistant, both calculations are written by the same assistant.** Jarvis hides the first result and refuses a copy, but the same mistake in reasoning can be made twice. Where the assistant can start a helper, the helper gets only the description.
 - **Meaning is not checked.** The gate proves a figure came from a receipt. It does not prove that the sentence around it says what the receipt supports.
-- **An outside capture is whatever file was saved.** Jarvis checks that the excerpt is in it, not that the capture is genuine.
-- **A sourced receipt proves the words are in a saved file,** not that the file is a true copy of the source. A file the assistant wrote or exported itself can be cited, which means a computed figure can be passed off as a quotation. Check the locator on the receipt line.
+- **An approved source is whatever file the researcher approved.** Jarvis checks that the excerpt is in it and that a person approved those bytes under that locator. It does not prove the file is a true copy of the source, and the locator is not fetched or checked.
+- **Source warnings are heuristics.** A file the assistant wrote, saved as plain prose with an outside-looking locator, raises no warning. Only Jarvis's own files, recorded calculation scripts and registered datasets are refused outright. A figure the assistant calculated outside Jarvis and wrote into a prose file is caught only if the same value was recorded as a computed claim and already shown.
+- **Source approval is a chat tool call,** at the same trust level as dataset and brief approval (below). Making approval impossible for an agent to record by itself is tracked separately (GitHub issue 1) and is not part of this check.
 - **Number matching is by digits and order, not meaning.** A number is covered if it appears in the cited excerpt, whatever it measures there.
 - **A sentence labelled as a judgment passes whatever it says, and a heading needs no receipt.** Both are visible to the reader as what they are.
 - **The reuse and repeat-dispute checks compare program structure.** A script changed in substance, even trivially, is a new program.
 - **The same-content checks compare whole files.** A re-export, a reordered copy or an extract of a registered dataset is not recognised.
 - **A freeze records what was declared.** Jarvis cannot tell whether the declaration is meaningful.
-- **A chat approval is recorded when the assistant calls the tool.** The assistant is told to wait for an explicit yes, but nothing technical stops it from recording an approval the researcher did not give. The same is true of brief approval. The record shows the reviewer label and the answers, so it can be audited afterwards.
+- **A chat approval is recorded when the assistant calls the tool.** The assistant is told to wait for an explicit yes, but nothing technical stops it from recording an approval the researcher did not give. The same is true of brief approval and of source approval. The record shows the reviewer label and the answers, so it can be audited afterwards.
 - **Assumptions inside a script are not checked.** A hard-coded cut-off justified by a remembered fact is not a statement on the page.
 - **Numbers written as words are not caught.** Charts, tables and hover values are not checked, only sentences. Non-Markdown pages are not covered yet.
 - **Anyone with write access to the state folder can alter records,** as with the rest of Jarvis.

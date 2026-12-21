@@ -8,6 +8,8 @@ What stays with the researcher, exactly as with a research brief (``jarvis_appro
   * approving a data file: ``jarvis_approve_dataset`` is called only after the researcher
     explicitly agrees in chat, with the displayed proposal ID and hash and the researcher's
     own answer to each warning;
+  * approving a saved source: ``jarvis_approve_source`` likewise, after the researcher has
+    compared the saved copy with the real source and said yes;
   * making choices final: ``jarvis_freeze_exploration`` is called only after the researcher
     says so. It unlocks the part of the data kept aside.
 A chat approval is a workflow checkpoint, not an authenticated signature.
@@ -31,7 +33,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from kit import calc_programs, dataset_proposals, exploration, plain_words, receipts, recompute
+from kit import calc_programs, dataset_proposals, exploration, plain_words, receipts, recompute, source_approvals
 from kit.refusals import Refused
 
 
@@ -44,6 +46,9 @@ INSTRUCTIONS = (
     "warning, wait for the researcher's explicit yes, and only then call jarvis_approve_dataset with the "
     "displayed proposal ID and hash and the researcher's own answer to each warning. Never infer approval "
     "from a request to load, check or analyse a file. "
+    "Saved sources work the same way: propose a saved copy with jarvis_propose_source, show the researcher its "
+    "plain summary and every warning, and call jarvis_approve_source only after their explicit yes. Never quote "
+    "a file you wrote or exported yourself. "
     "Call jarvis_freeze_exploration only after the researcher says their choices are final. "
     "A number counts as proven only after a second, separately written calculation agrees."
 )
@@ -77,8 +82,16 @@ their Jarvis folder: {folder}
    from the same assistant. If the two disagree, say so plainly. The disagreement stays on
    record; do not rewrite the first program to make it match.
 6. Quotations. A fact from a paper, a website or a notice needs a saved copy. Ask the
-   researcher to save it in their Jarvis folder as text or HTML, then record the exact
-   words with jarvis_record_sourced_claim. Never quote from memory.
+   researcher to save it in their Jarvis folder as text or HTML. Propose it with
+   jarvis_propose_source, giving where it came from (the web address or the document's
+   reference). Read the researcher the headline and every warning from plain_words, ask
+   them to compare the copy with the real source, then ask the question. Only after an
+   explicit yes, call jarvis_approve_source with that proposal's ID and hash and, for each
+   warning, what the researcher said. Then record the exact words with
+   jarvis_record_sourced_claim, naming the same place it came from. Never quote from
+   memory, and never quote a file you wrote or exported yourself (a figure you calculated
+   is a calculation, step 4; your own code comment is not a source). If plain_words says
+   the file is blocked, it cannot be quoted at all.
 7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts
    with "Judgment:" and holds no digits.
 8. The page. One statement per line. {{label}} inserts a calculated number and [[label]]
@@ -306,10 +319,46 @@ def register(mcp, state_dir, read, write):
                                 "has been sent; ask for the second check next.")
         return shown
 
+    def source_words(proposal):
+        return {**proposal, "plain_words": plain_words.source_proposal(proposal)}
+
+    @mcp.tool(annotations=write)
+    def jarvis_propose_source(capture_path: FilePath, locator: Text) -> dict[str, Any]:
+        """Propose a saved copy of an outside source from the Jarvis folder. Only the researcher approves it.
+
+        ``locator`` says where it came from: a web address or the document's reference.
+        """
+        path = fenced(capture_path)
+        proposal = source_words(call(source_approvals.propose, path=path, locator=locator, proposed_by="MCP host"))
+        proposal["researcher_next_step"] = (
+            "Read the researcher the headline and every warning in plain_words, ask them to compare the copy with "
+            "the real source, then ask the question. Call jarvis_approve_source only after they explicitly say yes.")
+        return proposal
+
+    @mcp.tool(annotations=read)
+    def jarvis_get_source_proposal(proposal_id: ProposalId) -> dict[str, Any]:
+        """Read a saved-source proposal, its hash, warnings and approval status, with plain words."""
+        return source_words(call(source_approvals.get_proposal, proposal_id))
+
+    @mcp.tool(annotations=write)
+    def jarvis_approve_source(proposal_id: ProposalId, proposal_sha256: Hash,
+                              answers: Annotated[dict[str, Text], Field(max_length=20)] | None = None,
+                              reviewer: Name = "Researcher") -> dict[str, Any]:
+        """Record the researcher's approval of the displayed saved source, only after they explicitly agree.
+
+        Use the exact proposal ID and hash that were shown. ``answers`` maps each warning's
+        flag_id to what the researcher said about it. The reviewer name is a label, not an
+        authenticated identity.
+        """
+        approved = call(source_approvals.approve, proposal_id, proposal_sha256, reviewer=reviewer,
+                        acknowledged_flags=answers or {})
+        return {**approved, "plain_words": f"Recorded: {reviewer} approved this saved copy as a source. Its exact "
+                "words can now be quoted, naming the same place it came from."}
+
     @mcp.tool(annotations=write)
     def jarvis_record_sourced_claim(claim_id: ClaimId, locator: Text, excerpt: Text,
                                     capture_path: FilePath | None = None) -> dict[str, Any]:
-        """Record exact words quoted from a saved copy in the Jarvis folder, or from jarvis:split/<id>."""
+        """Record exact words quoted from an approved saved copy in the Jarvis folder, or from jarvis:split/<id>."""
         capture = None if capture_path is None else fenced(capture_path)
         return call(receipts.record_sourced, claim_id, locator=locator, excerpt=excerpt, capture=capture)
 

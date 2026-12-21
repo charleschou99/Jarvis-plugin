@@ -24,20 +24,26 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install uv
         run: python -m pip install uv
+      - name: Build the Claude extension
+        run: python clients/claude/build_bundle.py
       - name: Plugin and review tests
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m unittest discover -s tests -v
       - name: Behavior tests
         run: python -B -m unittest discover -s behavior_tests -v
       - name: Benchmark tests
         run: python -B -m unittest discover -s benchmark/tests -v
-      - name: Build the Claude extension
-        run: python clients/claude/build_bundle.py
-      - name: Fail if the committed bundle changed
-        run: git diff --exit-code -- clients/claude/jarvis.mcpb
+      - name: Check that a second build is identical
+        run: python -B tests/check_bundle_reproducible.py
       - name: Check source tool contracts
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python tests/check_mcp.py . --save contracts.json
       - name: Check the Claude extension
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python tests/check_mcp.py clients/claude/jarvis.mcpb --compare contracts.json
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        with:
+          name: jarvis-mcpb
+          path: clients/claude/jarvis.mcpb
+          if-no-files-found: error
       - name: Resume a daily briefing across MCP launch configurations
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_daily_clients.py
       - name: Install the view host browser

@@ -1,6 +1,6 @@
 {
   "name": "jarvis",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Use Jarvis research across topics from Claude Code.",
   "author": { "name": "Jarvis" },
   "mcpServers": "./mcp.plugin.json",

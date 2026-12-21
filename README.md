@@ -1,10 +1,10 @@
 # Jarvis research plugin
 
-Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.6.3 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
+Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.7.0 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
 
-## Jarvis 0.6.3
+## Jarvis 0.7.0
 
-Jarvis now checks new ideas against saved research, including paused work. When it finds a duplicate, it names the profiles to compare before you decide whether to revise an idea or save a distinct one. Repeated lookups can reuse verified findings while the journal and bundled methods are unchanged. [How verification works](docs/research-memory.md#repeated-lookups)
+With **Show how each number was checked** switched on, a page Jarvis builds says how far each number on it was checked and who did each step: Jarvis, the assistant in the chat, or you on a review page in your browser. Jarvis prints each number itself from a calculation it ran. It is off by default, and with it off nothing changes. It is experimental: the labels help when the assistant is working honestly, they do not prove a number is right, and four independent tests each found ways to make a page say more than is true. [Show how each number was checked](#show-how-each-number-was-checked)
 
 Import this working copy in [Cursor](docs/cursor.md). In a fresh chat, ask **“Jarvis, good morning. What should we work on today?”** With saved ideas, follow up in the same or a new chat: **“Investigate the second idea. Challenge my assumptions and come back with what you find.”** On an empty desk, start by saving an idea; Jarvis won't invent an agenda.
 
@@ -50,7 +50,7 @@ The bundled data yields 62 training users (8/31 conversions in A, 9/31 in B) and
 ## Install
 
 - **ChatGPT** — Add the `charleschou99/Jarvis-plugin` marketplace for a desktop Work or Codex chat, or open a local clone. For chatgpt.com, connect the server through your workspace's OpenAI Secure MCP Tunnel. [ChatGPT setup](docs/chatgpt.md)
-- **Claude Desktop** — Download and import the ready-made [Jarvis extension](clients/claude/jarvis.mcpb). Claude Code can add the `charleschou99/Jarvis-plugin` marketplace or load a local clone for one session. [Claude setup](docs/claude.md)
+- **Claude Desktop** — Download the ready-made [Jarvis extension](https://github.com/charleschou99/Jarvis-plugin/releases/latest/download/jarvis.mcpb) and open it in Claude Desktop. Claude Code can add the `charleschou99/Jarvis-plugin` marketplace or load a local clone for one session. [Claude setup](docs/claude.md)
 - **Cursor** — Clone this repository, open **Customize → Import from Disk** and select the cloned `Jarvis-plugin` folder. [Cursor setup](docs/cursor.md)
 
 The first launch downloads the Python dependencies. Claude Desktop manages the extension runtime.
@@ -69,7 +69,7 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 
 Chat approval needs no reviewer setup. After showing the full brief, the assistant waits for your explicit decision before calling `jarvis_approve_brief`. The journal records the reviewer label, draft ID, brief hash, and decision. Work orders and studies check that the approval still matches the stored brief.
 
-For a browser workflow, [start the local review page](docs/trusted-review.md). It supports **Approve**, **Request changes**, and comparison with the prior draft.
+For a browser workflow, [start the local review app](docs/trusted-review.md). It supports **Approve**, **Request changes**, and comparison with the prior draft.
 
 To approve from a terminal, first inspect the stored brief:
 
@@ -86,6 +86,14 @@ uv run --script server.py approve DRAFT_ID --hash BRIEF_SHA256 --reviewer "Resea
 The returned `approval_id` can be used to create a work order. The reviewer label defaults to `Researcher` when omitted. Approval is a workflow checkpoint; it does not authenticate the reviewer or prevent someone with write access to the app or journal from changing records.
 
 Existing journals and review history are retained. Previously signed approvals can be used as ordinary approval records when their draft and hash still match; their old certificates remain in the history. Reviewer key files, passwords, registries, and bridge configuration are no longer used. Stop any old review bridge or reviewer UI and restart the client to load the new tools.
+
+## Show how each number was checked
+
+Off by default. Switch on **Show how each number was checked** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app.
+
+Jarvis then prints every number on a page itself, from a calculation it ran on your data, and refuses to build a page with a number it cannot account for. A box at the top of the page says how far the numbers were checked: calculated once, run again with the same result, matched by a second calculation, or signed by a person. Under Receipts, each number, quote and opinion has a line that says who did each step and how. A yes you give in the chat is recorded as given by the assistant, because Jarvis cannot tell your yes from the assistant's. Only a decision you make on the review page, a page Jarvis opens in your browser on this computer, is recorded as yours, and only there can you sign a number. Where a calculation leaves something out of its description, Jarvis adds a note for you to read. A number is quoted only from a source saved as plain text, because Jarvis does not read a saved web page the way your browser shows it.
+
+Everything happens in the chat window and on the review page. There is no command to type. Jarvis checks numbers written as digits, not what the words say, and an assistant that can control your computer can imitate a click on the review page. Four independent tests of this feature each found ways to make a built page say more than is true. The last one tested the version before this one, and the fixes made since have not been tested independently. So treat a built page as labels that help your own checking, not as proof. Read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
 
 ## Set the Windows launch environment
 

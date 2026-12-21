@@ -1,7 +1,15 @@
 {
   "name": "jarvis",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "Use Jarvis research across topics from Claude Code.",
   "author": { "name": "Jarvis" },
-  "mcpServers": "./mcp.plugin.json"
+  "mcpServers": "./mcp.plugin.json",
+  "userConfig": {
+    "receipts": {
+      "type": "boolean",
+      "title": "Show how each number was checked",
+      "description": "Experimental. When on, pages Jarvis builds say how each number was checked and who did each step: who wrote the calculation, whether Jarvis ran it again, whether a second calculation agreed, and whether a person signed it. Quotes are matched word for word against a file you saved, and opinions are labelled as opinions. The labels help when the assistant is working honestly. They do not stop an assistant that sets out to mislead; independent tests found ways past them. To check numbers, Jarvis runs small calculation programs written by the assistant on this computer; they may only do arithmetic on your data. Your files go in a folder named Jarvis in your Documents. Off by default.",
+      "default": false
+    }
+  }
 }

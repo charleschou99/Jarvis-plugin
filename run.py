@@ -5,7 +5,9 @@
 """Jarvis developer commands. Run python run.py --help."""
 import argparse
 import csv
+import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -140,7 +142,205 @@ def parser():
     cmd.add_argument("issue", type=int, help="Journal event sequence number")
     for key in ("verified-by-run", "correction", "reviewer"):
         cmd.add_argument("--" + key, required=True)
+    add_receipt_commands(sub)
     return p
+
+
+RECEIPT_SWITCH = "JARVIS_RECEIPTS"
+CHANNEL = "command_line"  # every receipt command records what it does as arriving here
+RECEIPT_ACTIONS = ("propose-dataset", "show-proposal", "approve-proposal", "read-partition", "freeze-exploration",
+                   "propose-source", "show-source-proposal", "approve-source",
+                   "record-computed", "record-sourced", "record-judgment", "list-claims", "regenerate-claim",
+                   "recompute-packet", "submit-verifier", "recompute-status", "check-document", "build-document")
+
+
+def add_receipt_commands(sub):
+    """Claim-receipt commands. They run only when JARVIS_RECEIPTS is "1" or "true" (see receipt_command)."""
+    cmd = sub.add_parser("propose-dataset", help="Snapshot a CSV and record a dataset proposal with integrity checks")
+    cmd.add_argument("dataset_id")
+    cmd.add_argument("--kind", required=True)
+    cmd.add_argument("--source", required=True)
+    cmd.add_argument("--version", required=True)
+    cmd.add_argument("--path", type=Path, required=True, help="CSV file to snapshot")
+    cmd.add_argument("--unique-key", action="append", default=[], metavar="COLUMNS",
+                     help="Declared check: comma-separated columns that must be unique together (repeatable)")
+    cmd.add_argument("--proposed-by")
+    cmd = sub.add_parser("show-proposal", help="Show a dataset proposal with its checks, flags and notes")
+    cmd.add_argument("proposal_id")
+    cmd = sub.add_parser("approve-proposal", help="Approve the exact proposal; acknowledge every flag with a note")
+    cmd.add_argument("proposal_id")
+    cmd.add_argument("--hash", required=True, help="proposal_sha256 from show-proposal")
+    cmd.add_argument("--reviewer", required=True)
+    cmd.add_argument("--ack", action="append", default=[], metavar="FLAG_ID=NOTE",
+                     help="Acknowledge one flag with a note (repeat for each flag)")
+    cmd = sub.add_parser("read-partition", help="Read a recorded partition through the gate and journal the read")
+    cmd.add_argument("dataset_id")
+    cmd.add_argument("role", choices=("training", "holdout"))
+    cmd.add_argument("--purpose", required=True)
+    cmd.add_argument("-o", "--output", type=Path, help="Write the rows to this CSV file")
+    cmd = sub.add_parser("freeze-exploration", help="Freeze exploration choices, which unlocks holdout reads")
+    cmd.add_argument("dataset_id")
+    cmd.add_argument("--choices", required=True, help="JSON object, or the path of a JSON file")
+    cmd.add_argument("--frozen-by", required=True)
+    cmd = sub.add_parser("record-computed", help="Run a script on journaled reads and record a computed claim")
+    cmd.add_argument("claim_id")
+    cmd.add_argument("--script", type=Path, required=True)
+    cmd.add_argument("--input", action="append", default=[], required=True, metavar="NAME=READ_ID",
+                     help="Script input name and the read id it consumes (repeatable)")
+    cmd.add_argument("--definition", required=True)
+    cmd.add_argument("--value-key")
+    cmd.add_argument("--decimals", type=int)
+    cmd.add_argument("--unit")
+    cmd.add_argument("--tolerance", type=float, default=0)
+    cmd = sub.add_parser("propose-source", help="Record a proposal for a saved outside source, with its checks")
+    cmd.add_argument("capture", type=Path, help="Saved copy of the source")
+    cmd.add_argument("--locator", required=True, help="Where the source came from")
+    cmd.add_argument("--proposed-by")
+    cmd = sub.add_parser("show-source-proposal", help="Show a saved-source proposal with its warnings and status")
+    cmd.add_argument("proposal_id")
+    cmd = sub.add_parser("approve-source", help="Approve the exact source proposal; answer every warning")
+    cmd.add_argument("proposal_id")
+    cmd.add_argument("--hash", required=True, help="proposal_sha256 from show-source-proposal")
+    cmd.add_argument("--reviewer", required=True)
+    cmd.add_argument("--ack", action="append", default=[], metavar="FLAG_ID=NOTE",
+                     help="Answer one warning (repeat for each warning)")
+    cmd = sub.add_parser("record-sourced", help="Record a sourced claim backed by an approved capture on disk")
+    cmd.add_argument("claim_id")
+    cmd.add_argument("--locator", required=True)
+    cmd.add_argument("--excerpt", required=True)
+    cmd.add_argument("--capture", type=Path, help="Saved copy of the source; omit for jarvis:split/DATASET_ID")
+    cmd = sub.add_parser("record-judgment", help="Record a judgment claim")
+    cmd.add_argument("claim_id")
+    cmd.add_argument("--rationale", required=True)
+    cmd.add_argument("--depends-on", action="append", default=[], metavar="CLAIM_ID")
+    sub.add_parser("list-claims", help="List recorded claims with their current grades")
+    cmd = sub.add_parser("regenerate-claim", help="Rerun a computed claim's pinned script on its pinned inputs")
+    cmd.add_argument("claim_id")
+    cmd = sub.add_parser("recompute-packet", help="Issue a packet for the second calculation of computed claims")
+    cmd.add_argument("claim_ids", nargs="+", metavar="claim_id")
+    cmd = sub.add_parser("submit-verifier", help="Run a verifier script for one claim of a packet")
+    cmd.add_argument("packet_id")
+    cmd.add_argument("claim_id")
+    cmd.add_argument("script", type=Path)
+    cmd.add_argument("--submitted-by", required=True)
+    cmd = sub.add_parser("recompute-status", help="Show the second calculations sent for a claim and its state")
+    cmd.add_argument("claim_id")
+    for name, text in (("check-document", "Check a Markdown document against the claim ledger"),
+                       ("build-document", "Build a document with its receipts, or refuse")):
+        cmd = sub.add_parser(name, help=text)
+        cmd.add_argument("document", type=Path)
+        cmd.add_argument("--require", choices=("recorded", "regenerated", "recalculated", "signed"),
+                         default="recalculated", help="Lowest grade a computed claim may have (default recalculated)")
+        if name == "build-document":
+            cmd.add_argument("-o", "--output", type=Path, required=True)
+
+
+def _pairs(items, flag):
+    pairs = {}
+    for item in items:
+        name, found, value = item.partition("=")
+        if not found or not name:
+            raise ValueError(f"{flag} needs NAME=VALUE, got {item!r}.")
+        pairs[name] = value
+    return pairs
+
+
+def _refusal(error):
+    subject = f" subject={error.subject}" if error.subject else ""
+    print(f"refused: {error.reason}{subject} - {clean(str(error))}", file=sys.stderr)
+    for item in error.findings:
+        print(f"  {item['reason']} subject={item['subject']} line={item['line']}", file=sys.stderr)
+    return 1
+
+
+def receipt_command(args):
+    """Run one claim-receipt command; return its exit code. Whatever it records is recorded
+    as arriving on the command line (``by`` and ``channel`` "command_line"), whatever name
+    the command carries."""
+    from kit.refusals import Refused
+    if os.environ.get(RECEIPT_SWITCH, "").strip().lower() not in ("1", "true"):
+        print(f"{args.action} is off. Set {RECEIPT_SWITCH}=1 to turn on claim receipts.", file=sys.stderr)
+        return 1
+    from kit import dataset_proposals, exploration, receipts, recompute, source_approvals
+    state, action = args.state, args.action
+    try:
+        if action == "propose-dataset":
+            checks = [{"check": "unique_key", "columns": [c.strip() for c in key.split(",")]} for key in args.unique_key]
+            result = dataset_proposals.propose(state, dataset_id=args.dataset_id, kind=args.kind, source=args.source,
+                                               version=args.version, path=args.path, checks=checks,
+                                               proposed_by=args.proposed_by)
+        elif action == "show-proposal":
+            result = dataset_proposals.get_proposal(state, args.proposal_id)
+        elif action == "approve-proposal":
+            result = dataset_proposals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
+                                               acknowledged_flags=_pairs(args.ack, "--ack"), channel=CHANNEL)
+        elif action == "propose-source":
+            result = source_approvals.propose(state, path=args.capture, locator=args.locator,
+                                              proposed_by=args.proposed_by)
+        elif action == "show-source-proposal":
+            result = source_approvals.get_proposal(state, args.proposal_id)
+        elif action == "approve-source":
+            result = source_approvals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
+                                              acknowledged_flags=_pairs(args.ack, "--ack"), channel=CHANNEL)
+        elif action == "read-partition":
+            result = exploration.read_partition(state, args.dataset_id, args.role, purpose=args.purpose)
+            rows = result.pop("rows")
+            if args.output:
+                with open(args.output, "w", encoding="utf-8", newline="") as stream:
+                    if rows:
+                        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+                        writer.writeheader()
+                        writer.writerows(rows)
+                result["rows_file"] = str(args.output)
+        elif action == "freeze-exploration":
+            text = args.choices
+            choices = json.loads(Path(text).read_text(encoding="utf-8")) if Path(text).is_file() else json.loads(text)
+            result = exploration.freeze(state, args.dataset_id, choices=choices,
+                                        frozen_by=f"command line (name given: {args.frozen_by})", channel=CHANNEL)
+        elif action == "record-computed":
+            inputs = {name: {"read_id": read} for name, read in _pairs(args.input, "--input").items()}
+            result = receipts.record_computed(state, args.claim_id, script=args.script, inputs=inputs,
+                                              definition=args.definition, value_key=args.value_key,
+                                              decimals=args.decimals, unit=args.unit, tolerance=args.tolerance,
+                                              channel=CHANNEL)
+        elif action == "record-sourced":
+            result = receipts.record_sourced(state, args.claim_id, locator=args.locator, excerpt=args.excerpt,
+                                             capture=args.capture)
+        elif action == "record-judgment":
+            result = receipts.record_judgment(state, args.claim_id, rationale=args.rationale,
+                                              depends_on=args.depends_on)
+        elif action == "list-claims":
+            result = {"claims": [receipts.standing(state, c["claim_id"]) for c in receipts.claims(state)]}
+        elif action == "regenerate-claim":
+            result = receipts.regenerate(state, args.claim_id)
+        elif action == "recompute-packet":
+            result = recompute.packet(state, args.claim_ids)
+        elif action == "submit-verifier":
+            result = recompute.submit(state, args.packet_id, args.claim_id, args.script,
+                                      submitted_by=args.submitted_by, channel=CHANNEL)
+        elif action == "recompute-status":
+            result = recompute.status(state, args.claim_id)
+        else:
+            source = args.document.read_text(encoding="utf-8")
+            if action == "check-document":
+                checked = receipts.check_document(state, source, require=args.require)
+                found = checked["findings"]
+                if found:
+                    print(f"{len(found)} finding(s):", file=sys.stderr)
+                    for item in found:
+                        print(f"  {item['reason']} subject={item['subject']} line={item['line']}", file=sys.stderr)
+                    return 1
+                result = {"findings": [], "standing": checked["standing"]}
+            else:
+                built = receipts.build_document(state, source, require=args.require)
+                args.output.write_text(built["markdown"], encoding="utf-8", newline="\n")
+                result = {"output_file": str(args.output), "claims": built["claims"], "standing": built["standing"],
+                          "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                          "output_sha256": hashlib.sha256(built["markdown"].encode("utf-8")).hexdigest()}
+    except Refused as error:
+        return _refusal(error)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
 
 
 def legacy_order(sid, desk):
@@ -257,6 +457,8 @@ def main(argv=None):
     args = parser().parse_args(argv)
     db = None
     try:
+        if args.action in RECEIPT_ACTIONS:
+            return receipt_command(args)
         if args.action in ("list-topics", "create-topic", "list-profiles", "get-profile", "create-profile", "revise-profile"):
             if args.action == "list-topics":
                 result = profiles.list_topics(args.state)

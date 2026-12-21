@@ -2,3 +2,4 @@ var/
 .env
 .venv/
 __pycache__/
+clients/claude/jarvis.mcpb

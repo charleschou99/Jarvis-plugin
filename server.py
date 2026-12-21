@@ -44,7 +44,9 @@ OperationId = Annotated[str, Field(min_length=1, max_length=128)]
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 LIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
-mcp = MCPServer("Jarvis", version="0.6.3", instructions=(
+# On for "1" or "true" (a settings toggle sends "true"); anything else, unset included, is off.
+RECEIPTS = os.environ.get("JARVIS_RECEIPTS", "").strip().lower() in ("1", "true")
+mcp = MCPServer("Jarvis", version="0.7.0", instructions=(
     "Use Jarvis for research across topics. For a morning agenda, memory or a follow-up, "
     "read jarvis-daily first. Preserve jarvis_daily order. Resolve numbered ideas with "
     "jarvis_investigate before requesting a new briefing. Memory never grants permission. "
@@ -524,8 +526,9 @@ def jarvis_recall(profile_id: TopicId | None = None, run_id: RunId | None = None
     For reproduction requests identify the source and state that this is
     prior evidence. Recall never executes or approves a rerun.
     """
-    return daily_result(interpretations.recall, profile_id=profile_id, run_id=run_id, query=query,
-                        include_paused=bool(profile_id or run_id or not query))
+    found = daily_result(interpretations.recall, profile_id=profile_id, run_id=run_id, query=query,
+                         include_paused=bool(profile_id or run_id or not query))
+    return receipt_tools.add_recall_grades(found) if RECEIPTS else found
 
 
 @mcp.resource(
@@ -897,6 +900,15 @@ def add_test_markdown(result):
     brief = (result.get("output") or {}).get("brief") or {}
     if calculation := brief.get("test_calculation"):
         result["test_markdown"] = calculations.markdown(brief["test"], calculation)
+
+
+if RECEIPTS:
+    try:
+        import receipt_tools
+    except ImportError as exc:
+        raise SystemExit(f"Claim receipts are switched on, but this Jarvis build lacks {exc.name}. "
+                         "Reinstall Jarvis or switch claim receipts off.") from None
+    receipt_tools.register(mcp, state_dir, READ, WRITE)
 
 
 def main():

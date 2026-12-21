@@ -25,6 +25,7 @@ python tests/compare_versions.py --base ../jarvis-base --candidate .
 python tests/check_mcp.py . --save var/contracts.json
 python clients/claude/build_bundle.py
 python tests/check_mcp.py clients/claude/jarvis.mcpb --compare var/contracts.json
+python tests/check_bundle_reproducible.py
 python tests/check_daily_clients.py
 ```
 
@@ -135,3 +136,19 @@ A method is an installed `recipes/<module>.py` with an `evaluate(order, rows)` f
 Methods default to chronological splits. A method that needs stable user partitions declares `SPLIT_KIND = "user_hash"` in the module and names `user_column` in its recipe. Register a dataset and record the split before training; the software example uses `python run.py split-dataset synthetic-software-ab --user-column user_id --training-percent 70`. Freeze the training run before evaluating holdout.
 
 For generic evidence views, return a nonnegative integer `n` and a `metrics` list with unique `key`, human-readable `label`, decimal-text `value`, and `unit` for each metric. Include limitations; for A/B results also return the group counts, conversion counts and rates used to calculate the metrics. The display verifies the saved provenance and projects these fields, but custom metric calculations remain the method's responsibility. Add a literal `REVIEW_CALCULATION` mapping for a formula to appear in the review brief where applicable.
+
+## Claim receipts
+
+Off by default. With `JARVIS_RECEIPTS` set to `1` or `true` (the **Show how each number was checked** setting in the Claude Desktop extension and the Claude Code plugin), a built page says how far each number was checked and who did each step. The feature is experimental: labels, not proof. Jarvis prints every number from a recorded calculation, accounts for every digit on the page, and says on the page and on each receipt line who did each step and through which channel. `receipts.standing` in `kit/receipts.py` is the one place that decides a claim's grade, facts, notes and problems; `kit/page.py` builds the page from it, and `kit/signoff.py` serves the review page, the only channel that records a person's decision. Every step is an MCP tool, so no command line is needed; `run.py` offers the same steps for developers, except signing. The server lists 60 tools with the setting on. The researcher guide, the tools, the page format and the limits are in [Claim receipts](receipts.md).
+
+Wording for people lives in `kit/plain_words.py`: every reason code and every note code needs an entry there, and `behavior_tests/test_claim_plain_words.py` fails when one is missing. `kit/calc_programs.py` decides which program text the server will run when it arrives from chat; add a module or member to its allowlist only with a test in `behavior_tests/test_claim_programs.py` showing it gives no route to a file, the network or another process.
+
+## Release the Claude extension
+
+The extension file is not kept in Git. Attach it to each release.
+
+1. Check out the release commit. Its version must match `server.py`, the plugin manifests and `clients/claude/manifest.json`.
+2. Run `python clients/claude/build_bundle.py`.
+3. Run `python tests/check_bundle_reproducible.py`. It builds again and prints the SHA-256 of `clients/claude/jarvis.mcpb`. It fails if the two builds differ.
+4. Compare that SHA-256 with the `jarvis-mcpb` artifact of the CI run for the same commit. Download the artifact and hash it. The two must match.
+5. Create the GitHub release for the version. Attach `jarvis.mcpb` under that exact name, so the link `releases/latest/download/jarvis.mcpb` works. Put the SHA-256 in the release notes.

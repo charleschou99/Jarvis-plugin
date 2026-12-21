@@ -441,7 +441,8 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, sc
     into ``request.json`` (``kit/recompute.py`` passes ``{"claim_id": ...}``).
 
     Returns ``{"script_sha256": str, "values": {key: value, ...}}``; with
-    ``with_program=True`` also ``"program_sha256"`` (``program_sha256`` of the exact bytes
+    ``with_program=True`` also ``"code"`` (the exact bytes that ran, for ``program_form``) and
+    ``"program_sha256"`` (``program_sha256`` of the exact bytes
     that ran, or None).
     ``screen``, when given, is called with the exact bytes that will run, after they are
     read and hashed and before anything is written or executed; a ``Refused`` it raises
@@ -530,7 +531,8 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, sc
                 except UnicodeEncodeError:  # a lone surrogate would break every later write of the value
                     raise Refused("script_failed", f"Value {key!r} is not valid text.") from None
         if with_program:
-            return {"script_sha256": script_sha256, "program_sha256": program_sha256(code), "values": values}
+            return {"script_sha256": script_sha256, "program_sha256": program_sha256(code), "code": code,
+                    "values": values}
         return {"script_sha256": script_sha256, "values": values}
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -539,14 +541,30 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, sc
 # ---------------------------------------------------------------- script constants
 
 _CONSTANT_REASONS = {"number": "unstated_constant", "string_digits": "unstated_constant",
-                     "named_constant": "unstated_constant", "outside_source": "input_not_gated",
-                     "dynamic": "script_not_checkable"}
+                     "named_constant": "unstated_constant", "compared_text": "unstated_constant",
+                     "outside_source": "input_not_gated", "dynamic": "script_not_checkable"}
+# Detail per kind. ``literal`` is the source as written; for a worked-out value it is the
+# expression the value came from (``-window`` for -8), so it is named as such.
 _CONSTANT_DETAILS = {
-    "unstated_constant": "The calculation uses {value} ({literal}) but the definition does not say so.",
-    "input_not_gated": "The calculation reads from outside its inputs ({literal}).",
-    "script_not_checkable": "The calculation builds values at run time ({literal}), so Jarvis cannot tell "
-                            "which numbers it uses.",
+    "number": "The calculation uses the number {value}{source} but the definition does not say so.",
+    "string_digits": "The calculation uses the number {value}{source} but the definition does not say so.",
+    "named_constant": "The calculation uses the named number {value}{source} but the definition does not say so.",
+    "compared_text": "The calculation compares the data with the word {value!r}{source} but the definition does "
+                     "not use that word.",
+    "outside_source": "The calculation reads from outside its inputs ({literal}).",
+    "dynamic": "The calculation builds values at run time ({literal}), so Jarvis cannot tell which numbers it "
+               "uses.",
 }
+
+
+def _constant_detail(item, literal):
+    if literal.strip() == str(item["value"]).strip():
+        source = ""
+    elif item["kind"] == "compared_text" or _TOKEN_RE.fullmatch(literal.strip().lstrip("-+")):
+        source = f" (written {literal})"
+    else:
+        source = f" (worked out from {literal})"
+    return _CONSTANT_DETAILS[item["kind"]].format(value=item["value"], literal=literal, source=source)
 
 
 def constant_findings(code, definition, subject=None):
@@ -564,10 +582,8 @@ def constant_findings(code, definition, subject=None):
     for item in items:
         reason = _CONSTANT_REASONS[item["kind"]]
         literal = _one_line(item["literal"])[:120]
-        found.append({**finding(reason, subject, _CONSTANT_DETAILS[reason].format(value=item["value"],
-                                                                                 literal=literal),
-                                max(item["line"] - offset, 1)),
-                      "literal": item["literal"], "value": item["value"]})
+        found.append({**finding(reason, subject, _constant_detail(item, literal), max(item["line"] - offset, 1)),
+                      "literal": item["literal"], "value": item["value"], "kind": item["kind"]})
     return found
 
 
@@ -586,9 +602,12 @@ def refuse_unstated_constants(code, definition, subject=None):
         raise Refused("input_not_gated", "The script reads from outside its gated inputs.", subject=subject,
                       findings=found)
     if found:
-        raise Refused("unstated_constant", "The script uses numbers its definition does not state: "
-                      + ", ".join(dict.fromkeys(item["value"] for item in found)) + ".",
-                      subject=subject, findings=found)
+        numbers = list(dict.fromkeys(str(item["value"]) for item in found if item["kind"] != "compared_text"))
+        words = list(dict.fromkeys(repr(item["value"]) for item in found if item["kind"] == "compared_text"))
+        parts = ([("numbers" if len(numbers) > 1 else "the number") + " " + ", ".join(numbers)] if numbers else []) \
+            + ([("the words" if len(words) > 1 else "the word") + " " + ", ".join(words)] if words else [])
+        raise Refused("unstated_constant", "The script uses " + " and ".join(parts) + ", which its definition "
+                      "does not state.", subject=subject, findings=found)
 
 
 def _pinned_constant_findings(record):
@@ -640,16 +659,20 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
         (``str(value)``) nor as displayed (with ``decimals``); the author must reword.
         This occasionally refuses an honest definition whose parameter equals the value.
       * recompute_disagreed: refused when a recorded computed claim with the same program
-        (same ``script_sha256`` or same ``program_sha256``), the same input partitions
-        (partition id and sha256, whatever the input names) and the same ``value_key``
-        has a disagreeing blind recompute.
+        (same ``script_sha256`` or same ``program_form``, whatever its size and result
+        label) and the same input partitions (partition id and sha256, whatever the input
+        names) has a disagreeing blind recompute (``_refuse_disputed_twin``).
+      * script_not_checkable: also when ``program_form`` is None (nested too deeply).
 
     Returns (and stores) the claim::
 
         {"claim_id": str, "kind": "computed", "definition": str,
          "script_path": str,            # absolute path of the script as given
          "script_sha256": str,          # of the bytes that ran
-         "program_sha256": str | None,  # program_sha256() of the bytes that ran
+         "program_sha256": str | None,  # program_sha256() of the bytes that ran (kept for
+                                        # kit/source_approvals.py; not used for copy checks)
+         "program_identity": {"sha256": str, "size": int, "version": int, "python": str},
+                                        # program_form() of the bytes that ran
          "inputs": {name: {"read_id": str, "dataset_id": str, "role": str,
                            "partition_id": str, "sha256": str}, ...},
          "value_key": str, "value": number | str,
@@ -735,10 +758,14 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
             if shown & set(_tokens(text)):
                 raise Refused("invalid_option", f"The {field} contains the claim's own value, which would "
                               "unblind the recompute. Reword it without the number.", subject=claim_id)
-    _refuse_disputed_twin(state, claim_id, ran, pinned, value_key)
+    form = program_form(ran["code"], value_key)
+    if form is None:
+        raise Refused("script_not_checkable", "Jarvis cannot work out the form of this program (it is nested too "
+                      "deeply), so it cannot check it against disputed calculations.", subject=claim_id)
+    _refuse_disputed_twin(state, claim_id, ran, pinned, form)
     record = {"claim_id": claim_id, "kind": "computed", "definition": definition,
               "script_path": str(Path(script).absolute()), "script_sha256": ran["script_sha256"],
-              "program_sha256": ran["program_sha256"],
+              "program_sha256": ran["program_sha256"], "program_identity": form,
               "inputs": pinned, "value_key": value_key, "value": value, "decimals": decimals,
               "unit": unit, "tolerance": tolerance, "recorded_at": now()}
     return _insert_claim(state, _seal(record))
@@ -804,6 +831,80 @@ def _partitions(pinned):
     return sorted((item["partition_id"], item["sha256"]) for item in pinned.values())
 
 
+_PYTHON = f"{sys.version_info[0]}.{sys.version_info[1]}"
+_LABEL = "jarvis-result-label"
+
+
+def program_form(code, value_key):
+    """The form of a calculation for the copy checks: ``kit.program_identity.identity`` of
+    ``code`` after every text constant equal to the program's own result label
+    (``value_key``, or the claim ID for a second calculation) is replaced by one
+    placeholder, because the label a result is written under cannot change it. Returns
+    ``{"sha256", "size", "version", "python"}`` or None when the program cannot be
+    compared (not Python, nested too deeply). A digest is comparable only with one of the
+    same ``version`` (``program_identity.VERSION``) on the same Python minor version."""
+    from . import program_identity
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, OverflowError):
+        return None
+    if isinstance(value_key, str) and any(isinstance(node, ast.Constant) and type(node.value) is str
+                                          and node.value == value_key for node in ast.walk(tree)):
+        class _Label(ast.NodeTransformer):
+            def visit_Constant(self, node):
+                if type(node.value) is str and node.value == value_key:
+                    return ast.copy_location(ast.Constant(_LABEL), node)
+                return node
+        try:
+            code = ast.unparse(_Label().visit(tree))
+        except (RecursionError, ValueError, MemoryError):
+            return None
+    found = program_identity.identity(code)
+    if found is None:
+        return None
+    return {"sha256": found["sha256"], "size": found["size"], "version": program_identity.VERSION,
+            "python": _PYTHON}
+
+
+def has_dead_code(code):
+    """True when ``code`` holds statements its canonical form removes (an unused name, an
+    unreachable branch, a bare constant, a docstring inside the calculation): the program
+    as written is larger than the calculation it performs. Plumbing that only reads the
+    request or writes the result, imports and a module docstring are not counted."""
+    from . import program_identity
+    found = program_identity.identity(code)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, OverflowError):
+        return False
+    if found is None:
+        return False
+    program_identity._unwrap(tree)
+    if (tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant)
+            and isinstance(tree.body[0].value.value, str)):
+        tree.body = tree.body[1:]
+    return program_identity._size(tree) > found["size"]
+
+
+def pinned_form(record):
+    """The program form pinned on a computed claim when it was made by this version on this
+    Python; otherwise worked out again from the script file while its bytes still match
+    the pinned sha256. None when the file is gone or changed and no usable form is pinned
+    (the claim is then already invalid, ``script_changed``)."""
+    form = record.get("program_identity")
+    if isinstance(form, dict):
+        from . import program_identity
+        if form.get("version") == program_identity.VERSION and form.get("python") == _PYTHON:
+            return form
+    try:
+        code = Path(record["script_path"]).read_bytes()
+    except OSError:
+        return None
+    if _sha256(code).hexdigest() != record["script_sha256"]:
+        return None
+    return program_form(code, record["value_key"])
+
+
 def _stored_program(record):
     if record.get("program_sha256"):
         return record["program_sha256"]
@@ -814,16 +915,27 @@ def _stored_program(record):
     return program_sha256(code) if _sha256(code).hexdigest() == record["script_sha256"] else None
 
 
-def _refuse_disputed_twin(state, claim_id, ran, pinned, value_key):
-    """Refuse recompute_disagreed when the same program, on the same partitions and value key,
-    already backs a claim whose blind recompute disagreed."""
+def _refuse_disputed_twin(state, claim_id, ran, pinned, form):
+    """Refuse recompute_disagreed when the same calculation on the same partitions already
+    backs a claim whose blind recompute disagreed, whatever its size and result label.
+
+    Same means the same script bytes, or the same program form (``program_form``; the
+    result label is not part of it, so the value key need not match). When the disputed
+    claim's form cannot be worked out (its script is gone, and its pinned form was made by
+    another version or Python), its old ``program_sha256`` is compared instead when it has
+    one; that digest is coarser (it also matches ``len(x)`` against ``sum(x)``), which can
+    only refuse more."""
     from . import recompute
     for other in claims(state):
-        if (other["kind"] != "computed" or other["value_key"] != value_key
-                or _partitions(other["inputs"]) != _partitions(pinned)):
+        if other["kind"] != "computed" or _partitions(other["inputs"]) != _partitions(pinned):
             continue
-        same = other["script_sha256"] == ran["script_sha256"] or (
-            ran["program_sha256"] is not None and _stored_program(other) == ran["program_sha256"])
+        same = other["script_sha256"] == ran["script_sha256"]
+        if not same:
+            theirs = pinned_form(other)
+            if theirs is not None:
+                same = theirs["sha256"] == form["sha256"]
+            elif other.get("program_sha256") and ran.get("program_sha256"):
+                same = other["program_sha256"] == ran["program_sha256"]
         if same and recompute.status(state, other["claim_id"])["state"] == "disagreed":
             raise Refused("recompute_disagreed", f"The same script on the same inputs was disputed as "
                           f"{other['claim_id']}; fix the script instead of recording it again.", subject=claim_id)
@@ -1646,6 +1758,11 @@ def _receipt_line(item, state=None):
         bundled = (" Calculated from bundled example data that no person approved."
                    if any(pinned["dataset_id"] in datasets.EXAMPLES for pinned in record["inputs"].values()) else "")
         value = _shown(_format_value(record))
+        if state is not None:
+            from . import recompute
+            if recompute.identical_form(state, claim_id) is not None:
+                bundled += (" The second calculation has the same form as the first, as is usual for a one-line "
+                            "formula: it shows the arithmetic was done again, not that it was written separately.")
         return (f"{head}:{bundled}{tolerance} Value {value}{unit}. Script sha256 {record['script_sha256']}."
                 f" {_shown(record['definition'])} Inputs: {inputs}.")
     if item["kind"] == "sourced":

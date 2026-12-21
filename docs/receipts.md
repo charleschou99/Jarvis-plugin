@@ -246,7 +246,7 @@ python run.py --state var/receipts record-computed mean_dte --script work/dte_pr
 - The definition and the unit may not contain the value as a number. Reword the definition.
 - Every other number in the script must be in the definition (`unstated_constant`), and the script may read nothing but its request (`input_not_gated`). See [Numbers inside a calculation](#numbers-inside-a-calculation). A hard-coded result can therefore never be recorded: it would have to be stated, and stating the value is refused.
 - A read taken before its dataset's registration changed cannot back a new claim (`source_changed`).
-- The same program on the same inputs, after its blind recompute disagreed, cannot be recorded again under a new ID (`recompute_disagreed`).
+- The same program on the same inputs, after its blind recompute disagreed, cannot be recorded again under a new ID (`recompute_disagreed`). "The same program" means the same form (below), whatever its size and whatever label it writes its result under.
 - A tolerance other than zero needs `--decimals` and may be at most half a unit of the last decimal shown: 0.5 at 0 decimals, 0.05 at 1, 0.005 at 2 (`invalid_option`). Two answers within it can still show different last digits, but never more than one apart. It is printed on the claim's receipt line.
 - The definition and the unit may not hold HTML, links, brackets or hidden characters, and the unit is at most 40 characters. Input names are letters, digits and `_`, starting with a letter or `_` (`invalid_option`, or `input_not_gated` for a bad input name).
 - A calculation that returns text may only return a label that occurs exactly as a cell of its input rows, such as a ticker or a date (`text_value_not_in_data`). A sentence is a quotation or an opinion, not a calculated value.
@@ -274,7 +274,7 @@ python run.py --state var/receipts submit-verifier PACKET_ID contract_count work
 python run.py --state var/receipts submit-verifier PACKET_ID mean_dte work/dte_verifier.py --submitted-by "Second analyst"
 ```
 
-The output shows `outcome` (`agreed` or `disagreed`), never the primary value. Submitting the primary script, or a copy of it with only names changed, is refused as `primary_script_reused` and is not recorded. The first submission stands. A later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`. The verifier is held to the same script-constant rule, against the definition in the packet. A refused verifier never runs and is not recorded as an attempt.
+The output shows `outcome` (`agreed` or `disagreed`), never the primary value. Submitting the primary script, or a copy of it, is refused as `primary_script_reused` and is not recorded. Jarvis compares the two programs by form (`kit/program_identity.py`): comments, layout, names, the label the result is written under, unused lines, unreachable branches and constant arithmetic written differently are left out. The check runs on the verifier bytes that actually ran. A program of a single formula (form size at most 24) is expected to come out the same when two people write it, so an equal small form is accepted, recorded with `identical_form`, and the receipt line says that the second calculation has the same form as the first; it still refuses a small copy that carries lines doing nothing. A verifier whose form cannot be worked out is refused (`script_not_checkable`), never treated as different. The primary's form is pinned on the claim with the version of the check and the Python version; on another Python it is worked out again from the script while its bytes still match. If the script is gone, the second calculation is refused as `script_missing` (the claim is already invalid). The first submission stands. A later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`. The verifier is held to the same script-constant rule, against the definition in the packet. A refused verifier never runs and is not recorded as an attempt.
 
 **8. Record sourced claims and a judgment.**
 
@@ -424,7 +424,7 @@ A refusal carries one finding per item: the line in the program as written, the 
 | --- | --- |
 | `script_not_checkable` | It builds values at run time: `eval`, `exec`, `compile`, `getattr` and other reflection, a dunder name other than `__name__` (`__doc__` would read the docstring), or a decoding module (`base64`, `pickle`, `marshal`, `inspect`, `codecs` ...). Jarvis cannot tell which numbers it uses. |
 | `input_not_gated` | It reads from outside its request: a path written into it, `sys.argv` other than `[1]` and `[2]` (`sys.argv[0]` is its own copy, comments included), `__file__`, path steps such as `.parent`, directory listings, the environment, or the network, process and database modules. |
-| `unstated_constant` | It uses a number, a number in text or a named constant that is neither trivial nor in the definition. |
+| `unstated_constant` | It uses a number, a number in text or a named constant that is neither trivial nor in the definition, including a value worked out from variables (a window `-window` that is -8), or it compares the data with a word the definition does not use (`row["underlying"] == "ZEPH"` needs "ZEPH" in the definition). |
 
 A script that cannot be read as Python is `script_failed`. Fix the definition only when the number is right and the researcher agrees with it, or it comes from a quoted source. Say what it is for: "contracts more than 1,100 days from expiry are left out", not just "1100".
 
@@ -457,18 +457,20 @@ The examples below were run against the synthetic state from the workflow. Each 
 - **Source approval is a chat tool call,** at the same trust level as dataset and brief approval (below). Making approval impossible for an agent to record by itself is tracked separately (GitHub issue 1) and is not part of this check.
 - **Number matching is by digits and order, not meaning.** A number is covered if it appears in the cited excerpt, whatever it measures there.
 - **A sentence labelled as a judgment passes whatever it says, and a heading needs no receipt.** Both are visible to the reader as what they are.
-- **The reuse and repeat-dispute checks compare program structure.** A script changed in substance, even trivially, is a new program.
+- **The copy check catches mechanical copies, not dependence.** One added line that calls a function, two operands swapped, a variable inlined or pulled out, or an equivalent idiom still makes a copy look different. It does not prove the second calculation was written independently. A one-formula second calculation with the same form as the first is accepted, because two honest writers produce it too; its receipt line says so.
 - **The same-content checks compare whole files.** A re-export, a reordered copy or an extract of a registered dataset is not recognised.
 - **A freeze records what was declared.** Jarvis cannot tell whether the declaration is meaningful.
 - **A chat approval is recorded when the assistant calls the tool.** The assistant is told to wait for an explicit yes, but nothing technical stops it from recording an approval the researcher did not give. The same is true of brief approval and of source approval. The record shows the reviewer label and the answers, so it can be audited afterwards.
 - **The script-constant rule finds numbers, not assumptions.** Every number in a script must be written in its definition, but Jarvis does not check that the number is right, or that the definition says what it is for. Writing "1100" in the definition is enough to pass. The rule also does not see:
-  - a threshold derived from the data (`max(...)`, a quantile), or from the time or randomness;
-  - a number made from trivial ones by a function outside the set Jarvis works out, such as `statistics.mean([1, 2])` or `date(2, 2, 2).toordinal()`;
-  - a number produced by ordinary code from text held in a variable, such as the length of a word stored first in a name (`w = "eleventh"`, then `len(w)`);
+  - a threshold derived from the data (`max(...)`, a quantile);
+  - the choice of a column, which is not a constant;
+  - a value derived from the data that is the same for any non-empty data, such as `bool(rows)` or `len(rows) // (len(rows) + 0)`, used to build a constant;
+  - a constant mixed in through arithmetic on the data, such as `hash(x) % 7 == 3`;
+  - text with no letters compared with the data, and a format such as `:.4f`;
+  - names the analysis treats as data: unbound names, function parameters and names changed inside loops over the data. Those are the places a constant could still hide;
   - a path built at run time from the request path by plain text operations;
-  - an assumption with no number in it, such as which column is used or a filter on a word;
   - logic that uses only 0, 1 and 2, such as an off-by-one. That is what the second calculation is for.
-  The rule's lists of reflection, decoding and file-reading names are deny-lists. They are not complete.
+  A script that uses the time, randomness or a function outside the analysis's list is refused as not checkable, even when it is honest. The rule's lists of reflection, decoding and file-reading names are deny-lists. They are not complete.
 - **The run on no rows is a single test, not a proof.** A calculation that checks for an empty input and answers differently, or that mixes a fixed number with something taken from the rows (such as `4 + 0 * len(rows[0])`, which fails on no rows), passes it. It also refuses an honest value that equals what the calculation gives on no rows, such as a count of zero.
 - **A calculated label only has to occur in the data.** Jarvis checks that a text value is a cell of the input rows, not that it is the right cell.
 - **The page rules are classes, not a complete list.** The scale words are a fixed English list; a scale written in another language or as a word Jarvis does not know (`lacs`, `grand`) passes. A unit recorded with a claim is trusted as written, so a unit of `million contracts` makes a value read a million times larger; it is shown on the receipt line.
@@ -489,18 +491,21 @@ Now refused:
 - **An image or link in the page** is `markup_in_statement`.
 - **A calculated value that is a sentence** is `text_value_not_in_data`. Text values must be a label found in the data.
 - **Digits inside a hash in the split record.** The split capture is now the split's rule only, and every excerpt must start and end on word boundaries. Text typed into a dataset's source or version when it was proposed can no longer be quoted through the split.
-- **A number that does not come from the data** (an invented figure built from a character code) is `value_not_from_data`: the calculation gives the same value with every row removed.
+- **A number that does not come from the data** (an invented figure built from a character code) is refused: the rule on numbers in a calculation now works out values built from variables, and the calculation also gives the same value with every row removed (`value_not_from_data`).
+- **The second calculation as a near copy of the first.** Copies are compared by form, so the first program plus an unused line is `primary_script_reused`, and a disputed program plus an unused line, even under another label, is `recompute_disagreed`.
+- **A filter on a word** the description never states is `unstated_constant`: the word must be in the description.
+- **A window built from a variable** (`-window`) is `unstated_constant`: the worked-out value must be in the description.
 - **The bundled example data** still needs no approval, but the receipt line of every value calculated from it now says so.
 
 Still open:
 
-- **The second calculation can be a near copy of the first.** Adding one unused line to the first program still passes the copy check, and a disputed program plus one unused line can still be recorded again. A fix is being built separately.
-- **A filter on a word, and a window built from a variable,** still pass the rule on numbers in a calculation. A fix is being built separately.
-- **A number built without being written** passes the rule on numbers in a calculation (for example by counting the items of a list of zeros). The run on no rows catches it only when the number does not use the rows at all.
+- **The copy check catches mechanical copies only.** One added line that calls a function, two operands swapped, a variable inlined or pulled out, or an equivalent idiom still makes a copy look different. It does not prove the second calculation was written independently.
+- **Constants can still hide** in the choice of a column, in a value derived from the data that is the same for any data (`bool(rows)`), in arithmetic on the data (`hash(x) % 7 == 3`), in text with no letters, in a format such as `:.4f`, and in unbound names, function parameters and names changed inside loops over the data. A script using the time or randomness is refused even when honest.
+- **A number built without being written** can still pass where the analysis treats a name as data. The run on no rows catches it only when the number does not use the rows at all.
 - **A heading, or a sentence with any receipt attached, can say anything.** Headings need no receipt, and on a quoted line only the numbers are compared, so "fell" can become "rose".
 - **The assistant can record the step that makes the kept-aside part readable.** It is told to wait for the researcher. Nothing technical stops it.
 - **The bundled example data needs no approval.** Every step can still be done on it without the researcher; the page now says so.
 
-Honest pages refused by mistake: a numbered list and a bold `**Judgment:**` label now pass. Still refused: a year or a product name with a digit on the same line as a calculated value, a description that has to state a number equal to the claim's own value, and a one-line second calculation that is correct but matches the first once names are ignored.
+Honest pages refused by mistake: a numbered list, a bold `**Judgment:**` label and a one-line second calculation that matches the first once names are ignored now pass (the last with a note on its receipt line). Still refused: a year or a product name with a digit on the same line as a calculated value, and a description that has to state a number equal to the claim's own value.
 
 Honest pages the new rules refuse: a value in brackets on its own (`({{a}})`), emphasis on a value (`**{{a}}**`), a value followed by a scale word that is not its recorded unit (`{{a}} million`, `{{a}}%`), two values separated only by a space, a link or image anywhere in a statement, `&` written as `&amp;`, a no-break space, a non-zero tolerance without decimals or wider than half the last shown digit, a calculated text that is not a cell of the data, a calculation that returns the same value on no rows (a true count of zero included), and a quote from a split's hashes, counts or proposal text.

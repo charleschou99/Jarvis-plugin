@@ -76,7 +76,8 @@ their Jarvis folder: {folder}
    result out of the description. Every number the program uses other than 0, 1 and 2
    (a cut-off, a window, a start date, a rounding) must be written in the description
    too, with what it is for. Jarvis refuses a program that uses a number the description
-   does not mention, and tells you which. Add it to the description only if the researcher
+   does not mention, or that compares the data with a word the description does not use
+   (a filter on "ZEPH" needs "ZEPH" in it), and tells you which. Add it only if the researcher
    agrees with it or it comes from a quoted source; a number remembered from memory is not
    a reason. The program must work from the rows: Jarvis runs it again with no rows and
    refuses a result that does not change. A program may return a word only if it is a
@@ -84,7 +85,8 @@ their Jarvis folder: {folder}
    half of the last digit shown. Jarvis keeps the result hidden until the second check.
 5. The second check. jarvis_issue_recompute_packet, then a second program written from
    the description alone, sent with jarvis_submit_recompute. The second program is held
-   to the same description: it may use no number the description does not mention. If you can start a helper
+   to the same description: it may use no number the description does not mention. A copy of
+   the first program, renamed or with lines that do nothing, is refused. If you can start a helper
    assistant, give it only the packet and let it write and send the program; never show
    it the first program. If you cannot, write it yourself from the description without
    looking back at the first program, and tell the researcher both calculations came

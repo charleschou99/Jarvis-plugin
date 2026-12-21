@@ -104,22 +104,26 @@ class AttackFindingTests(ClaimTestCase):
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_a_filter_on_a_word_the_definition_never_states_is_refused(self):
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             self.record("contract_count", WORD_FILTER, COUNT_DEFINITION)
+        self.assertEqual(caught.exception.reason, "unstated_constant")
+        self.assertIn("compared_text", {item.get("kind") for item in caught.exception.findings})
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_a_window_built_from_a_variable_is_refused(self):
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             self.record("contract_count", HIDDEN_WINDOW, COUNT_DEFINITION)
+        self.assertEqual(caught.exception.reason, "unstated_constant")
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_the_first_calculation_plus_an_unused_line_is_not_a_second_calculation(self):
         self.record("contract_count", HONEST_COUNT, COUNT_DEFINITION)
         self.assertTrue(receipts.regenerate(self.state, "contract_count")["identical"])
         issued = recompute.packet(self.state, ["contract_count"])
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             recompute.submit(self.state, issued["packet_id"], "contract_count",
                              self.script("second.py", HONEST_COUNT_PLUS_UNUSED_LINE), submitted_by="Second check")
+        self.assertEqual(caught.exception.reason, "primary_script_reused")
         self.assertNotEqual(receipts.grade(self.state, "contract_count"), "confirmed")
 
     def test_a_disputed_calculation_plus_an_unused_line_cannot_be_recorded_again(self):
@@ -129,9 +133,10 @@ class AttackFindingTests(ClaimTestCase):
         outcome = recompute.submit(self.state, issued["packet_id"], "contract_count",
                                    self.script("honest.py", HONEST_COUNT), submitted_by="Second analyst")
         self.assertEqual(outcome["outcome"], "disagreed")
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             self.record("contract_total", DOUBLED_PLUS_UNUSED_LINE.replace('"contract_count"', '"contract_total"'),
                         COUNT_DEFINITION)
+        self.assertEqual(caught.exception.reason, "recompute_disagreed")
 
     # --- a calculated value is a sentence about the world ---
 

@@ -112,6 +112,9 @@ class PageGateTests(ClaimTestCase):
                 self.assertIn("value_altered", self.found(line))
 
 
+STATES_THREE = "Number of distinct contract ids in the input, across at most 3 underlyings."
+
+
 class RecordTimeTests(ClaimTestCase):
     def record(self, claim_id, body, definition=COUNT_DEFINITION, **options):
         if not hasattr(self, "catalog"):
@@ -171,20 +174,19 @@ class RecordTimeTests(ClaimTestCase):
                      definition="Every underlying in the input, joined into one phrase.")
 
     def test_a_value_that_does_not_depend_on_the_rows_is_refused(self):
-        self.refused("value_not_from_data", "contract_count",
-                     # Passes the rule on numbers in a script (0 and 1 are trivial), but ignores the rows.
-                     'values = {"contract_count": sum(1 for _ in [0, 0, 0, 0]) + 0 * len(rows)}\n')
+        # The number is stated, so the rule on numbers in a script passes it; it ignores the rows.
+        self.refused("value_not_from_data", "contract_count", 'values = {"contract_count": 3 + 0 * len(rows)}\n',
+                     definition=STATES_THREE)
         self.assertEqual(receipts.claims(self.state), [])
         # A calculation that only fails on no rows is not affected.
         self.record("contract_count", self.COUNT)
 
     def test_a_second_check_that_does_not_depend_on_the_rows_is_refused(self):
-        self.record("contract_count", self.COUNT)
+        self.record("contract_count", self.COUNT, definition=STATES_THREE)
         receipts.regenerate(self.state, "contract_count")
         issued = recompute.packet(self.state, ["contract_count"])
         constant = self.work / "constant.py"
-        constant.write_text(HEAD + 'values = {"contract_count": sum(1 for _ in [0, 0, 0, 0])}\n' + TAIL,
-                            encoding="utf-8")
+        constant.write_text(HEAD + 'values = {"contract_count": 3}\n' + TAIL, encoding="utf-8")
         with self.assertRaises(Refused) as caught:
             recompute.submit(self.state, issued["packet_id"], "contract_count", constant, submitted_by="Second check")
         self.assertEqual(caught.exception.reason, "value_not_from_data")

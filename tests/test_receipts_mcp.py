@@ -76,7 +76,8 @@ ALL_TOOLS = {**{name: (readonly, stores, frozenset()) for name, (readonly, store
 NEW_MODULES = ("receipt_tools", "kit.dataset_proposals", "kit.exploration", "kit.receipts", "kit.recompute",
                "kit.refusals", "kit.calc_programs", "kit.plain_words", "kit.source_approvals")
 BUNDLED_FILES = ("receipt_tools.py", "kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py",
-                 "kit/plain_words.py", "kit/receipts.py", "kit/recompute.py", "kit/refusals.py",
+                 "kit/plain_words.py", "kit/program_identity.py", "kit/receipts.py", "kit/recompute.py",
+                 "kit/refusals.py",
                  "kit/script_constants.py", "kit/source_approvals.py")
 OFF_VALUES = (None, "", "0", "false", "yes", "on", "${user_config.receipts}")
 ON_VALUES = ("1", "true", "TRUE", " True ", " 1")

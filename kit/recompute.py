@@ -15,14 +15,19 @@ Protocol:
      ``abs(submitted - primary) <= tolerance``; strings agree when equal; a number against
      a string disagrees. Each submission is recorded as a numbered attempt.
   4. A submission that is the primary program is refused and not recorded
-     (``primary_script_reused``): its script sha256 equals the primary script's sha256, or
-     its canonical program form (``receipts.program_sha256``: comments, layout,
-     docstrings and argument annotations dropped, every identifier alpha-renamed in order
-     of first appearance) equals the primary's, so a renamed copy is refused too. The
-     primary's canonical digest is the one pinned in the claim (``program_sha256``), or,
-     for a claim recorded before that field existed, computed from the script file while
-     it still matches its pinned sha256. A script that changes between this check and the
-     run is refused with ``script_failed``.
+     (``primary_script_reused``). The check runs on the bytes that ran (``_refuse_copy``):
+     the same script sha256 is refused; otherwise both programs are reduced to their form
+     (``receipts.program_form``: ``kit/program_identity.py`` with the result label left
+     out). The primary's form is the one pinned on the claim when it was made by the same
+     ``program_identity.VERSION`` on the same Python minor version, else worked out again
+     from the script file while it still matches its pinned sha256; if that is impossible
+     the submission is refused with script_missing (the claim is already invalid). A
+     submission whose form cannot be worked out is refused with script_not_checkable,
+     never treated as different. Equal forms are refused when the larger size is above
+     ``program_identity.SMALL_PROGRAM_SIZE``. Equal small forms (one formula, where two
+     writers are expected to coincide) are accepted and recorded with
+     ``identical_form: true`` and ``form_size``, and the receipt line says so; unless the
+     submission holds lines its form drops (``receipts.has_dead_code``), which is refused.
   4a. Before it runs, the submission must pass the script-constant rule of
      ``kit/receipts.py`` against the definition in the packet: every number in it is
      trivial or written in that definition. Otherwise unstated_constant, input_not_gated,
@@ -44,7 +49,8 @@ journal connection) or immutable JSON under ``<state>/recompute/``. Attempts are
 Refusal reasons (``kit.refusals.Refused.reason``; ``subject`` = claim id, or packet id for
 unknown_packet):
   unknown_claim, not_computed, empty_packet, unknown_packet, claim_not_in_packet,
-  primary_script_reused, script_missing, script_failed, unstated_constant, input_not_gated,
+  primary_script_reused, script_missing (also: the primary's program is gone), script_failed,
+  unstated_constant, input_not_gated,
   script_not_checkable (the script-constant rule, step 4a), value_missing, invalid_value,
   value_not_from_data (step 4b), invalid_option (submitted_by is not a nonempty string).
 """
@@ -136,27 +142,43 @@ def _agrees(submitted, primary, tolerance):
     return False
 
 
-def _primary_program(primary):
-    """The primary's canonical program digest: pinned at record time, else from the file while it
-    still matches its pinned sha256 (claims recorded before the digest was pinned)."""
-    if primary.get("program_sha256"):
-        return primary["program_sha256"]
-    try:
-        original = Path(primary["script_path"]).read_bytes()
-    except OSError:
+def _refuse_copy(ran, primary, claim_id):
+    """The copy check on the verifier bytes that ran. Returns the size of the shared form
+    when the second program has the same form as the first and is small enough that two
+    writers are expected to coincide; None when the forms differ. Refuses otherwise."""
+    from . import program_identity
+    if ran["script_sha256"] == primary["script_sha256"]:
+        raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
+                      subject=claim_id)
+    mine = receipts.program_form(ran["code"], claim_id)
+    if mine is None:
+        raise Refused("script_not_checkable", "Jarvis cannot work out the form of this program (it is nested too "
+                      "deeply), so it cannot check that it is not a copy of the first.", subject=claim_id)
+    theirs = receipts.pinned_form(primary)
+    if theirs is None:
+        raise Refused("script_missing", "The first calculation's program is missing or has changed, so the "
+                      "second cannot be checked against it.", subject=claim_id)
+    if mine["sha256"] != theirs["sha256"]:
         return None
-    if _sha256(original).hexdigest() != primary["script_sha256"]:
-        return None
-    return receipts.program_sha256(original)
+    size = max(mine["size"], theirs["size"])
+    if size > program_identity.SMALL_PROGRAM_SIZE:
+        raise Refused("primary_script_reused", "The second program is the first one up to changes that cannot "
+                      "affect its result.", subject=claim_id)
+    if receipts.has_dead_code(ran["code"]):
+        raise Refused("primary_script_reused", "The second program has the same form as the first plus lines "
+                      "that do nothing; send it without them.", subject=claim_id)
+    return size
 
 
-def _reuses_primary(code, primary):
-    """True when the submitted bytes are the primary script, or the same program up to
-    comments, layout, docstrings and identifier names (``receipts.program_sha256``)."""
-    if _sha256(code).hexdigest() == primary["script_sha256"]:
-        return True
-    mine = receipts.program_sha256(code)
-    return mine is not None and mine == _primary_program(primary)
+def identical_form(state, claim_id):
+    """The shared form size when the first submitted second calculation for ``claim_id`` has
+    the same form as the primary (accepted because it is small); None otherwise."""
+    rows = _query(state, "SELECT record FROM recompute_attempts WHERE claim_id=? ORDER BY attempt LIMIT 1",
+                  (claim_id,))
+    for item in rows:
+        if item.get("identical_form"):
+            return item.get("form_size")
+    return None
 
 
 def packet(state, claim_ids):
@@ -228,7 +250,7 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
          "state": "agreed" | "disagreed"}  # status(...)["state"] after this attempt
 
     The primary value is never returned. Raises ``Refused`` with unknown_packet,
-    claim_not_in_packet, primary_script_reused, script_missing, script_failed,
+    claim_not_in_packet, primary_script_reused, script_missing, script_not_checkable, script_failed,
     unstated_constant, input_not_gated, script_not_checkable (the script-constant rule,
     checked against the packet's definition before the script runs), value_missing,
     invalid_value, value_not_from_data (step 4b) or invalid_option; a refused submission
@@ -249,7 +271,7 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
         code = Path(script).read_bytes()
     except OSError:
         raise Refused("script_missing", "The verifier script could not be read.", subject=claim_id) from None
-    if _reuses_primary(code, primary):
+    if _sha256(code).hexdigest() == primary["script_sha256"]:
         raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
                       subject=claim_id)
     rows = {}
@@ -262,17 +284,12 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
     if set(rows) != set(entry["inputs"]):
         raise Refused("claim_not_in_packet", "The packet's inputs do not match the claim.", subject=claim_id)
     try:
-        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id},
+        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id}, with_program=True,
                                   screen=lambda ran_code: receipts.refuse_unstated_constants(
                                       ran_code, entry["definition"], claim_id))
     except Refused as error:
         raise Refused(error.reason, str(error), subject=claim_id, findings=error.findings) from None
-    if ran["script_sha256"] == primary["script_sha256"]:
-        raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
-                      subject=claim_id)
-    if ran["script_sha256"] != _sha256(code).hexdigest():
-        # The file changed between the reuse check and the run; the bytes that ran were never checked.
-        raise Refused("script_failed", "The script changed while it was being submitted.", subject=claim_id)
+    same_form = _refuse_copy(ran, primary, claim_id)  # on the bytes that ran
     if claim_id not in ran["values"]:
         raise Refused("value_missing", f"The script produced no value named {claim_id!r}.", subject=claim_id)
     value = ran["values"][claim_id]
@@ -289,7 +306,8 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
                                 (claim_id,)).fetchone()
             attempt = {"attempt": row["last"] + 1, "packet_id": issued["packet_id"], "claim_id": claim_id,
                        "script_sha256": ran["script_sha256"], "value": value, "outcome": outcome,
-                       "submitted_by": submitted_by, "at": now()}
+                       "submitted_by": submitted_by, "at": now(),
+                       "identical_form": same_form is not None, "form_size": same_form}
             db.db.execute("INSERT INTO recompute_attempts(claim_id, attempt, record) VALUES (?, ?, ?)",
                           (claim_id, attempt["attempt"], encode(attempt)))
     finally:

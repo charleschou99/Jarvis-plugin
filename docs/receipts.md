@@ -1,0 +1,384 @@
+# Claim receipts
+
+## For researchers
+
+**What it does.** Jarvis can refuse to show a number it cannot prove. With this feature on, every number and every factual sentence on a page you ask for comes with proof. A number is proven when it was calculated from your approved data and a second, separately written calculation got the same answer. A fact is proven when its exact words are in a copy of the source that you saved. If any sentence lacks proof, Jarvis lists it and does not build the page.
+
+You do not type commands. You talk to the assistant in the chat window, and it does every step through Jarvis. You make the decisions.
+
+### Turn it on
+
+The feature is off by default. It is one setting, titled **Proof for every number**.
+
+- **Claude Desktop:** the Jarvis extension's settings have a switch with that title.
+- **Claude Code:** the app asks for the same option when the plugin is enabled, and lists it with the plugin's options afterwards.
+
+After you change the setting, restart the app so that Jarvis restarts. Where each setting sits inside each app has not been verified, so look for the title. Other apps (Cursor, ChatGPT, a terminal) need whoever installed Jarvis to switch it on. See the developer half below.
+
+### Your Jarvis folder
+
+Jarvis reads your files from one folder only: a folder named `Jarvis` in your Documents. Jarvis creates it the first time it is needed. Put your data files and saved copies of sources there. A data file is a table saved from your spreadsheet program as "CSV UTF-8", with the column names in the first row. Files anywhere else are refused.
+
+### What you do
+
+To start, say something like: "Jarvis, I want proof for every number. Use the file sales.csv in my Jarvis folder."
+
+1. **Put the data file in your Jarvis folder** and ask the assistant to use it.
+2. **Read what Jarvis found.** The assistant reports a headline (rows and columns), any warnings, any notes and anything that blocks. A warning might say that a column holds the same value on every row, or that two names have identical rows and may be the same thing listed twice. Notes need no decision. A block means the file must be fixed first.
+3. **Answer each warning in your own words, then say yes or no.** Only an explicit yes counts as approval. Asking the assistant to look at or analyse a file is not approval. Your answers are recorded with it.
+4. **Say where the working part of the data ends.** Give a date or a share of users. Jarvis keeps the rest aside, locked, for one fair final test.
+5. **Ask your questions.** For every number the assistant writes a small calculation and Jarvis runs it on your approved data. A second calculation, written separately, must get the same answer before the number counts as proven.
+6. **Save a copy of any source you want quoted.** For a fact from a paper, website or notice, save the source in your Jarvis folder as text or HTML. The assistant quotes exact words, and Jarvis checks that they are in your copy. Nothing is quoted from memory.
+7. **Expect opinions to be labelled.** They start with "Judgment:".
+8. **Ask for the page.** The assistant asks Jarvis to check it. Jarvis lists, line by line and in plain words, every sentence that has no proof. The page is built only when that list is empty. It ends with a Receipts section that starts with one sentence on how to read it.
+9. **Say when your choices are final.** Only then does the assistant record that, and the part kept aside opens for the final test. This cannot be undone.
+
+### An example
+
+```
+You:       Please use contracts_clean.csv for the ZEPH and QUOR study.
+Assistant: Data file 'contracts_clean': 16 rows, 5 columns. No warnings.
+           Jarvis found nothing wrong with it. Do you approve this data for research?
+You:       Yes.
+Assistant: Approved. Where does the working part of the data end?
+You:       Use trades up to 6 March 2031. Keep the rest aside.
+You:       What is the average time to expiry?
+Assistant: 25.5 days. It was calculated twice, by two separately written calculations, and they agree.
+You:       Make me a one-page note.
+Assistant: One sentence cannot be shown: a number in it was typed by hand.
+           I replaced it with a calculated number, and Jarvis now says all statements have proof.
+```
+
+### What the words on the page mean
+
+| Kind | Grade | Plain meaning |
+| --- | --- | --- |
+| computed | confirmed | Proven: calculated from your data, and a second, separately written calculation got the same answer. |
+| computed | regenerated | Calculated from your data and repeated with the same result. No second, independent check yet. |
+| computed | recorded | Calculated from your data once. Not yet rechecked. |
+| computed | disputed | In dispute: a second calculation got a different answer. |
+| computed | invalid | Broken: the data or the calculation changed after the number was recorded. |
+| sourced | excerpt_matched | Quoted: these exact words are in the saved source document. |
+| sourced | invalid | Broken: the saved source document is missing or has changed. |
+| judgment | judgment | Opinion: the author's view, not a fact. |
+
+### What it cannot tell you
+
+- It does not check that a sentence means what its proof supports, only that the proof exists.
+- It does not check that a saved source is a true copy of the original.
+- In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
+- Charts, tables and hover values are not checked. Only sentences are.
+- A chat approval is recorded when the assistant records it. It is told to wait for your yes. Nothing technical stops it from recording one you did not give.
+
+The [full list](#what-a-receipt-does-not-prove) is in the developer half.
+
+## For developers
+
+### What a receipt is
+
+A receipt is an immutable record of one claim, with a claim ID you choose (lowercase letters, `_` and `-` only, up to 64 characters, starting with a letter; no digits, because every citation shows the ID on the page). There are three kinds.
+
+- **Computed.** A script produced the value from registered data. The receipt pins the script (its sha256), the exact data partitions it read, a plain-language definition and the value. Jarvis runs the script. You never type the value.
+- **Sourced.** A saved file backs the statement. The receipt holds a locator (where it came from), the capture (the file's path and sha256) and the excerpt you rely on. The excerpt must occur in the capture. The locator `jarvis:split/DATASET_ID` points at a recorded split, and Jarvis writes that split's record as the capture.
+- **Judgment.** Your opinion. It can depend on other claims by ID. The document must label it.
+
+### Turn it on
+
+The switch is the environment variable `JARVIS_RECEIPTS`. The value `1` or `true` turns it on. Any other value is off.
+
+```powershell
+$env:JARVIS_RECEIPTS = "1"
+```
+
+- **Claude Desktop extension** (`clients/claude/jarvis.mcpb`): the feature ships inside the extension. Its setting, "Proof for every number", sets the variable.
+- **Claude Code plugin:** the same option is asked for when the plugin is enabled.
+- **Other clients:** whoever installed Jarvis sets the variable for the Jarvis process.
+- Exact menu paths and button names inside each app are not verified.
+
+With it off, Jarvis behaves as before, with the same 39 tools, and every command-line command below exits non-zero and prints one line saying how to turn it on. With it on there are 16 more tools (55). The dataset commands also see approved proposals, so `split-dataset` works on them.
+
+All commands take `--state DIR`, as the rest of `run.py` does. The examples use `--state var/receipts`.
+
+### The Jarvis folder
+
+Tools that take a file path accept it only inside one folder. By default it is a folder named `Jarvis` in the user's Documents (in the home folder if there is no Documents folder), created the first time it is needed. Set `JARVIS_RECEIPTS_DIR` to an absolute folder to use another one. If that variable is set to something that is not an existing absolute folder, Jarvis refuses file paths rather than falling back. A data file is a CSV saved as UTF-8 with a header row.
+
+### The chat tools
+
+Each result carries `plain_words`. Errors lead with plain words and end with the stable reason code in square brackets. The existing `jarvis_split_dataset` records the dividing line.
+
+| Tool | What it does | Who decides |
+| --- | --- | --- |
+| `jarvis_receipts_guide` | Returns the step-by-step guide for the assistant, with the program contract | Assistant |
+| `jarvis_propose_dataset` | Proposes a CSV from the Jarvis folder; runs the checks | Assistant |
+| `jarvis_get_dataset_proposal` | Reads a proposal, its hash, flags, notes and status | Assistant |
+| `jarvis_approve_dataset` | Records approval of the exact proposal ID and hash, with the researcher's answer to each warning | Researcher's explicit yes |
+| `jarvis_read_partition` | Reads the working part (or, once frozen, the part kept aside) and returns a read ID | Assistant |
+| `jarvis_freeze_exploration` | Makes the choices final and unlocks the holdout | Researcher says choices are final |
+| `jarvis_record_computed_claim` | Runs a chat calculation on read IDs and records the number, hidden | Assistant |
+| `jarvis_record_sourced_claim` | Records exact words from a saved copy | Assistant |
+| `jarvis_record_judgment` | Records a labelled opinion | Assistant |
+| `jarvis_list_claims` | Lists claims with grades, plain words and integrity findings | Assistant |
+| `jarvis_regenerate_claim` | Reruns a recorded calculation and says whether the number repeats | Assistant |
+| `jarvis_issue_recompute_packet` | Issues the second-check packet, with no result in it | Assistant |
+| `jarvis_submit_recompute` | Runs a second, separately written calculation for one claim | Assistant |
+| `jarvis_recompute_status` | Reads a claim's second-check state and attempts | Assistant |
+| `jarvis_check_document` | Checks page text and lists unproven lines in plain words | Assistant |
+| `jarvis_build_document` | Builds the page, or refuses and says which lines lack proof | Assistant |
+
+The two page tools take the page text and nothing else. A page built from chat needs every number `confirmed`; the lower `--require` levels exist on the command line only, so a page cannot be used to read a number before its second check.
+
+### Calculations sent from chat
+
+The assistant sends program text that defines `compute(inputs)`. The contract (`calc_programs.CONTRACT`):
+
+```
+Write plain Python that defines one function, compute(inputs), from the claim's
+plain-language definition alone. inputs maps each input name to that partition's rows: a
+list of dicts, one per row, every value a string exactly as in the CSV. Return a dict of
+named values; each value is a finite number or a string. The program does arithmetic on
+the rows and nothing else: no files, no network, no other programs. It may import only
+these standard modules: math, statistics, datetime, decimal, fractions, collections,
+itertools, functools, operator, bisect, heapq, re, json, calendar. It may not print, define
+a class, import typing, add an "if __name__" block or use a name that starts with two
+underscores. Format text with an f-string. Jarvis runs it in a separate process.
+```
+
+A tiny example:
+
+```python
+def compute(inputs):
+    rows = inputs["contracts"]            # list of {column: str}, exactly as in the CSV
+    return {"contract_count": len({row["contract_id"] for row in rows})}
+```
+
+Jarvis screens the exact bytes it will run, header and footer included. The screen allows:
+
+- imports only from the listed modules and only the listed members (`from statistics import mean`, or `import statistics` used as `statistics.mean`);
+- the built-ins in `ALLOWED_BUILTINS`, such as `len`, `sum`, `sorted`, `round` and `zip`;
+- names the program binds itself.
+
+The screen refuses:
+
+- a name bound by `import module` that is reassigned, passed around or aliased, because several standard modules expose `sys` or `os` as attributes;
+- any identifier that starts with two underscores, and any other built-in, whether it is used or rebound (`open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `globals`, `vars`, `type`, `input`, `print`). This covers every way a name can be bound, the `as` name of an import included;
+- a name the program reads but never binds, so nothing resolves through the interpreter behind the screen's back;
+- any attribute whose name starts with an underscore, and the introspection attributes that lead from a generator, frame, traceback or code object back to the interpreter (`gi_frame`, `f_globals`, `tb_frame`, `co_consts`, `mro`);
+- `.format` on anything but a text literal whose fields do not look inside a value, and `.format_map`, because a format field follows attributes at run time where the screen cannot see them. Use an f-string;
+- `class`, `match`, `async` and `await`, type-alias statements and type parameters;
+- a program longer than 20,000 characters, that is not valid Python, or that does not define exactly one top-level `compute(inputs)`.
+
+A refused program comes back with the line and the reason, so the assistant can correct it.
+
+This is a screen, not a sandbox. It refuses every way known to the module of reaching a file, the network, another process or the interpreter's internals, and `behavior_tests/test_claim_programs.py` keeps the known escapes as tests. It does not prove that no other way exists. The program still runs in a separate process, in isolated mode, with a minimal environment, a temporary working directory and a timeout that kills the process tree.
+
+Rules for the result and the second check:
+
+- The result is hidden from the assistant until the first second-check attempt is recorded: in the claim list, in the recording result and in any page.
+- One agreeing second check makes the number `confirmed`: Jarvis also reruns the first calculation once.
+- A refused calculation leaves no file behind, and a refused read or a refused request to make choices final leaves the state folder exactly as it was. Programs behind recorded claims are kept under `claims/programs/` in the state folder.
+- Scripts given to the command line (`run.py record-computed`, `submit-verifier`) are not screened. That is the developer's surface.
+
+### The command line
+
+The command line and the chat tools do the same things. The command line accepts any script, and it does not apply the screen above. The commands take the same state folder, so work can move between the two.
+
+### The workflow
+
+The example uses the synthetic files in `behavior_tests/fixtures/receipts/`. Copy them to a work folder first and use the copies. Refusals print one line to stderr, `refused: REASON subject=SUBJECT - message`, and exit with 1.
+
+**1. Propose the dataset.** Jarvis copies the CSV into the state folder, hashes it and runs its checks. Later edits to your file change nothing.
+
+```powershell
+python run.py --state var/receipts propose-dataset desk-contracts --kind observations --source "Synthetic fixture" --version 1 --path work/contracts_clean.csv --unique-key contract_id,date --proposed-by agent
+```
+
+The output is JSON with `proposal_id`, `proposal_sha256`, the declared checks (`--unique-key` is the one declared check; repeat it for more), `flags` and `notes`. This file has no flags. Key values are compared with surrounding whitespace stripped. A file whose content equals a dataset already in the catalog is refused as `dataset_exists`.
+
+**2. Show and approve it.** `show-proposal PROPOSAL_ID` prints the same record with its `status`. A person approves the exact proposal by ID and hash.
+
+```powershell
+python run.py --state var/receipts approve-proposal PROPOSAL_ID --hash PROPOSAL_SHA256 --reviewer "Ada Reviewer"
+```
+
+**3. Split before you read.** The existing command records a chronological split. Training is through 2031-03-06 and holdout is after.
+
+```powershell
+python run.py --state var/receipts split-dataset desk-contracts --date-column date --training-through 2031-03-06
+```
+
+Here the training partition has 8 rows and the holdout has 8.
+
+**4. Read a partition through the gate.** Every read is journaled and gets a read ID. Add `-o FILE` to also write the rows to a CSV file.
+
+```powershell
+python run.py --state var/receipts read-partition desk-contracts training --purpose "desk note" -o work/training.csv
+```
+
+The output has `read_id`, `row_count` (8) and the recorded partition sha256. `read-partition desk-contracts holdout ...` is refused with `holdout_not_frozen` until you freeze:
+
+```powershell
+python run.py --state var/receipts freeze-exploration desk-contracts --choices work/choices.json --frozen-by "Ada Reviewer"
+```
+
+`work/choices.json` holds `{"claims": ["mean_dte"]}`. `--choices` takes a JSON file, or JSON text on shells that keep the inner quotes (Windows PowerShell 5.1 strips them, so use a file there). Choices must commit to something: a non-empty set of named values. `{}` or only blank values are refused as `invalid_choices`. Freezing again with the same choices returns the stored freeze. Different choices are refused as `already_frozen`.
+
+**5. Record computed claims.** Name each input and the read ID it consumes. The script must follow the contract below.
+
+```powershell
+python run.py --state var/receipts record-computed contract_count --script work/dte_primary.py --input contracts=READ_ID --definition "Number of distinct contract ids in the input."
+python run.py --state var/receipts record-computed mean_dte --script work/dte_primary.py --input contracts=READ_ID --decimals 1 --definition "For each distinct contract, calendar days from its last trade date in the input to its expiry date, not counting the trade date; the claim is the mean over contracts."
+```
+
+`contract_count` is 4 and `mean_dte` is 25.5. Options: `--value-key` (default: the claim ID), `--decimals` (display only), `--unit` and `--tolerance` (absolute, used by the recompute; default 0). Data that did not come through a read ID is refused as `input_not_gated`. Other refusals worth knowing:
+
+- The definition and the unit may not contain the value as a number. Reword the definition.
+- A read taken before its dataset's registration changed cannot back a new claim (`source_changed`).
+- The same program on the same inputs, after its blind recompute disagreed, cannot be recorded again under a new ID (`recompute_disagreed`).
+- A tolerance other than zero is printed on the claim's receipt line.
+
+Script contract: Jarvis copies the script into a fresh temporary folder, writes `request.json` next to it and runs `python -I -B script request.json result.json` there. `request.json` is `{"inputs": {"NAME": [row, ...]}}`, where each row is a dict of strings as read from the CSV. The script exits 0 and writes `result.json` as `{"values": {"KEY": number-or-string}}`.
+
+**6. Regenerate.** This reruns the pinned script on the pinned inputs. An identical result raises the grade from `recorded` to `regenerated`. The grade follows the latest rerun: a later rerun that differs takes `regenerated` away until an identical rerun is recorded.
+
+```powershell
+python run.py --state var/receipts regenerate-claim contract_count
+python run.py --state var/receipts regenerate-claim mean_dte
+```
+
+**7. Recompute blind.** Issue a packet. It holds the definitions, the input partitions and the tolerance. It does not hold the value, the script or the read IDs.
+
+```powershell
+python run.py --state var/receipts recompute-packet contract_count mean_dte
+```
+
+A second party writes their own script from the definitions alone. Submit it once per claim:
+
+```powershell
+python run.py --state var/receipts submit-verifier PACKET_ID contract_count work/dte_verifier.py --submitted-by "Second analyst"
+python run.py --state var/receipts submit-verifier PACKET_ID mean_dte work/dte_verifier.py --submitted-by "Second analyst"
+```
+
+The output shows `outcome` (`agreed` or `disagreed`), never the primary value. Submitting the primary script, or a copy of it with only names changed, is refused as `primary_script_reused` and is not recorded. The first submission stands. A later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`.
+
+**8. Record sourced claims and a judgment.**
+
+```powershell
+python run.py --state var/receipts record-sourced split_rule --locator jarvis:split/desk-contracts --excerpt chronological
+python run.py --state var/receipts record-sourced listing_notice --locator fixture://zephyr-quorum/circular --capture work/listing_notice.txt --excerpt "lists weekly contracts on ZEPH and QUOR"
+python run.py --state var/receipts record-sourced tick_notice --locator fixture://zephyr-quorum/parameters --capture work/tick_notice.txt --excerpt "The minimum price increment for ZEPH and QUOR weekly contracts is 0.05 from the 2031 listing cycle."
+python run.py --state var/receipts record-judgment outlook --rationale "Short tenors usually roll weekly." --depends-on mean_dte
+```
+
+Whitespace runs are collapsed before the excerpt is matched, and matching is case-sensitive. An excerpt may not start or end inside a number of the capture, so `31` does not match inside `2031`. A capture whose bytes equal a registered dataset is refused as `input_not_gated`: dataset values reach a page only through a computed claim on a gated read. A judgment is blocked in a document when anything it depends on, directly or through other judgments, is disputed or invalid. A missing capture file is refused as `capture_missing`, and an excerpt that is not in the capture as `excerpt_not_in_capture`.
+
+**9. Look at the grades.** `list-claims` prints every claim with its current grade as JSON.
+
+**10. Check and build.**
+
+```powershell
+python run.py --state var/receipts check-document work/page_clean.md
+python run.py --state var/receipts build-document work/page_clean.md -o work/built.md
+```
+
+A clean check prints `{"findings": []}`. Otherwise it prints each finding on its own line and exits with 1:
+
+```
+2 finding(s):
+  grade_below_minimum subject=contract_count line=3
+  grade_below_minimum subject=mean_dte line=4
+```
+
+A refused build prints the `refused: build_refused` line, then one `  REASON subject=SUBJECT line=N` line per finding, and writes no file. A built document goes to the `-o` file. The command prints its claims and the sha256 of the source and output. Both commands take `--require recorded|regenerated|confirmed` (default `confirmed`), the lowest grade a computed claim may have. A recompute disagreement blocks the build at every level.
+
+### The document format
+
+The source is Markdown with one statement per line.
+
+```
+# Synthetic desk note
+
+The training partition holds {{contract_count}} contracts.
+Their mean time to expiry is {{mean_dte}} days.
+Contracts are split chronologically by trade date. [[split_rule]]
+The minimum price increment is 0.05 from the 2031 listing cycle. [[tick_notice]]
+Judgment: the short tenor suggests weekly rolls will dominate turnover. [[outlook]]
+```
+
+- `{{claim_id}}` inserts the value of a computed claim, using its `decimals`. It refuses a sourced or judgment claim.
+- `[[claim_id]]` attaches a claim of any kind to the line. In the built file it appears as `[claim_id]`.
+- A heading is one to six `#` followed by a space. Every other non-blank line, `#Title` included, is a statement and needs at least one marker. A leading `- ` or `* ` is fine. An unmarked line is `unreceipted_statement`. A heading named Receipts is refused as `reserved_heading`, because Jarvis appends the only Receipts section.
+- A line that cites a judgment must start with `Judgment:` (after any bullet). Otherwise it is `judgment_unlabelled`. The label stays in the built file.
+- **The number rule.** A number token is digits, optionally joined by single `.` or `,` between digits. `2014-03-05` is three tokens, and `1,250` is one. A number outside a marker is `hand_typed_number`, headings included. There is one exception. A line may carry typed numbers if it cites a sourced claim, cites no judgment, and has no `{{ }}` marker. Each typed token must then equal, as a string, a token in that claim's excerpt. So `0.05` is not covered by `10.055` or `0.050`, and `12` is not covered by `2012`. A sourced claim cited on another line covers nothing.
+- A `{{ }}` marker may not touch another value marker, a digit, or a `.` or `,` that would merge into the number. `{{a}}{{a}}` and `.{{a}}` are `hand_typed_number`. A sentence period after the marker is fine.
+- Text is read the way a reader sees it. HTML entities and forms like `½` or `¹²` count as digits.
+- Numbers on a sourced line must appear in the same order as in the cited excerpt. Swapping two numbers is `hand_typed_number`.
+- A marker for a claim that was never recorded is `unknown_claim`.
+
+The built file is the same text with values filled in. It ends with a `## Receipts` section that starts with one plain sentence on how to read it, then has one line per claim used, with its kind and grade. A computed line also carries the definition, script sha256 and input partitions. A sourced line carries the locator, capture sha256 and excerpt.
+
+### Grades
+
+| Kind | Grade | What it proves |
+| --- | --- | --- |
+| computed | `invalid` | The script file or an input partition no longer matches what the receipt pinned. |
+| computed | `disputed` | The bytes match, but a blind recompute disagreed. |
+| computed | `recorded` | A receipt exists and the bytes match. Nothing was checked twice. |
+| computed | `regenerated` | An unchanged rerun gave the identical value. The result is repeatable. |
+| computed | `confirmed` | Regenerated, and a blind recompute by a different script agreed. |
+| sourced | `invalid` | The capture is gone or its bytes changed. |
+| sourced | `excerpt_matched` | The excerpt occurs in the capture as it was saved. |
+| judgment | `judgment` | Nothing. It is labelled opinion. |
+
+Grades are live. A confirmed claim drops to `invalid` the moment its script or input changes. They are separate from the evidence status of study findings and do not change it.
+
+### Dataset proposals, flags and notes
+
+A dataset enters this path through a proposal, then a person's approval. Jarvis runs checks at proposal time:
+
+- **Declared checks** are the ones the proposer asks for (`--unique-key`). A violated declared check blocks approval, and no acknowledgement overrides it.
+- **Flags** come from default heuristics that need no hints. A constant column holding a number, an empty value or a missing-value marker such as `N/A` (a measure that was never filled in) is flagged. A constant column of any other text, such as one ticker, is a note. So are two entities in a text column that share identical rows in every other column, when the table has a real value column and the overlap is at least three rows and 5% of the smaller entity. Many such pairs collapse into one summary flag. Each flag has a `flag_id` and must be acknowledged.
+- **Notes** are information for the reviewer, such as a column that holds one ticker. They need no acknowledgement and never block.
+
+The approver reads `show-proposal`, then approves with the proposal hash, a reviewer name and one `--ack FLAG_ID=NOTE` per flag. A note must not be blank. Example, for `prices_reused_id.csv`, which has one flag:
+
+```
+refused: unacknowledged_flag subject=desk-prices - Flag f3c0c8909fe432b5 needs an acknowledgement note.
+```
+
+```powershell
+python run.py --state var/receipts approve-proposal PROPOSAL_ID --hash PROPOSAL_SHA256 --reviewer "Ada Reviewer" --ack "f3c0c8909fe432b5=Checked against the vendor file; ALDR and CYRN are a re-list."
+```
+
+A proposal is approved by a person, not by the agent that wrote it. The hash makes the approval cover those exact bytes and checks. An edited proposal has a different hash. In chat, `jarvis_approve_dataset` takes the same hash and passes the researcher's answers as the acknowledgements.
+
+### Writing a page that passes
+
+The examples below were run against the synthetic state from the workflow. Each is one line checked with `check-document`.
+
+- **Write dates the way the source writes them.** The split record holds `2031-03-06`. With a sourced claim `split_date` whose excerpt is `2031-03-06`, `Training runs through 2031-03-06. [[split_date]]` passes. `2031-03-6` gives `hand_typed_number`.
+- **A name that contains digits counts as a number.** The line needs a sourced claim whose excerpt contains the name. `Volume rose in the 2031 listing cycle. [[listing_notice]]` gives `hand_typed_number`, because that excerpt has no `2031`. Citing `[[tick_notice]]` passes.
+- **Do not mix a computed value and a sourced number on one line.** `There are {{contract_count}} contracts and a 0.05 increment. [[tick_notice]]` gives `hand_typed_number`. Write two lines: one with `{{contract_count}}`, one with `0.05` and `[[tick_notice]]`.
+- **Keep digits out of a judgment line.** `Judgment: the 0.05 increment will bind. [[outlook]]` gives `hand_typed_number`. State the figure on its own receipted line and write `Judgment: the increment stated above will bind. [[outlook]]`.
+- **Give every line a marker.** `This page summarises the desk.` gives `unreceipted_statement`. Make it a heading (`## About this page` passes) or drop it.
+- **Compute totals, counts and chart readings.** `Across both files there are 12 contracts in total.` gives `unreceipted_statement` and `hand_typed_number`. Write a script, read each file through the gate and record a computed claim.
+
+### What a receipt does not prove
+
+- **Chat calculations are screened, not sandboxed.** They are limited to arithmetic on the data, which blocks the known ways of reaching files, the network or other programs. It is not a proof that no other way exists. A calculation can still use the computer's memory and processor until the time limit stops it.
+- **Command-line scripts are not screened at all.** A script can read other files. The blind recompute raises the cost of an honest mistake. It does not raise the cost of deliberate fraud.
+- **Independence is procedural.** Jarvis refuses a reused script. It cannot prove the second party never saw the first.
+- **In a chat with a single assistant, both calculations are written by the same assistant.** Jarvis hides the first result and refuses a copy, but the same mistake in reasoning can be made twice. Where the assistant can start a helper, the helper gets only the description.
+- **Meaning is not checked.** The gate proves a figure came from a receipt. It does not prove that the sentence around it says what the receipt supports.
+- **An outside capture is whatever file was saved.** Jarvis checks that the excerpt is in it, not that the capture is genuine.
+- **A sourced receipt proves the words are in a saved file,** not that the file is a true copy of the source. A file the assistant wrote or exported itself can be cited, which means a computed figure can be passed off as a quotation. Check the locator on the receipt line.
+- **Number matching is by digits and order, not meaning.** A number is covered if it appears in the cited excerpt, whatever it measures there.
+- **A sentence labelled as a judgment passes whatever it says, and a heading needs no receipt.** Both are visible to the reader as what they are.
+- **The reuse and repeat-dispute checks compare program structure.** A script changed in substance, even trivially, is a new program.
+- **The same-content checks compare whole files.** A re-export, a reordered copy or an extract of a registered dataset is not recognised.
+- **A freeze records what was declared.** Jarvis cannot tell whether the declaration is meaningful.
+- **A chat approval is recorded when the assistant calls the tool.** The assistant is told to wait for an explicit yes, but nothing technical stops it from recording an approval the researcher did not give. The same is true of brief approval. The record shows the reviewer label and the answers, so it can be audited afterwards.
+- **Assumptions inside a script are not checked.** A hard-coded cut-off justified by a remembered fact is not a statement on the page.
+- **Numbers written as words are not caught.** Charts, tables and hover values are not checked, only sentences. Non-Markdown pages are not covered yet.
+- **Anyone with write access to the state folder can alter records,** as with the rest of Jarvis.
+- **Flags are heuristics.** A clean proposal is not proof that the data is right.

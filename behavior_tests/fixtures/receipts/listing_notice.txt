@@ -1,0 +1,4 @@
+Zephyr Quorum Exchange (a fictional venue invented for Jarvis tests)
+Circular: the exchange lists weekly
+contracts on ZEPH and QUOR, each expiring on the stated date.
+Settlement is in cash.

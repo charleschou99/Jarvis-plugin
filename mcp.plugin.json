@@ -2,7 +2,8 @@
   "mcpServers": {
     "jarvis": {
       "command": "uv",
-      "args": ["run", "--script", "${CLAUDE_PLUGIN_ROOT}/server.py"]
+      "args": ["run", "--script", "${CLAUDE_PLUGIN_ROOT}/server.py"],
+      "env": { "JARVIS_RECEIPTS": "${user_config.receipts}" }
     }
   }
 }

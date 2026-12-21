@@ -1,6 +1,7 @@
 """Journaled research operations shared by MCP, the demo and the developer CLI."""
 import csv
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import uuid
@@ -13,6 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 TRIALS = {"trial-discovery": "discovery", "trial-study": "study"}
 FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing", "order": "study",
            "study": "study", "engineering": "engineering", "recipe-review": "engineering", **TRIALS}
+
+
+def dataset_catalog(state, bundled_only):
+    """Registered datasets, plus approved proposals only when JARVIS_RECEIPTS is "1" or "true"."""
+    if os.environ.get("JARVIS_RECEIPTS", "").strip().lower() in ("1", "true"):
+        from . import dataset_proposals
+        return dataset_proposals.catalog(state, root=ROOT, bundled_only=bundled_only)
+    return datasets.registry(ROOT, bundled_only=bundled_only)
 
 
 def completed(db, run_id, action):
@@ -48,7 +57,7 @@ def study_inputs(args, db, order):
     if args.dataset_id is None or (args.ledger_dataset_id is None) != (args.marks_dataset_id is None):
         raise ValueError("Provide observations and, for P&L, both ledger and marks.")
     identifiers = dict(zip(datasets.KINDS, (args.dataset_id, args.ledger_dataset_id, args.marks_dataset_id)))
-    catalog = datasets.registry(ROOT, bundled_only=args.bundled_only)
+    catalog = dataset_catalog(args.state, args.bundled_only)
     records = {kind: datasets.require_split(db, catalog, identifier, kind)
                for kind, identifier in identifiers.items() if identifier is not None}
     method = profiles.analysis_method(order)
@@ -357,7 +366,7 @@ def operate(state, action, *, topic=None, profile=None, revision=None, trace="of
             config=ROOT / "factories.json", timeout=None, **options):
     """Execute one operation with a private connection; never share it across MCP requests."""
     if action == "list-datasets":
-        catalog = datasets.registry(ROOT, bundled_only=bundled_only)
+        catalog = dataset_catalog(state, bundled_only)
         return {"datasets": [datasets.metadata(key, entry) for key, entry in catalog.items()]}
     # Omitted options are part of historical journal inputs and their evidence digests.
     if action == "study":
@@ -380,7 +389,7 @@ def operate(state, action, *, topic=None, profile=None, revision=None, trace="of
     db = Journal(state, timeout=timeout)
     try:
         if action == "split-dataset":
-            catalog = datasets.registry(ROOT, bundled_only=bundled_only)
+            catalog = dataset_catalog(state, bundled_only)
             user_column = getattr(args, "user_column", None)
             if bool(user_column) == bool(args.training_through):
                 raise ValueError("Specify exactly one of user_column or training_through.")

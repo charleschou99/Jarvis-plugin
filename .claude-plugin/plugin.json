@@ -3,5 +3,13 @@
   "version": "0.6.3",
   "description": "Use Jarvis research across topics from Claude Code.",
   "author": { "name": "Jarvis" },
-  "mcpServers": "./mcp.plugin.json"
+  "mcpServers": "./mcp.plugin.json",
+  "userConfig": {
+    "receipts": {
+      "type": "boolean",
+      "title": "Proof for every number",
+      "description": "When on, Jarvis shows a number or a fact as proven only if it can back it up: calculated from data you approved and checked by a second calculation, quoted from a document you saved, or labelled as an opinion. To check numbers, Jarvis runs small calculation programs written by the assistant on this computer; they may only do arithmetic on your data. Your files go in a folder named Jarvis in your Documents. Off by default.",
+      "default": false
+    }
+  }
 }

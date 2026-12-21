@@ -87,6 +87,10 @@ The returned `approval_id` can be used to create a work order. The reviewer labe
 
 Existing journals and review history are retained. Previously signed approvals can be used as ordinary approval records when their draft and hash still match; their old certificates remain in the history. Reviewer key files, passwords, registries, and bridge configuration are no longer used. Stop any old review bridge or reviewer UI and restart the client to load the new tools.
 
+## Proof for every number
+
+Off by default. Switch on **Proof for every number** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app. Jarvis then shows a number or a fact as proven only when it can back it up: calculated from data you approved and confirmed by a second, separately written calculation, quoted from a source you saved, or labelled as an opinion. A page with an unproven sentence does not build, and Jarvis says which sentence in plain words. Everything happens in the chat window: you put a file in your Jarvis folder, answer Jarvis's questions and approve by saying yes. There is no command to type. [Claim receipts](docs/receipts.md)
+
 ## Set the Windows launch environment
 
 To share research records between chat and the optional CLI or browser review app, use the same absolute `JARVIS_STATE_DIR` in each process. Keep your existing journal directory if already configured. For a personal installation:

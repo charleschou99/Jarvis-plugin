@@ -21,13 +21,16 @@ TEXT_SUFFIXES = frozenset({".py", ".json", ".md", ".toml", ".csv", ".html", ".js
 # katex-LICENSE has no suffix. It is third-party text, same as katex.min.js.
 TEXT_NAMES = frozenset({"katex-LICENSE"})
 ALLOW = tuple(sorted((
-    "factories.json", "manifest.json", "pyproject.toml", "review_http.py", "review_queue.py", "server.py",
+    "factories.json", "manifest.json", "pyproject.toml", "receipt_tools.py", "review_http.py", "review_queue.py",
+    "server.py",
     *(f"daily/{name}" for name in (
         "__init__.py", "agenda.py", "feasibility.py", "lessons.py", "memory.py", "reflection.py", "service.py")),
     *(f"kit/{name}" for name in (
-        "__init__.py", "approval.py", "calculations.py", "cli_output.py", "datasets.py", "design.py", "engine.py",
-        "interpretations.py", "lesson_experiment.py", "model.py", "outcomes.py", "profiles.py", "research.py", "retrieval.py", "store.py",
-        "study.py", "telemetry.py", "validation.py", "views.py", "warm.py")),
+        "__init__.py", "approval.py", "calc_programs.py", "calculations.py", "cli_output.py", "dataset_proposals.py",
+        "datasets.py", "design.py", "engine.py", "exploration.py", "interpretations.py", "lesson_experiment.py",
+        "model.py", "outcomes.py", "plain_words.py", "profiles.py", "receipts.py", "recompute.py", "refusals.py",
+        "research.py", "retrieval.py", "store.py", "study.py", "telemetry.py", "validation.py", "views.py",
+        "warm.py")),
     *(f"recipes/{name}" for name in (
         "__init__.py", "daily-range-gap.json", "daily_range_gap.py", "equity-events.json",
         "index-options.json", "paired_event_change.py", "software-ab.json", "software_ab.py")),

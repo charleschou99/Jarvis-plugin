@@ -1,0 +1,7 @@
+index_id,member,sector,weight
+IDX-NORTH,ALFA,tech,0.0500
+IDX-NORTH,BRVO,energy,0.0500
+IDX-NORTH,CHRL,health,0.0500
+IDX-SOUTH,DLTA,tech,0.0500
+IDX-SOUTH,ECHO,energy,0.0500
+IDX-SOUTH,FXTR,health,0.0500

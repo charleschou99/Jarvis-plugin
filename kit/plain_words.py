@@ -1,0 +1,264 @@
+"""Plain words for claim receipts, for a researcher who has never seen a command line.
+
+The gate modules speak in stable reason codes (``kit/refusals.py``) because tests and
+programs need them. A person needs to be told what happened and what to do next. This
+module holds that wording in one place and nothing else: it never decides anything.
+
+``WORDS`` maps every reason code the claim-receipt modules can raise or report to
+``(meaning, next_step)``. ``behavior_tests/test_claim_plain_words.py`` fails when a reason
+is added to a gate module without wording here.
+
+Wording rules: say what happened, then what to do. No reason codes, hashes, file formats
+or program names in the sentences. "The working part" is the training partition and "the
+part kept aside" is the holdout.
+"""
+import re
+
+
+WORDS = {
+    # data files and their approval
+    "invalid_id": ("That name cannot be used for a data file.",
+                   "Pick a short name made of letters, digits, dots, dashes or underscores."),
+    "dataset_exists": ("Jarvis already has this data, under this name or with the same contents.",
+                       "Use the data that is already there, or pick a new name if this file really is different."),
+    "invalid_kind": ("Jarvis was not told what kind of table this is.",
+                     "The assistant should say whether it holds observations, a ledger or marks."),
+    "invalid_field": ("The data file's origin or version is missing.",
+                      "Say where the file came from and which version or date it is."),
+    "unreadable": ("Jarvis could not read that file as a table.",
+                   "Save it from your spreadsheet program as 'CSV UTF-8', with the column names in the "
+                   "first row, and try again."),
+    "unknown_check": ("The assistant asked for a check Jarvis does not have.",
+                      "The assistant should ask only for the unique-rows check."),
+    "unknown_column": ("A check named a column the file does not have.",
+                       "The assistant should use the column names exactly as they appear in the file."),
+    "unknown_proposal": ("Jarvis has no record of that data file being proposed.",
+                         "Ask the assistant to propose the file again."),
+    "hash_mismatch": ("The approval was for a different version of the proposal than the one on record.",
+                      "Ask the assistant to show the proposal again and approve that one."),
+    "declared_check_violated": ("Rows that should each appear once are repeated in the file.",
+                                "This cannot be approved as it is. Fix the file, or decide the rows are not "
+                                "meant to be unique, and propose it again."),
+    "unacknowledged_flag": ("One of the warnings about this file has not been answered.",
+                            "Say, for each warning, why the data is still fine to use."),
+    "unknown_flag": ("An answer was given to a warning this file does not have.",
+                     "Ask the assistant to show the warnings again."),
+    "invalid_reviewer": ("The approval has no name on it.",
+                         "Say who is approving, in up to 100 characters."),
+    "snapshot_changed": ("Jarvis's saved copy of this file has changed since it was proposed.",
+                         "Do not use it. Ask the assistant to propose the file again from the original."),
+    "path_refused": ("Jarvis reads files only from your Jarvis folder, and that file is not in it.",
+                     "Move or copy the file into your Jarvis folder and ask again."),
+    # reading data
+    "unknown_dataset": ("Jarvis does not know that data.",
+                        "It has to be proposed and approved by you first."),
+    "split_missing": ("The data has not yet been divided into a working part and a part kept aside.",
+                      "Decide where the dividing line is, then ask the assistant to record it."),
+    "source_changed": ("The data has changed since it was divided into its two parts.",
+                       "Numbers taken before the change cannot be trusted. Divide the new data and start again."),
+    "holdout_not_frozen": ("The part kept aside is still locked.",
+                           "It opens only after you say your choices on the working part are final."),
+    "partition_changed": ("Jarvis's saved rows for this data no longer match what was recorded.",
+                          "Do not use them. Divide the data again and redo the numbers."),
+    "invalid_role": ("Jarvis was asked for a part of the data that does not exist.",
+                     "The assistant should ask for the working part or the part kept aside."),
+    "unknown_read": ("A calculation pointed at a reading of the data that Jarvis has no record of.",
+                     "The assistant should read the data through Jarvis first and use that reading."),
+    "invalid_purpose": ("The reason for looking at the data was left out.",
+                        "The assistant should say in a few words why it is reading the data."),
+    "already_frozen": ("Your choices for this data were already made final.",
+                       "They cannot be changed afterwards. That is what makes the final test fair."),
+    "invalid_choices": ("Nothing was written down as the final choices.",
+                        "Say what you settled on, for example the method and its settings."),
+    "invalid_freezer": ("The final choices have no name on them.",
+                        "Say who is making them final."),
+    # recording statements
+    "invalid_claim_id": ("That label cannot be used for a statement.",
+                         "The assistant should use lowercase letters, dashes or underscores, with no digits."),
+    "claim_exists": ("A statement with that label is already recorded, and records cannot be changed.",
+                     "The assistant should record the new statement under a new label."),
+    "definition_missing": ("The number has no description of how it is worked out.",
+                           "The assistant should describe the calculation in plain words."),
+    "input_not_gated": ("The calculation tried to use data that did not come through Jarvis.",
+                        "Only data you approved, read through Jarvis, can back a number."),
+    "script_missing": ("The calculation's program could not be found.",
+                       "The assistant should send the program again."),
+    "script_failed": ("The calculation did not finish, or it did not produce a usable number.",
+                      "The assistant should fix the calculation and run it again."),
+    "program_refused": ("Jarvis refused to run that calculation because it does more than arithmetic "
+                        "on the data.",
+                        "The assistant should rewrite it without files, the internet or other programs."),
+    "value_missing": ("The calculation ran but did not produce the number it was meant to.",
+                      "The assistant should make the calculation return a value under the statement's label."),
+    "invalid_value": ("The calculation produced something that is not a usable number or short text.",
+                      "The assistant should fix the calculation."),
+    "invalid_option": ("One of the details given with this request is not allowed.",
+                       "The assistant should read the technical detail and correct it."),
+    "capture_missing": ("The saved copy of the source document is missing.",
+                        "Save the source in your Jarvis folder and ask again."),
+    "capture_changed": ("The saved copy of the source document has changed since it was quoted.",
+                        "The quotation no longer counts. Save the source again and record a new quotation."),
+    "excerpt_not_in_capture": ("Those words are not in the saved source document.",
+                               "Quote the source exactly as it is written, or drop the statement."),
+    "unsupported_locator": ("Jarvis cannot use that as the place a quotation came from.",
+                            "Save a copy of the source in your Jarvis folder and quote from that."),
+    "unknown_dependency": ("An opinion leans on a statement that was never recorded.",
+                           "Record that statement first, or remove the link."),
+    "unknown_claim": ("This points to a statement that was never recorded.",
+                      "Record it first, or remove the reference."),
+    "not_computed": ("Only a calculated number can be rechecked this way.",
+                     "Quotations and opinions are checked differently."),
+    # the second, independent calculation
+    "empty_packet": ("No number was named for the second check.",
+                     "The assistant should name at least one calculated number."),
+    "unknown_packet": ("Jarvis has no record of that second-check request.",
+                       "The assistant should ask for a new one."),
+    "claim_not_in_packet": ("That number is not part of this second-check request.",
+                            "The assistant should ask for a second check that includes it."),
+    "primary_script_reused": ("The second calculation is a copy of the first one, so it proves nothing.",
+                              "It has to be written separately, from the description alone."),
+    "recompute_disagreed": ("A second, separately written calculation got a different answer.",
+                            "Do not rely on this number. Find out which calculation is wrong; the dispute "
+                            "stays on record."),
+    # integrity of what was recorded
+    "script_changed": ("The calculation behind this number has changed or gone missing since it was recorded.",
+                       "The number no longer counts. Record it again."),
+    "input_changed": ("The data behind this number has changed since it was recorded.",
+                      "The number no longer counts. Record it again on the current data."),
+    "value_changed": ("Running the same calculation again gave a different number.",
+                      "Do not rely on it until the assistant finds out why it is not repeatable."),
+    # the page
+    "hand_typed_number": ("A number here was typed by hand. It did not come from a calculation or a "
+                          "quoted source.",
+                          "Replace it with a calculated number or an exact quotation, or remove it."),
+    "unreceipted_statement": ("This sentence has no proof attached.",
+                              "Attach a calculation, a quotation or an opinion label, or remove it."),
+    "value_marker_not_computed": ("This line shows a number that is not the result of a calculation.",
+                                  "Only calculated numbers can be inserted as values."),
+    "judgment_unlabelled": ("This is an opinion, but it is not labelled as one.",
+                            "Start the sentence with the word Judgment."),
+    "grade_below_minimum": ("This number was calculated but has not yet passed its second, independent check.",
+                            "Ask for the second check before the page is built."),
+    "reserved_heading": ("The page has its own heading called Receipts.",
+                         "Rename it. Jarvis adds the Receipts section itself."),
+    "build_refused": ("The page cannot be built yet because some statements have no proof.",
+                      "Fix the lines listed, then build again."),
+}
+GRADES = {
+    ("computed", "confirmed"): "Proven: calculated from your data, and a second, separately written "
+                               "calculation got the same answer.",
+    ("computed", "regenerated"): "Calculated from your data and repeated with the same result. No second, "
+                                 "independent check yet.",
+    ("computed", "recorded"): "Calculated from your data once. Not yet rechecked.",
+    ("computed", "disputed"): "In dispute: a second calculation got a different answer.",
+    ("computed", "invalid"): "Broken: the data or the calculation changed after the number was recorded.",
+    ("sourced", "excerpt_matched"): "Quoted: these exact words are in the saved source document.",
+    ("sourced", "invalid"): "Broken: the saved source document is missing or has changed.",
+    ("judgment", "judgment"): "Opinion: the author's view, not a fact.",
+}
+LEGEND = ("How to read the receipts: 'computed, confirmed' means the number was calculated from the data and a "
+          "second, separately written calculation got the same answer. 'sourced' means the words are quoted "
+          "from a saved document. 'judgment' means it is the author's opinion, not a fact.")
+_HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
+
+
+def explain(reason):
+    """``{"meaning": str, "next_step": str}`` for a reason code; a neutral fallback if unknown."""
+    meaning, step = WORDS.get(reason, ("Jarvis refused this request.",
+                                       "The assistant should read the technical detail and try again."))
+    return {"meaning": meaning, "next_step": step}
+
+
+def refusal(reason, detail=""):
+    """One message for a refused request: plain words first, the technical detail last."""
+    words = explain(reason)
+    text = f"{words['meaning']} {words['next_step']}"
+    return f"{text} [{reason}: {detail}]" if detail else f"{text} [{reason}]"
+
+
+def grade(kind, value):
+    """Plain words for a claim's grade."""
+    return GRADES.get((kind, value), f"{kind}, {value}")
+
+
+def _count(number, noun):
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _flag(flag):
+    column = flag["columns"][0] if flag.get("columns") else "?"
+    if flag["check"] == "constant_column":
+        return (f"Column '{column}' holds the same value on every row. It may be a placeholder that was never "
+                f"filled in rather than real data.")
+    if flag.get("summary"):
+        least = "at least " if flag.get("pair_count_at_least") else ""
+        examples = "; ".join(f"'{item['entities'][0]}' and '{item['entities'][1]}' ({item['shared_rows']} rows)"
+                             for item in flag.get("examples", ()))
+        return (f"In column '{column}', {least}{flag['pair_count']} pairs of names have rows that are identical "
+                f"in every other column. They may be the same thing listed under two names. The largest: "
+                f"{examples}.")
+    first, second = flag["entities"]
+    share = round(flag["shared_fraction"] * 100)
+    return (f"In column '{column}', '{first}' and '{second}' have {_count(flag['shared_rows'], 'row')} that are "
+            f"identical in every other column ({share}% of the smaller one). They may be the same thing "
+            f"listed under two names.")
+
+
+def proposal(record):
+    """Plain words for a dataset proposal: what it is, what blocks it, what needs a decision.
+
+    Returns ``{"headline": str, "blocking": [str], "warnings": [{"flag_id": str, "plain":
+    str}], "notes": [str], "question": str | None}``. ``question`` is the thing to ask the
+    researcher, or None when the file cannot be approved as it is.
+    """
+    blocking = [f"Rows that should each appear once (by {', '.join(item['columns'])}) are repeated. {item['detail']}"
+                for item in record.get("declared", ()) if item["status"] == "violated"]
+    warnings = [{"flag_id": flag["flag_id"], "plain": _flag(flag)} for flag in record.get("flags", ())]
+    notes = [f"Column '{note['columns'][0]}' always holds '{note['value']}'. That is normal for a file about one "
+             f"thing; no decision is needed." for note in record.get("notes", ())]
+    headline = (f"Data file '{record['dataset_id']}' from {record['source']} ({record['version']}): "
+                f"{_count(record['row_count'], 'row')}, {_count(len(record['columns']), 'column')}.")
+    if record.get("status") == "approved":
+        return {"headline": headline + " You approved it.", "blocking": [], "warnings": warnings, "notes": notes,
+                "question": None}
+    if blocking:
+        question = None
+        headline += " It cannot be approved as it is."
+    elif warnings:
+        question = (f"Jarvis found {_count(len(warnings), 'warning')}. For each one, is the data still fine to "
+                    f"use, and why? Then: do you approve this data for research?")
+        headline += (" 1 warning needs your decision." if len(warnings) == 1
+                     else f" {len(warnings)} warnings need your decision.")
+    else:
+        question = "Jarvis found nothing wrong with it. Do you approve this data for research?"
+        headline += " No warnings."
+    return {"headline": headline, "blocking": blocking, "warnings": warnings, "notes": notes, "question": question}
+
+
+def document(source, findings):
+    """Plain words for a document check.
+
+    Returns ``{"headline": str, "lines": [{"line": int, "text": str, "problems": [str]}]}``
+    with one entry per line that has a finding, in page order. Findings without a line
+    (there are none today) are listed under line 0.
+    """
+    lines = source.splitlines() if isinstance(source, str) else []
+    statements = sum(1 for line in lines if line.strip() and not _HEADING.match(line))
+    by_line = {}
+    for item in findings:
+        words = explain(item["reason"])
+        text = f"{words['meaning']} {words['next_step']}"
+        if item.get("subject"):
+            text += f" (about: {item['subject']})"
+        by_line.setdefault(item.get("line") or 0, [])
+        if text not in by_line[item.get("line") or 0]:
+            by_line[item.get("line") or 0].append(text)
+    listed = [{"line": number, "text": lines[number - 1].strip() if 0 < number <= len(lines) else "",
+               "problems": problems} for number, problems in sorted(by_line.items())]
+    if not listed:
+        headline = ("The one statement on the page has proof. The page can be built." if statements == 1
+                    else f"All {statements} statements on the page have proof. The page can be built.")
+    else:
+        headline = (f"The page has {_count(statements, 'statement')}. {_count(len(listed), 'line')} cannot be "
+                    f"shown yet because the proof is missing or broken.")
+    return {"headline": headline, "lines": listed}

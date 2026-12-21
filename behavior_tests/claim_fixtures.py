@@ -9,7 +9,7 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
-from kit import exploration, receipts, recompute
+from kit import exploration, receipts, recompute, source_approvals
 from kit.store import Journal
 
 
@@ -49,6 +49,19 @@ class ClaimTestCase(unittest.TestCase):
         shutil.copyfile(FIXTURES / name, target)
         return target
 
+    def approve_source(self, path, locator, expect_flags=()):
+        """Propose a saved source and approve it as the researcher would, answering every warning.
+
+        ``expect_flags`` lists the warning checks the proposal must raise, exactly: a genuine
+        saved outside source raises none.
+        """
+        proposal = source_approvals.propose(self.state, path=path, locator=locator, proposed_by="agent")
+        self.assertEqual(sorted(flag["check"] for flag in proposal["flags"]), sorted(expect_flags), proposal["flags"])
+        return source_approvals.approve(self.state, proposal["proposal_id"], proposal["proposal_sha256"],
+                                        reviewer="Ada Reviewer",
+                                        acknowledged_flags={flag["flag_id"]: "Compared with the original."
+                                                            for flag in proposal["flags"]})
+
     def operator_catalog(self, dataset_id=DATASET, fixture="contracts_clean.csv"):
         """A catalog entry in the exact ``datasets.registry`` shape, as an operator would register it."""
         path = self.copy(fixture, dataset_id + ".csv")
@@ -85,11 +98,13 @@ class ClaimTestCase(unittest.TestCase):
         self.record_dte("contract_count", primary, read)
         self.record_dte("mean_dte", primary, read, decimals=1)
         self.notice = self.copy("listing_notice.txt")
+        self.approve_source(self.notice, "fixture://zephyr-quorum/circular")
         receipts.record_sourced(self.state, "split_rule", locator="jarvis:split/" + DATASET,
                                 excerpt='"kind":"chronological"')
         receipts.record_sourced(self.state, "listing_notice", locator="fixture://zephyr-quorum/circular",
                                 capture=self.notice, excerpt=NOTICE_EXCERPT)
         self.tick_notice = self.copy("tick_notice.txt")
+        self.approve_source(self.tick_notice, "fixture://zephyr-quorum/parameters")
         receipts.record_sourced(self.state, "tick_notice", locator="fixture://zephyr-quorum/parameters",
                                 capture=self.tick_notice, excerpt=TICK_EXCERPT)
         receipts.record_judgment(self.state, "outlook", rationale="Short tenors usually roll weekly.",

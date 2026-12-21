@@ -147,6 +147,7 @@ def parser():
 
 RECEIPT_SWITCH = "JARVIS_RECEIPTS"
 RECEIPT_ACTIONS = ("propose-dataset", "show-proposal", "approve-proposal", "read-partition", "freeze-exploration",
+                   "propose-source", "show-source-proposal", "approve-source",
                    "record-computed", "record-sourced", "record-judgment", "list-claims", "regenerate-claim",
                    "recompute-packet", "submit-verifier", "recompute-status", "check-document", "build-document")
 
@@ -189,7 +190,19 @@ def add_receipt_commands(sub):
     cmd.add_argument("--decimals", type=int)
     cmd.add_argument("--unit")
     cmd.add_argument("--tolerance", type=float, default=0)
-    cmd = sub.add_parser("record-sourced", help="Record a sourced claim backed by a capture on disk")
+    cmd = sub.add_parser("propose-source", help="Record a proposal for a saved outside source, with its checks")
+    cmd.add_argument("capture", type=Path, help="Saved copy of the source")
+    cmd.add_argument("--locator", required=True, help="Where the source came from")
+    cmd.add_argument("--proposed-by")
+    cmd = sub.add_parser("show-source-proposal", help="Show a saved-source proposal with its warnings and status")
+    cmd.add_argument("proposal_id")
+    cmd = sub.add_parser("approve-source", help="Approve the exact source proposal; answer every warning")
+    cmd.add_argument("proposal_id")
+    cmd.add_argument("--hash", required=True, help="proposal_sha256 from show-source-proposal")
+    cmd.add_argument("--reviewer", required=True)
+    cmd.add_argument("--ack", action="append", default=[], metavar="FLAG_ID=NOTE",
+                     help="Answer one warning (repeat for each warning)")
+    cmd = sub.add_parser("record-sourced", help="Record a sourced claim backed by an approved capture on disk")
     cmd.add_argument("claim_id")
     cmd.add_argument("--locator", required=True)
     cmd.add_argument("--excerpt", required=True)
@@ -244,7 +257,7 @@ def receipt_command(args):
     if os.environ.get(RECEIPT_SWITCH, "").strip().lower() not in ("1", "true"):
         print(f"{args.action} is off. Set {RECEIPT_SWITCH}=1 to turn on claim receipts.", file=sys.stderr)
         return 1
-    from kit import dataset_proposals, exploration, receipts, recompute
+    from kit import dataset_proposals, exploration, receipts, recompute, source_approvals
     state, action = args.state, args.action
     try:
         if action == "propose-dataset":
@@ -257,6 +270,14 @@ def receipt_command(args):
         elif action == "approve-proposal":
             result = dataset_proposals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
                                                acknowledged_flags=_pairs(args.ack, "--ack"))
+        elif action == "propose-source":
+            result = source_approvals.propose(state, path=args.capture, locator=args.locator,
+                                              proposed_by=args.proposed_by)
+        elif action == "show-source-proposal":
+            result = source_approvals.get_proposal(state, args.proposal_id)
+        elif action == "approve-source":
+            result = source_approvals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
+                                              acknowledged_flags=_pairs(args.ack, "--ack"))
         elif action == "read-partition":
             result = exploration.read_partition(state, args.dataset_id, args.role, purpose=args.purpose)
             rows = result.pop("rows")

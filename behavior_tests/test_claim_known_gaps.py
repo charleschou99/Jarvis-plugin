@@ -59,18 +59,20 @@ class KnownGapTests(ClaimTestCase):
     def test_a_figure_the_assistant_saved_to_a_file_cannot_be_cited_as_a_quotation(self):
         export = self.work / "page_data.js"
         export.write_text(EXPORT, encoding="utf-8")
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             receipts.record_sourced(self.state, "share_above", locator="file:reports/page/page_data.js",
                                     excerpt='"share_above":80.3', capture=export)
+        self.assertEqual(caught.exception.reason, "source_not_approved")
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_the_authors_own_code_comment_cannot_be_cited_as_a_source(self):
         script = self.work / "build_page_data.py"
         script.write_text(COMMENTED_SCRIPT, encoding="utf-8")
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             receipts.record_sourced(self.state, "code_reuse", locator="file:scripts/build_page_data.py line 2",
                                     excerpt="The exchange reuses one-digit year codes every ten years",
                                     capture=script)
+        self.assertEqual(caught.exception.reason, "source_not_approved")
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_a_cut_off_missing_from_the_definition_is_refused(self):

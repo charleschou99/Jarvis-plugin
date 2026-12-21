@@ -2,6 +2,8 @@
 
 The optional review app runs on the same computer as Jarvis. It displays the stored brief, records approval or change feedback, and compares a revised draft with its predecessor. Chat approval is also available without starting this app.
 
+This app is for research briefs and recipes. The review page that **Proof for every number** uses for data files, saved sources, final choices and signing numbers is a different page: Jarvis serves it itself and opens it without any setup. See [Claim receipts](receipts.md#the-review-page).
+
 ## Start the review app
 
 Use the same absolute `JARVIS_STATE_DIR` for the chat client and review app. Keep the existing directory to retain your history. The [Windows launch instructions](../README.md#set-the-windows-launch-environment) show how to save the setting.

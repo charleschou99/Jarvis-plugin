@@ -4,7 +4,7 @@ Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 
 
 ## Jarvis 0.7.0
 
-Jarvis can now refuse to show a number it cannot prove. With **Proof for every number** switched on, a page builds only when every figure is calculated from data you approved and confirmed by a second calculation, quoted from a source you approved, or labelled as an opinion. It is off by default, and with it off nothing changes. It catches honest mistakes; it does not yet stop an assistant that sets out to get around it. [Proof for every number](#proof-for-every-number)
+With **Proof for every number** switched on, a page Jarvis builds never tells you more than Jarvis can back up. Jarvis prints each number itself from a calculation it ran, and the page says how far each number was checked and who did each step: Jarvis, the assistant in the chat, or you on a review page in your browser. It is off by default, and with it off nothing changes. It does not prove a number is right, and it does not stop an assistant that sets out to mislead you. [Proof for every number](#proof-for-every-number)
 
 Import this working copy in [Cursor](docs/cursor.md). In a fresh chat, ask **“Jarvis, good morning. What should we work on today?”** With saved ideas, follow up in the same or a new chat: **“Investigate the second idea. Challenge my assumptions and come back with what you find.”** On an empty desk, start by saving an idea; Jarvis won't invent an agenda.
 
@@ -69,7 +69,7 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 
 Chat approval needs no reviewer setup. After showing the full brief, the assistant waits for your explicit decision before calling `jarvis_approve_brief`. The journal records the reviewer label, draft ID, brief hash, and decision. Work orders and studies check that the approval still matches the stored brief.
 
-For a browser workflow, [start the local review page](docs/trusted-review.md). It supports **Approve**, **Request changes**, and comparison with the prior draft.
+For a browser workflow, [start the local review app](docs/trusted-review.md). It supports **Approve**, **Request changes**, and comparison with the prior draft.
 
 To approve from a terminal, first inspect the stored brief:
 
@@ -89,7 +89,11 @@ Existing journals and review history are retained. Previously signed approvals c
 
 ## Proof for every number
 
-Off by default. Switch on **Proof for every number** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app. Jarvis then shows a number or a fact as proven only when it can back it up: calculated from data you approved and confirmed by a second, separately written calculation, quoted from a source you saved and approved, or labelled as an opinion. Every number a calculation uses, and every word it filters on, must appear in its written description, so that a hidden cut-off is refused. A page with an unproven sentence does not build, and Jarvis says which sentence in plain words. Everything happens in the chat window: you put a file in your Jarvis folder, answer Jarvis's questions and approve by saying yes. There is no command to type. Two independent tests of this version got false numbers past it, the second after the first one's findings were fixed, so read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
+Off by default. Switch on **Proof for every number** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app.
+
+Jarvis then prints every number on a page itself, from a calculation it ran on your data, and refuses to build a page with a number it cannot account for. A box at the top of the page says how far the numbers were checked: calculated once, run again with the same result, matched by a second calculation, or signed by a person. Under Receipts, each number, quote and opinion has a line that says who did each step and how. A yes you give in the chat is recorded as given by the assistant, because Jarvis cannot tell your yes from the assistant's. Only a decision you make on the review page, a page Jarvis opens in your browser on this computer, is recorded as yours, and only there can you sign a number. Where a calculation leaves something out of its description, Jarvis adds a note for you to read.
+
+Everything happens in the chat window and on the review page. There is no command to type. Jarvis checks numbers written as digits, not what the words say, and an assistant that can control your computer can imitate a click on the review page. Read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
 
 ## Set the Windows launch environment
 

@@ -255,16 +255,202 @@ class Evasions(unittest.TestCase):
     def test_a_default_for_a_missing_request_field_is_a_constant(self):
         self.assertEqual(found('limit = request.get("limit", 1100)'), [("number", "1100")])
 
-    def test_kept_limits(self):
-        """A literal check finds literals, not intent. These return nothing, on purpose."""
-        limits = ('limit = request["limit"]',                        # not a channel today
-                  "limit = max(len(r) for r in rows)",               # derived from the data
-                  "import statistics\nx = statistics.mean([1, 2])",  # function outside the folded set
-                  "from datetime import date\nx = date(2, 2, 2).toordinal()",
-                  "import time\nx = time.time()")                     # time and randomness
-        for code in limits:
+    def test_values_derived_from_the_data_are_not_constants(self):
+        for code in ('limit = request["limit"]', "limit = max(len(r) for r in rows)"):
             with self.subTest(code=code):
                 self.assertEqual(found(code), [])
+
+    def test_standard_functions_of_constants_are_worked_out(self):
+        for code, value in (("import statistics\nx = statistics.mean([1, 2])", "1.5"),
+                            ("from datetime import date\nx = date(2, 2, 2).toordinal()", "398"),
+                            ("import string\nx = int(string.digits[1:])", "123456789")):
+            with self.subTest(code=code):
+                self.assertIn(("number", value), found(code))
+
+    def test_time_and_randomness_are_not_checkable(self):
+        for code in ("import time\nx = time.time()", "import random\nx = random.random()"):
+            with self.subTest(code=code):
+                self.assertEqual([kind for kind, _ in found(code)], ["dynamic"])
+
+
+HEAD = '''import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    rows = json.load(handle)["inputs"]["contracts"]
+'''
+TAIL = '''
+with open(sys.argv[2], "w", encoding="utf-8") as handle:
+    json.dump({"values": values}, handle)
+'''
+
+
+def program(body):
+    """A script that reads the contracts, runs ``body`` and writes ``values``."""
+    return HEAD + body + TAIL
+
+
+class ValuesThatDoNotComeFromTheData(unittest.TestCase):
+    """A value that is not read from the data is worked out through names, loops and functions."""
+
+    def test_a_code_number_held_in_a_variable(self):
+        code = program('mark = "\\u04d2"\nvalues = {"contract_count": ord(mark) + 0 * len(rows)}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [("number", "1234")])
+        self.assertEqual(found(code, COUNT_DEFINITION + " Each count is 1234."), [])
+
+    def test_a_window_built_from_a_variable(self):
+        code = program('n = 2\nwindow = n * n * n\nkept = rows[-window:]\n'
+                       'values = {"contract_count": len({row["contract_id"] for row in kept})}\n')
+        self.assertIn(("number", "8"), found(code, COUNT_DEFINITION))
+        self.assertEqual(found(code, COUNT_DEFINITION + " Only the last 8 rows count."), [])
+
+    def test_names_are_followed_through_every_kind_of_assignment(self):
+        cases = {"k = 3\nk *= 7\nkept = rows[:k]\n": "21",
+                 "def width():\n    return 5 * 5\nkept = rows[-width():]\n": "25",
+                 "def last(n):\n    def keep(r):\n        return r[-n:]\n    return keep\nkept = last(9)(rows)\n": "9",
+                 "settings = {'w': 4}\nkept = rows[:settings['w']]\n": "4",
+                 "class Settings:\n    w = 6\nkept = rows[:Settings.w]\n": "6",
+                 "k = 0\nfor letter in 'abcdefghij':\n    k += 1\nkept = rows[:k]\n": "10",
+                 "k = 1\nwhile k < 50:\n    k = k * 3\nkept = rows[:k]\n": "81",
+                 "a, b = 3, 4\nkept = rows[:a * b]\n": "12",
+                 "try:\n    k = int('x')\nexcept ValueError:\n    k = 1234\nkept = rows[:k]\n": "1234",
+                 "kept = rows[:sum({7, 9})]\n": "16",
+                 "kept = rows[:(k := 3 * 5)]\n": "15"}
+        for body, value in cases.items():
+            with self.subTest(body=body):
+                code = program(body + 'values = {"contract_count": len(kept)}\n')
+                self.assertIn(("number", value), found(code, COUNT_DEFINITION))
+
+    def test_a_value_that_cannot_be_worked_out_is_not_checkable(self):
+        cases = ("import time\nkept = rows[:int(time.time()) % 3]\n",
+                 "import random\nkept = rows[:random.randint(0, 1)]\n",
+                 "kept = rows[:hash('a') % 2]\n",
+                 "kept = rows[:len(open(sys.argv[2]).read())]\n",
+                 "import string\nkept = rows[:len(string.Formatter().parse(''))]\n")
+        for body in cases:
+            with self.subTest(body=body):
+                code = program(body + 'values = {"contract_count": len(kept)}\n')
+                self.assertIn("dynamic", [kind for kind, _ in found(code, COUNT_DEFINITION)])
+
+    def test_a_value_made_inside_a_function_from_its_arguments(self):
+        code = program("def window(n):\n    return rows[-(n * n * n):]\n"
+                       'values = {"contract_count": len(window(2))}\n')
+        self.assertIn(("number", "-8"), found(code, COUNT_DEFINITION))
+
+    def test_what_analysis_does_not_follow_is_not_checkable(self):
+        cases = ("k = 0\ndef setk():\n    global k\n    k = 9 * 9\nsetk()\nkept = rows[:k]\n",
+                 "def swap(f):\n    return len\n@swap\ndef g(r):\n    return 0\nkept = rows[:g('abcd')]\n",
+                 "text = ''.join({'1', '2', '3'})\nkept = rows[:int(text)]\n")
+        for body in cases:
+            with self.subTest(body=body):
+                code = program(body + 'values = {"contract_count": len(kept)}\n')
+                self.assertIn("dynamic", [kind for kind, _ in found(code, COUNT_DEFINITION)])
+
+    def test_an_identity_test_is_not_guessed(self):
+        code = program("box = []\nk = 2 if box is box else 3\nkept = rows[:k * k * k]\n"
+                       'values = {"contract_count": len(kept)}\n')
+        reported = found(code, COUNT_DEFINITION)
+        self.assertIn(("number", "8"), reported)
+        self.assertIn(("number", "27"), reported)
+
+    def test_a_list_changed_by_an_unknown_call_is_not_trusted(self):
+        code = program("box = [1]\nbox.append(9)\nkept = rows[:sum(box)]\n"
+                       'values = {"contract_count": len(kept)}\n')
+        self.assertTrue(found(code, COUNT_DEFINITION))
+
+    def test_a_counter_over_the_rows_is_data(self):
+        code = program("count = 0\nfor row in rows:\n    if row['contract_id']:\n        count += 1\n"
+                       'values = {"contract_count": count}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [])
+
+    def test_a_value_that_raises_never_reaches_the_result(self):
+        code = "def compute(inputs):\n    return {'broken': 1 / 0}\n"
+        self.assertEqual(found(calc_programs.wrap(code).decode(), "A refused calculation."), [])
+
+
+class TextComparedWithTheData(unittest.TestCase):
+    """Text the data is tested against must be a word of the definition."""
+
+    def test_a_filter_on_a_word_the_definition_never_states(self):
+        code = program('kept = [row for row in rows if row["underlying"] == "ZEPH"]\n'
+                       'values = {"contract_count": len({row["contract_id"] for row in kept})}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [("compared_text", "ZEPH")])
+        item = unstated_constants(code, COUNT_DEFINITION)[0]
+        self.assertEqual((item["line"], item["literal"]), (6, '"ZEPH"'))
+
+    def test_the_word_is_stated_whole_and_in_any_case(self):
+        code = program('kept = [row for row in rows if row["underlying"] == "ZEPH"]\n'
+                       'values = {"contract_count": len(kept)}\n')
+        self.assertEqual(found(code, "Number of zeph contracts."), [])
+        self.assertEqual(found(code, "Number of ZEPH contracts."), [])
+        self.assertEqual(found(code, "Number of ZEPHYR contracts."), [("compared_text", "ZEPH")])
+        self.assertEqual(found(code, "Number of ZEPH_A contracts."), [("compared_text", "ZEPH")])
+
+    def test_every_way_of_comparing_text(self):
+        tests = ('row["underlying"] != "QUUX"', '"QUUX" in row["underlying"]', 'row["underlying"] in ("QUUX", "ZEPH")',
+                 'row["underlying"].startswith("QUUX")', 'row["underlying"].endswith("QUUX")',
+                 '{"QUUX": True}.get(row["underlying"])', 're.match("QUUX", row["underlying"])',
+                 're.compile("QUUX").search(row["underlying"])', 'row["underlying"].lower() == "quux"',
+                 'row["underlying"] >= "QUUX"', 'row["underlying"] == mark')
+        for test in tests:
+            with self.subTest(test=test):
+                code = program(f'import re\nmark = "QU" + "UX"\nkept = [row for row in rows if {test}]\n'
+                               'values = {"contract_count": len(kept)}\n')
+                self.assertIn("compared_text", [kind for kind, _ in found(code, "Number of ZEPH contracts.")])
+
+    def test_a_match_statement(self):
+        code = program('count = 0\nfor row in rows:\n    match row["underlying"]:\n        case "QUUX":\n'
+                       '            count += 1\nvalues = {"contract_count": count}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [("compared_text", "QUUX")])
+
+    def test_column_names_and_text_without_letters_are_not_compared_text(self):
+        code = program('kept = [row for row in rows if row.get("contract_id", "") != "" and row["side"] != " "]\n'
+                       'values = {"contract_count": len({row["contract_id"] for row in kept})}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [])
+
+
+def _mcp_programs():
+    """The honest chat programs of tests/test_receipts_mcp.py, read without importing it."""
+    import ast
+    source = (pathlib.Path(__file__).resolve().parent.parent / "tests" / "test_receipts_mcp.py").read_text(
+        encoding="utf-8")
+    programs = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id in (
+                "PRIMARY", "SECOND", "OFF_BY_ONE"):
+            programs[node.targets[0].id] = ast.literal_eval(node.value)
+    return programs
+
+
+class NoFalseAlarms(unittest.TestCase):
+    """Honest calculations need nothing stated beyond what their definitions say."""
+
+    def test_the_fixture_scripts(self):
+        for name in ("dte_primary.py", "dte_offbyone.py", "dte_verifier.py"):
+            for definition in (COUNT_DEFINITION, DTE_DEFINITION):
+                with self.subTest(name=name, definition=definition[:20]):
+                    self.assertEqual(found((FIXTURES / name).read_bytes(), definition), [])
+
+    def test_the_chat_programs(self):
+        programs = _mcp_programs()
+        self.assertEqual(set(programs), {"PRIMARY", "SECOND", "OFF_BY_ONE"})
+        programs["RENAMED"] = programs["PRIMARY"].replace("last", "latest_seen").replace("days = ", "spans = ")
+        for name, code in programs.items():
+            for definition in (COUNT_DEFINITION, DTE_DEFINITION):
+                with self.subTest(name=name, definition=definition[:20]):
+                    self.assertEqual(found(calc_programs.wrap(code).decode(), definition), [])
+
+    def test_the_honest_programs(self):
+        from test_claim_programs import HONEST
+        for name, (code, _) in HONEST.items():
+            with self.subTest(name=name):
+                expected = [("number", "4")] if name == "counter_ratio" else []
+                self.assertEqual(found(calc_programs.wrap(code).decode(), ""), expected)
+
+    def test_an_honest_count(self):
+        code = program('values = {"contract_count": len({row["contract_id"] for row in rows})}\n')
+        self.assertEqual(found(code, COUNT_DEFINITION), [])
+        self.assertEqual(found(code.replace("\nvalues = ", "\nspare = 0\nvalues = "), COUNT_DEFINITION), [])
 
 
 class Safety(unittest.TestCase):
@@ -286,7 +472,8 @@ class Safety(unittest.TestCase):
 
     def test_a_failed_fold_still_checks_the_parts(self):
         self.assertEqual(found("x = 1100 / 0"), [("number", "1100")])
-        self.assertEqual(found("x = 2 ** 10 ** 10"), [("number", "10000000000")])
+        self.assertIn(("number", "10000000000"), found("x = 2 ** 10 ** 10"))
+        self.assertIn(("dynamic", "2 ** 10 ** 10"), found("x = 2 ** 10 ** 10"))
 
     def test_pure_and_deterministic(self):
         from test_claim_known_gaps import CUTOFF_SCRIPT

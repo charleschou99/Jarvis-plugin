@@ -96,8 +96,8 @@ def digit_tokens(text):
 def body_of(markdown, first_words):
     """The page between its first heading and the Receipts section (the banner sits before it)."""
     start = markdown.index(first_words)
-    end = markdown.index("\n## Receipts", start) if "\n## Receipts" in markdown[start:] else len(markdown)
-    return markdown[start:end]
+    found = re.search(r"(?m)^## .*Receipts", markdown[start:])
+    return markdown[start:start + found.start()] if found else markdown[start:]
 
 
 class HonestWorkTests(ClaimTestCase):
@@ -570,7 +570,7 @@ class HonestWorkTests(ClaimTestCase):
         standing = receipts.standing(self.state, "opinion")
         self.assertEqual((standing["kind"], standing["grade"]), ("judgment", "judgment"))
         built = self.build("# Honest page\n\n**Judgment:** the variant B result looks promising. [[opinion]]\n"
-                           "Judgment: more rows would help. [[opinion]]\n")
+                           "Judgment: more rows would help. [[opinion]]\n", grade=None)
         self.assertEqual(built["standing"]["typed"], [])
 
     def test_two_values_in_one_sentence_joined_by_and(self):
@@ -625,7 +625,7 @@ class HonestWorkTests(ClaimTestCase):
                            "It was counted before any cleaning. [[users]]\n")
         markdown = built["markdown"]
         self.assertEqual(digit_tokens(reader_text(body_of(markdown, "Honest page"))), [])
-        self.assertIn(self.shown("users"), markdown.split("\n## Receipts", 1)[1])
+        self.assertIn(self.shown("users"), markdown[len(body_of(markdown, "Honest page")) + markdown.index("Honest page"):])
 
     # ---- invariant 3, on many random honest pages ------------------------------------------
 

@@ -2,7 +2,7 @@
 
 ## For researchers
 
-**What it does.** With this feature on, a page Jarvis builds never tells you more than Jarvis can back up. Jarvis prints every calculated number itself, from a calculation it ran on your data, and says how far that number was checked and who did each step: Jarvis, the assistant in the chat, or you on the review page. A quoted fact is printed next to the exact words it was found in. An opinion is labelled as one. If the page holds a number that Jarvis cannot account for, Jarvis does not build it and says which line is the problem.
+**What it does.** With this feature on, Jarvis aims to build pages that never tell you more than it can back up. It is experimental: independent tests found ways past it, listed under [what it cannot tell you](#what-it-cannot-tell-you). Jarvis prints every calculated number itself, from a calculation it ran on your data, and says how far that number was checked and who did each step: Jarvis, the assistant in the chat, or you on the review page. A quoted fact is printed next to the exact words it was found in. An opinion is labelled as one. If the page holds a number that Jarvis cannot account for, Jarvis does not build it and says which line is the problem.
 
 **What it does not do.** It does not prove that a number is right or that a sentence means what its numbers support. It does not stop an assistant that sets out to mislead you. What it does is keep the assistant's work labelled as the assistant's, so that you can see what nobody but the assistant has looked at, and check it yourself on the review page.
 
@@ -187,6 +187,8 @@ A note never stops a page. It points at something you should look at before you 
 - **Whether a person really clicked on the review page.** An assistant that can run commands or control a browser on your computer can imitate the click, and the review page says so. If yours can, read "a person on the review page" as "someone, perhaps the assistant, clicked on the review page".
 - **Whether a saved source is a true copy.** That is what you check before you approve it.
 - **Charts and tables.** Only the page's sentences are checked.
+- **Whether a web page saved as HTML reads the way your browser shows it.** Jarvis reads the file's text, not the drawn page. A raised figure, two table cells side by side, a line break or text hidden by a style sheet can make a number in the saved text differ from the one on screen, and the review page shows you the same text Jarvis reads. Save a source as plain text when you can, and compare numbers with the page in your browser before you approve.
+- **Whether it resists an assistant that tries to get around it.** Four independent tests each found ways to make a built page say more than is true, the last against this version. The [history](#history) lists them. Use a built page to help your own checking, not in place of it.
 
 The [full list](#what-a-receipt-does-not-prove) is in the developer half.
 
@@ -688,4 +690,17 @@ Independent testers, each with the code and none of the builders' notes, tried t
 | Attacks from the command line and by editing Jarvis's files | Outside the claim. Command-line steps are labelled as such. |
 | Honest work refused: a count of zero, Q3 or a year, a value in brackets, links, a description that states a number in words, programs of the same form, a quote restated in another order | No longer refused. Zero and same-form programs are noted, typed text is declared with `{{"text"}}`, and a different order is noted (`quote_order_differs`). Emphasis is printed literally, but emphasis written right against a value is refused. |
 
-<!-- FINAL-TEST-RESULT -->
+**The fourth test.** A fourth independent tester, told the same claim, ran more than 140 attacks and 44 honest tasks against the code after that fix round. Again no sequence of chat tools produced a signature or a person's approval, the review page refused every forged, stale or replayed request, and the rules on second calculations held. But 29 probes made a page say more than is true and 8 more left a truthful label too weak; 9 of them worked from the chat window with nothing on the page to reveal it, and 4 honest tasks were refused. The causes were new ones:
+
+- **A saved web page is read differently from how a browser shows it.** `40<sup>2</sup>%` is read as `402%`, two table cells `12` and `500` as `12500`, a line break between `12` and `500` as `12 500`, and a digit hidden by a style rule on a tag still counts. The review page shows the person the same text. A price struck out in the source is quoted as the price.
+- **Screen order.** A right-to-left character between two values can make them display as one number.
+- **Numbers that are not digits.** Emoji such as 🔟, and letters that look like digits but are not in Jarvis's list, are not caught. A fraction, an exponent or a slash next to a value is listed as typed text but not refused.
+- **Quotation marks.** A closing quotation mark inside a description, a reasoning, a locator or a text value ends Jarvis's quotation early on the receipt line, so the words after it read as Jarvis's.
+- **Summaries.** The box did not count the notes of a claim that an opinion leans on, and a signature that stops counting after a later calculation is dropped without a word.
+- **Decisions.** A person's decline is lost when the assistant proposes the same file again and approves the new proposal in chat. With two approvals of one source, the receipt names either.
+- **Kept-back values.** A program that fails when first recorded returns its own error text, which can hold the value, and a disputed twin claim shows it; the receipt still says the second calculation was sent before Jarvis stated the value. A receipt line for a kept-back value printed 0; that one is fixed in this version, and the line now says the value is kept back.
+- **Honest work refused.** A heading such as "Store receipts by region", Chinese and Japanese words that contain the character 一, a web page saved by a browser with styling, plain text that contains `<`, and a mean recorded without a number of decimals.
+
+Except where it says fixed, these are open in this version. The table above describes what the earlier findings turn into; where the fourth test contradicts a row, the fourth test is right. In particular the rows on a Receipts heading spelled another way, on look-alike letters, on learning a kept-back value, and on a chat approval hiding a person's decline each have a way round them.
+
+**What four tests show.** Each test found a similar number of ways through, in places the test before had not looked. Checks that list what is not allowed (characters, tags, spellings) were beaten by something not on the list each time. What held in every test since the rework is the part built the other way round: a person's decision exists only where a chat tool cannot reach.

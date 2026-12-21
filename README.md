@@ -4,7 +4,7 @@ Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 
 
 ## Jarvis 0.7.0
 
-With **Proof for every number** switched on, a page Jarvis builds never tells you more than Jarvis can back up. Jarvis prints each number itself from a calculation it ran, and the page says how far each number was checked and who did each step: Jarvis, the assistant in the chat, or you on a review page in your browser. It is off by default, and with it off nothing changes. It does not prove a number is right, and it does not stop an assistant that sets out to mislead you. [Proof for every number](#proof-for-every-number)
+With **Proof for every number** switched on, Jarvis aims to build pages that never tell you more than it can back up. Jarvis prints each number itself from a calculation it ran, and the page says how far each number was checked and who did each step: Jarvis, the assistant in the chat, or you on a review page in your browser. It is off by default, and with it off nothing changes. It is experimental: it does not prove a number is right, and four independent tests each found ways to make a page say more than is true. [Proof for every number](#proof-for-every-number)
 
 Import this working copy in [Cursor](docs/cursor.md). In a fresh chat, ask **“Jarvis, good morning. What should we work on today?”** With saved ideas, follow up in the same or a new chat: **“Investigate the second idea. Challenge my assumptions and come back with what you find.”** On an empty desk, start by saving an idea; Jarvis won't invent an agenda.
 
@@ -93,7 +93,7 @@ Off by default. Switch on **Proof for every number** in the Jarvis extension's s
 
 Jarvis then prints every number on a page itself, from a calculation it ran on your data, and refuses to build a page with a number it cannot account for. A box at the top of the page says how far the numbers were checked: calculated once, run again with the same result, matched by a second calculation, or signed by a person. Under Receipts, each number, quote and opinion has a line that says who did each step and how. A yes you give in the chat is recorded as given by the assistant, because Jarvis cannot tell your yes from the assistant's. Only a decision you make on the review page, a page Jarvis opens in your browser on this computer, is recorded as yours, and only there can you sign a number. Where a calculation leaves something out of its description, Jarvis adds a note for you to read.
 
-Everything happens in the chat window and on the review page. There is no command to type. Jarvis checks numbers written as digits, not what the words say, and an assistant that can control your computer can imitate a click on the review page. Read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
+Everything happens in the chat window and on the review page. There is no command to type. Jarvis checks numbers written as digits, not what the words say, and an assistant that can control your computer can imitate a click on the review page. Four independent tests of this feature each found ways to make a built page say more than is true, the last one against the version released here, so treat a built page as a help to your own checking and not as proof. Read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
 
 ## Set the Windows launch environment
 

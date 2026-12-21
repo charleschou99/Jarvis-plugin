@@ -216,14 +216,14 @@ def add_receipt_commands(sub):
     sub.add_parser("list-claims", help="List recorded claims with their current grades")
     cmd = sub.add_parser("regenerate-claim", help="Rerun a computed claim's pinned script on its pinned inputs")
     cmd.add_argument("claim_id")
-    cmd = sub.add_parser("recompute-packet", help="Issue a blind recompute packet for computed claims")
+    cmd = sub.add_parser("recompute-packet", help="Issue a packet for the second calculation of computed claims")
     cmd.add_argument("claim_ids", nargs="+", metavar="claim_id")
     cmd = sub.add_parser("submit-verifier", help="Run a verifier script for one claim of a packet")
     cmd.add_argument("packet_id")
     cmd.add_argument("claim_id")
     cmd.add_argument("script", type=Path)
     cmd.add_argument("--submitted-by", required=True)
-    cmd = sub.add_parser("recompute-status", help="Show the blind recompute attempts and state for a claim")
+    cmd = sub.add_parser("recompute-status", help="Show the second calculations sent for a claim and its state")
     cmd.add_argument("claim_id")
     for name, text in (("check-document", "Check a Markdown document against the claim ledger"),
                        ("build-document", "Build a document with its receipts, or refuse")):

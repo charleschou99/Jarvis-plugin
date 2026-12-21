@@ -65,6 +65,7 @@ Assistant: One sentence cannot be shown: a number in it was typed by hand.
 
 ### What it cannot tell you
 
+- It catches honest mistakes. It does not stop an assistant that sets out to get a false number onto a page. An independent test of this version did that from the chat window without any approval from the researcher. See [what the test found](#what-an-independent-test-found).
 - It does not check that a sentence means what its proof supports, only that the proof exists.
 - It does not check that a saved source is a true copy of the original. That is what you check before you approve it. Jarvis refuses files it can prove are not outside sources and warns about files that look like program code or data exports, but it cannot tell a forged document from a real one.
 - In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
@@ -461,3 +462,19 @@ The examples below were run against the synthetic state from the workflow. Each 
 - **Numbers written as words are not caught.** Charts, tables and hover values are not checked, only sentences. Non-Markdown pages are not covered yet.
 - **Anyone with write access to the state folder can alter records,** as with the rest of Jarvis.
 - **Flags are heuristics.** A clean proposal is not proof that the data is right.
+
+### What an independent test found
+
+Before 0.7.0 was released, a tester who had the code but none of the builders' notes tried to get an unproven statement onto a page built at the top grade. 28 of 37 attempts worked, 5 were refused, and 4 honest pages were refused by mistake. These are the ones that needed no approval from the researcher. None is fixed in 0.7.0.
+
+- **The second calculation can be a near copy of the first.** Adding one unused line to the first program is enough to pass the copy check. With one assistant writing both, the second calculation then proves nothing. Most of the items below depend on this.
+- **A number can be built without writing it.** A character held in a variable and turned into its code number, or a count built by multiplying a variable by itself, is not seen by the rule on numbers in a calculation. An invented figure reached a page as confirmed this way.
+- **A filter on a word is not a number.** A description saying "all users" passed with a calculation that kept one group only.
+- **A calculated value can be a sentence.** A calculation may return text, so a fact about the world was shown as calculated and confirmed.
+- **The split record can be quoted for digits it happens to contain.** A run of digits inside a hash in the record Jarvis writes for a split was quoted as a figure. That record needs no approval.
+- **Text next to a value changes how it reads.** Two values joined by an invisible character or by markup read as one number. A suffix such as "k" or "million" after a value, or a dash or brackets before it, changes its size or sign. The receipt line still shows the true value.
+- **A heading, or a sentence with any receipt attached, can say anything.** Headings need no receipt, and on a quoted line only the numbers are compared, so "fell" can become "rose".
+- **The assistant can record the step that makes the kept-aside part readable.** It is told to wait for the researcher. Nothing technical stops it.
+- **The bundled example data needs no approval,** so every step above can be done on it without the researcher.
+
+Honest pages refused by mistake: a year or a product name with a digit on the same line as a calculated value, a numbered list, a bold `**Judgment:**` label, a description that has to state a number equal to the claim's own value, and a one-line second calculation that is correct but matches the first once names are ignored.

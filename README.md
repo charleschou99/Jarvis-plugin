@@ -4,7 +4,7 @@ Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 
 
 ## Jarvis 0.7.0
 
-Jarvis can now refuse to show a number it cannot prove. With **Proof for every number** switched on, a page builds only when every figure is calculated from data you approved and confirmed by a second calculation, quoted from a source you approved, or labelled as an opinion. It is off by default, and with it off nothing changes. [Proof for every number](#proof-for-every-number)
+Jarvis can now refuse to show a number it cannot prove. With **Proof for every number** switched on, a page builds only when every figure is calculated from data you approved and confirmed by a second calculation, quoted from a source you approved, or labelled as an opinion. It is off by default, and with it off nothing changes. It catches honest mistakes; it does not yet stop an assistant that sets out to get around it. [Proof for every number](#proof-for-every-number)
 
 Import this working copy in [Cursor](docs/cursor.md). In a fresh chat, ask **“Jarvis, good morning. What should we work on today?”** With saved ideas, follow up in the same or a new chat: **“Investigate the second idea. Challenge my assumptions and come back with what you find.”** On an empty desk, start by saving an idea; Jarvis won't invent an agenda.
 
@@ -89,7 +89,7 @@ Existing journals and review history are retained. Previously signed approvals c
 
 ## Proof for every number
 
-Off by default. Switch on **Proof for every number** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app. Jarvis then shows a number or a fact as proven only when it can back it up: calculated from data you approved and confirmed by a second, separately written calculation, quoted from a source you saved and approved, or labelled as an opinion. Every number a calculation uses must appear in its written description, so a hidden cut-off cannot slip through. A page with an unproven sentence does not build, and Jarvis says which sentence in plain words. Everything happens in the chat window: you put a file in your Jarvis folder, answer Jarvis's questions and approve by saying yes. There is no command to type. [Claim receipts](docs/receipts.md)
+Off by default. Switch on **Proof for every number** in the Jarvis extension's settings in Claude Desktop, or in the plugin's options in Claude Code, and restart the app. Jarvis then shows a number or a fact as proven only when it can back it up: calculated from data you approved and confirmed by a second, separately written calculation, quoted from a source you saved and approved, or labelled as an opinion. Every number a calculation uses must appear in its written description, so a hidden cut-off cannot slip through. A page with an unproven sentence does not build, and Jarvis says which sentence in plain words. Everything happens in the chat window: you put a file in your Jarvis folder, answer Jarvis's questions and approve by saying yes. There is no command to type. An independent test of this version got false numbers past it, so read [what it cannot tell you](docs/receipts.md#what-it-cannot-tell-you) before relying on it. [Claim receipts](docs/receipts.md)
 
 ## Set the Windows launch environment
 

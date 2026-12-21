@@ -173,7 +173,9 @@ class ReceiptCliTests(unittest.TestCase):
         for claim_id in ("contract_count", "mean_dte"):
             self.assertTrue(self.ok("regenerate-claim", claim_id)["identical"])
         packet = self.ok("recompute-packet", "contract_count", "mean_dte")
-        self.assertNotIn("25.5", json.dumps(packet))
+        # The time the packet was issued can hold the same digits by chance.
+        shown = {key: value for key, value in packet.items() if key != "issued_at"}
+        self.assertNotIn("25.5", json.dumps(shown))
         for claim_id in ("contract_count", "mean_dte"):
             submitted = self.ok("submit-verifier", packet["packet_id"], claim_id, self.work / "dte_verifier.py",
                                 "--submitted-by", "Second analyst")

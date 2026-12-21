@@ -34,7 +34,7 @@ The evidence scope groups verified successful runs from the same profile revisio
 
 ## Repeated lookups
 
-Jarvis 0.6.4 keeps a bounded cache in the running server. Restarting the server clears it. Upgrading from 0.6.2 or 0.6.3 requires no journal migration or external search service.
+Jarvis 0.7.0 keeps a bounded cache in the running server. Restarting the server clears it. Upgrading from 0.6.2, 0.6.3 or 0.6.4 requires no journal migration or external search service.
 
 Each lookup takes a fresh read-only SQLite snapshot when possible. Jarvis verifies results against the same snapshot it fingerprints. A changed journal triggers fresh verification. Reuse also requires the bundled recipe source to match the shipped implementation, the same rounding and credential-masking settings, and verified results for all selected studies. A custom method, an unbound implementation or an unreadable result prevents reuse of the verification result. A study recorded as failed does not, because nothing is recomputed for it.
 

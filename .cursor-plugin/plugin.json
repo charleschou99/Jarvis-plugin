@@ -2,6 +2,6 @@
   "name": "jarvis",
   "displayName": "Jarvis",
   "description": "Use Jarvis research across topics from Cursor.",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "mcpServers": "./mcp.plugin.json"
 }

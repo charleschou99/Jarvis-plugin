@@ -74,8 +74,10 @@ def _segments(text, hidden=None):
 
 
 STYLE_SHEET = re.compile(r"<style\b|<link\b[^>]*\bstylesheet\b", re.IGNORECASE)
-# A tag, a comment or declaration, or a character reference. ``a<b`` and ``x < y`` are plain text.
-_TAG = re.compile(r"<(?:[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?|/[A-Za-z][^<>]*|[!?][^<>]*)>")
+# A closing tag, a bare or self-closed tag, a tag with an attribute value, or a comment or declaration.
+# ``a<b``, ``x < y`` and ``if a<b then 3 > 2`` are plain text: comparisons, not tags.
+_TAG = re.compile(r"</[A-Za-z][^<>]*>|<[A-Za-z][A-Za-z0-9:-]*\s*/?>"
+                  r"|<[A-Za-z][A-Za-z0-9:-]*\s[^<>]*(?:=[^<>]*|/)>|<[!?][^<>]*>")
 _REFERENCE = re.compile(r"&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|([A-Za-z][A-Za-z0-9]*));")
 NO_NUMBERS_NOTE = ("This is a saved web page. Jarvis does not read a web page the way a browser shows it, so "
                    "no number can be quoted from this copy, only words. To quote a number, the text of the "
@@ -83,7 +85,8 @@ NO_NUMBERS_NOTE = ("This is a saved web page. Jarvis does not read a web page th
 
 
 def is_markup(text):
-    """True when the text holds web-page markup: a tag (``<p>``, ``</td>``, ``<br/>``), a comment or
+    """True when the text holds web-page markup: a closing tag (``</td>``), a bare or self-closed
+    tag (``<p>``, ``<br/>``), a tag with an attribute value (``<td class="x">``), a comment or
     declaration, or a character reference (``&#8217;``, or a named one HTML defines, ``&amp;``).
     Such a file is read as a web page; every other file is plain text, character for character."""
     if _TAG.search(text):

@@ -14,6 +14,7 @@ in the real user's home or Documents.
 """
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -76,7 +77,7 @@ NEW_MODULES = ("receipt_tools", "kit.dataset_proposals", "kit.exploration", "kit
                "kit.refusals", "kit.calc_programs", "kit.plain_words", "kit.source_approvals")
 BUNDLED_FILES = ("receipt_tools.py", "kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py",
                  "kit/plain_words.py", "kit/receipts.py", "kit/recompute.py", "kit/refusals.py",
-                 "kit/source_approvals.py")
+                 "kit/script_constants.py", "kit/source_approvals.py")
 OFF_VALUES = (None, "", "0", "false", "yes", "on", "${user_config.receipts}")
 ON_VALUES = ("1", "true", "TRUE", " True ", " 1")
 
@@ -410,7 +411,12 @@ class ReceiptsMcpTests(unittest.TestCase):
         self.assertEqual(seen["true"], sorted(NEW_MODULES))
 
     def test_bundle_and_client_settings_ship_the_switch(self):
-        bundle = ROOT / "clients" / "claude" / "jarvis.mcpb"
+        # The bundle is not tracked in git: build it here with the release builder.
+        spec = importlib.util.spec_from_file_location("jarvis_claude_bundle_for_receipts",
+                                                      ROOT / "clients" / "claude" / "build_bundle.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        bundle = builder.build(self.root / "built" / "jarvis.mcpb")
         unpacked = self.root / "bundle"
         with ZipFile(bundle) as archive:
             names = set(archive.namelist())

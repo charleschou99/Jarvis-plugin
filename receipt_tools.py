@@ -73,9 +73,15 @@ their Jarvis folder: {folder}
    of the rows. Each calculation names the readings it uses.
 4. Numbers. For each number, write a small program (contract below) and record it with
    jarvis_record_computed_claim. Describe the calculation in plain words and leave the
-   result out of the description. Jarvis keeps the result hidden until the second check.
+   result out of the description. Every number the program uses other than 0, 1 and 2
+   (a cut-off, a window, a start date, a rounding) must be written in the description
+   too, with what it is for. Jarvis refuses a program that uses a number the description
+   does not mention, and tells you which. Add it to the description only if the researcher
+   agrees with it or it comes from a quoted source; a number remembered from memory is not
+   a reason. Jarvis keeps the result hidden until the second check.
 5. The second check. jarvis_issue_recompute_packet, then a second program written from
-   the description alone, sent with jarvis_submit_recompute. If you can start a helper
+   the description alone, sent with jarvis_submit_recompute. The second program is held
+   to the same description: it may use no number the description does not mention. If you can start a helper
    assistant, give it only the packet and let it write and send the program; never show
    it the first program. If you cannot, write it yourself from the description without
    looking back at the first program, and tell the researcher both calculations came

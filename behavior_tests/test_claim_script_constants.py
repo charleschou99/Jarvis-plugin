@@ -14,8 +14,11 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import COUNT_DEFINITION, DTE_DEFINITION, FIXTURES
-from kit import calc_programs
+from unittest.mock import patch
+
+from claim_fixtures import COUNT_DEFINITION, DTE_DEFINITION, FIXTURES, ClaimTestCase
+from kit import calc_programs, receipts, recompute
+from kit.refusals import Refused
 from kit.script_constants import KINDS, TRIVIAL, unstated_constants
 
 
@@ -321,6 +324,158 @@ class Shape(unittest.TestCase):
             unstated_constants(None, "")
         with self.assertRaises(TypeError):
             unstated_constants("x = 1", None)
+
+
+# ------------------------------------------------------------------ the rule wired into the gates
+
+
+CHAT_CUTOFF = """\
+from datetime import date
+
+
+def compute(inputs):
+    last, expiry = {}, {}
+    for row in inputs["contracts"]:
+        traded = date.fromisoformat(row["date"])
+        last[row["contract_id"]] = max(last.get(row["contract_id"], traded), traded)
+        expiry[row["contract_id"]] = date.fromisoformat(row["expiry"])
+    days = [(expiry[c] - last[c]).days for c in last]
+    days = [d for d in days if d <= 1100]
+    return {"mean_dte": sum(days) / len(days)}
+"""
+CHAT_VERIFIER = """\
+from datetime import date
+
+
+def compute(inputs):
+    latest, ends = {}, {}
+    for row in inputs["contracts"]:
+        day = date.fromisoformat(row["date"]).toordinal()
+        latest[row["contract_id"]] = max(latest.get(row["contract_id"], day), day)
+        ends[row["contract_id"]] = date.fromisoformat(row["expiry"]).toordinal()
+    spans = [ends[c] - latest[c] for c in latest if ends[c] - latest[c] <= LIMIT]
+    return {"mean_dte": sum(spans) / len(spans)}
+"""
+
+
+class WiredIntoTheGates(ClaimTestCase):
+    def write(self, name, text):
+        path = self.work / name
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return path
+
+    def cutoff(self):
+        from test_claim_known_gaps import CUTOFF_SCRIPT
+        return self.write("dte_cutoff.py", CUTOFF_SCRIPT)
+
+    def record(self, claim_id, script, definition, **options):
+        if not hasattr(self, "read"):
+            self.ready_dataset()
+            self.read = self.training_read()
+        return receipts.record_computed(self.state, claim_id, script=script,
+                                        inputs={"contracts": {"read_id": self.read["read_id"]}},
+                                        definition=definition, **options)
+
+    def test_a_refused_script_never_runs(self):
+        script = self.cutoff()
+        with patch.object(receipts.subprocess, "Popen") as popen, self.assertRaises(Refused) as caught:
+            self.record("mean_dte", script, DTE_DEFINITION)
+        popen.assert_not_called()
+        self.assertEqual(caught.exception.reason, "unstated_constant")
+        self.assertEqual(caught.exception.subject, "mean_dte")
+        item, = caught.exception.findings
+        self.assertEqual((item["reason"], item["subject"], item["literal"], item["value"]),
+                         ("unstated_constant", "mean_dte", "1100", "1100"))
+        self.assertEqual(item["line"], 19)
+        self.assertEqual(receipts.claims(self.state), [])
+
+    def test_a_stated_cut_off_is_recorded(self):
+        made = self.record("mean_dte", self.cutoff(), CUTOFF_DEFINITION)
+        self.assertEqual(made["value"], 25.5)
+
+    def test_code_that_builds_values_at_run_time_is_not_checkable(self):
+        script = self.write("reflect.py", "import json, sys, math\n"
+                            "rows = json.load(open(sys.argv[1]))['inputs']['contracts']\n"
+                            "scale = getattr(math, 'floor')(len(rows))\n"
+                            "json.dump({'values': {'n': scale}}, open(sys.argv[2], 'w'))\n")
+        with self.assertRaises(Refused) as caught:
+            self.record("n", script, COUNT_DEFINITION)
+        self.assertEqual(caught.exception.reason, "script_not_checkable")
+        self.assertEqual({item["reason"] for item in caught.exception.findings}, {"script_not_checkable"})
+
+    def test_the_most_serious_reason_leads_and_every_item_is_listed(self):
+        script = self.write("mixed.py", "import json, sys\n"
+                            "rows = json.load(open(sys.argv[1]))['inputs']['contracts'][:250]\n"
+                            "extra = open('limit.txt').read()\n"
+                            "json.dump({'values': {'n': len(rows)}}, open(sys.argv[2], 'w'))\n")
+        with self.assertRaises(Refused) as caught:
+            self.record("n", script, COUNT_DEFINITION)
+        self.assertEqual(caught.exception.reason, "input_not_gated")
+        self.assertEqual([(item["line"], item["reason"], item["value"]) for item in caught.exception.findings],
+                         [(2, "unstated_constant", "250"), (3, "input_not_gated", "path")])
+
+    def test_a_script_too_nested_to_check_fails(self):
+        script = self.write("nested.py", "x = " + "-" * 3000 + "1\n")
+        with patch.object(receipts.subprocess, "Popen") as popen, self.assertRaises(Refused) as caught:
+            self.record("n", script, COUNT_DEFINITION)
+        popen.assert_not_called()
+        self.assertEqual(caught.exception.reason, "script_failed")
+
+    def test_chat_program_lines_are_counted_as_written(self):
+        self.ready_dataset()
+        self.read = self.training_read()
+        with calc_programs.stored(self.state, CHAT_CUTOFF) as script:
+            with self.assertRaises(Refused) as caught:
+                self.record("mean_dte", script, DTE_DEFINITION)
+        written = next(number for number, text in enumerate(CHAT_CUTOFF.splitlines(), 1) if "1100" in text)
+        self.assertEqual([(item["line"], item["value"]) for item in caught.exception.findings], [(written, "1100")])
+        with calc_programs.stored(self.state, CHAT_CUTOFF) as script:
+            self.assertEqual(self.record("mean_dte", script, CUTOFF_DEFINITION)["value"], 25.5)
+
+    def test_the_verifier_is_held_to_the_same_definition_and_a_refusal_is_not_an_attempt(self):
+        self.record("mean_dte", self.cutoff(), CUTOFF_DEFINITION)
+        issued = recompute.packet(self.state, ["mean_dte"])
+        hidden = self.write("hidden_limit.py", calc_programs.wrap(CHAT_VERIFIER.replace("LIMIT", "1200")).decode())
+        with patch.object(receipts.subprocess, "Popen") as popen, self.assertRaises(Refused) as caught:
+            recompute.submit(self.state, issued["packet_id"], "mean_dte", hidden, submitted_by="Second analyst")
+        popen.assert_not_called()
+        self.assertEqual(caught.exception.reason, "unstated_constant")
+        self.assertEqual([item["value"] for item in caught.exception.findings], ["1200"])
+        self.assertEqual(recompute.status(self.state, "mean_dte")["attempts"], [])
+        stated = self.write("stated_limit.py", calc_programs.wrap(CHAT_VERIFIER.replace("LIMIT", "1100")).decode())
+        result = recompute.submit(self.state, issued["packet_id"], "mean_dte", stated, submitted_by="Second analyst")
+        self.assertEqual((result["attempt"], result["outcome"]), (1, "agreed"))
+
+    def test_a_claim_recorded_before_the_rule_is_reported_but_still_regenerates(self):
+        script = self.cutoff()
+        with patch.object(receipts, "refuse_unstated_constants", lambda *args, **kwargs: None):
+            self.record("mean_dte", script, DTE_DEFINITION, decimals=1)
+        regenerated = receipts.regenerate(self.state, "mean_dte")
+        self.assertTrue(regenerated["identical"])
+        self.assertEqual(regenerated["findings"], [])
+        found = receipts.check_claim(self.state, "mean_dte")
+        self.assertEqual([(item["reason"], item["script_line"], item["literal"], item["value"]) for item in found],
+                         [("unstated_constant", 19, "1100", "1100")])
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), "recorded")
+        page = "Mean days to expiry: {{mean_dte}}.\n"
+        findings = receipts.check_document(self.state, page, require="recorded")
+        self.assertEqual([(item["reason"], item["line"]) for item in findings], [("unstated_constant", 1)])
+        with self.assertRaises(Refused):
+            receipts.build_document(self.state, page, require="recorded")
+
+    def test_a_changed_pinned_script_reports_integrity_not_constants(self):
+        script = self.cutoff()
+        with patch.object(receipts, "refuse_unstated_constants", lambda *args, **kwargs: None):
+            self.record("mean_dte", script, DTE_DEFINITION)
+        script.write_text("# edited\n", encoding="utf-8")
+        self.assertEqual([item["reason"] for item in receipts.check_claim(self.state, "mean_dte")],
+                         ["script_changed"])
+
+    def test_the_clean_page_still_builds_at_the_top_grade(self):
+        self.record_page_claims()
+        self.confirm()
+        built = receipts.build_document(self.state, self.clean_page())
+        self.assertEqual({item["grade"] for item in built["claims"] if item["kind"] == "computed"}, {"confirmed"})
 
 
 if __name__ == "__main__":

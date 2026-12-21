@@ -23,6 +23,11 @@ Protocol:
      for a claim recorded before that field existed, computed from the script file while
      it still matches its pinned sha256. A script that changes between this check and the
      run is refused with ``script_failed``.
+  4a. Before it runs, the submission must pass the script-constant rule of
+     ``kit/receipts.py`` against the definition in the packet: every number in it is
+     trivial or written in that definition. Otherwise unstated_constant, input_not_gated,
+     script_not_checkable or script_failed, with one finding per item, and nothing is
+     recorded, so a refused submission never becomes the first attempt.
   5. The first submission stands. A later attempt is recorded but never erases a
      disagreement: a claim is "agreed" only if its first attempt agreed and no attempt
      disagreed; it is "disagreed" as soon as any attempt disagreed.
@@ -36,7 +41,8 @@ journal connection) or immutable JSON under ``<state>/recompute/``. Attempts are
 Refusal reasons (``kit.refusals.Refused.reason``; ``subject`` = claim id, or packet id for
 unknown_packet):
   unknown_claim, not_computed, empty_packet, unknown_packet, claim_not_in_packet,
-  primary_script_reused, script_missing, script_failed, value_missing, invalid_value,
+  primary_script_reused, script_missing, script_failed, unstated_constant, input_not_gated,
+  script_not_checkable (the script-constant rule, step 4a), value_missing, invalid_value,
   invalid_option (submitted_by is not a nonempty string).
 """
 from hashlib import sha256 as _sha256
@@ -65,7 +71,9 @@ with that directory as the working directory. request.json is
 read from the CSV). The script must exit 0 and write result.json as
     {"values": {"<claim id>": <finite JSON number or string>, ...}}
 Jarvis takes values[<claim id>]. stdout/stderr are captured for diagnostics only. No
-network access is needed or given. The first submission for a claim stands."""
+network access is needed or given. Every number in the script other than 0, 1 and 2,
+digits in text included, must be written in the claim's definition; read nothing but
+request.json and write nothing but result.json. The first submission for a claim stands."""
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS recompute_packets (
@@ -218,7 +226,9 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
 
     The primary value is never returned. Raises ``Refused`` with unknown_packet,
     claim_not_in_packet, primary_script_reused, script_missing, script_failed,
-    value_missing, invalid_value or invalid_option; a refused submission is not recorded.
+    unstated_constant, input_not_gated, script_not_checkable (the script-constant rule,
+    checked against the packet's definition before the script runs), value_missing,
+    invalid_value or invalid_option; a refused submission is not recorded.
     """
     if not isinstance(submitted_by, str) or not submitted_by.strip():
         raise Refused("invalid_option", "submitted_by must be a nonempty string.",
@@ -248,9 +258,11 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
     if set(rows) != set(entry["inputs"]):
         raise Refused("claim_not_in_packet", "The packet's inputs do not match the claim.", subject=claim_id)
     try:
-        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id})
+        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id},
+                                  screen=lambda ran_code: receipts.refuse_unstated_constants(
+                                      ran_code, entry["definition"], claim_id))
     except Refused as error:
-        raise Refused(error.reason, str(error), subject=claim_id) from None
+        raise Refused(error.reason, str(error), subject=claim_id, findings=error.findings) from None
     if ran["script_sha256"] == primary["script_sha256"]:
         raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
                       subject=claim_id)

@@ -120,6 +120,10 @@ Claim finding reasons (``check_claim``, ``regenerate``, ``check_document``):
                        unchanged inputs was not identical
   script_failed        the rerun exited non-zero or wrote no valid result (reported by
                        ``check_claim`` on the same terms as value_changed)
+  unstated_constant, input_not_gated, script_not_checkable
+                       the intact pinned script breaks the script-constant rule below (a
+                       computed claim recorded before that rule existed); one finding per
+                       item, carrying ``script_line``, ``literal`` and ``value``
 ``check_document`` also reports these findings for every claim a cited judgment depends
 on, transitively through ``depends_on``; the finding's ``subject`` is the dependency and
 its ``line`` the judgment's first use.
@@ -145,7 +149,27 @@ Refusal reasons for ``record_*`` and ``run_script`` (``kit.refusals.Refused.reas
   locator_not_approved (``record_sourced``: the outside capture is not an approved source,
   or is approved only under another locator), source_changed (a read's registration
   changed; ``record_computed`` and ``regenerate``), recompute_disagreed (the same program
-  was already disputed; ``record_computed``).
+  was already disputed; ``record_computed``), unstated_constant and script_not_checkable
+  (``record_computed``, the script-constant rule below).
+
+Script-constant rule (``record_computed`` here, ``recompute.submit`` for the verifier):
+before a script runs, ``kit/script_constants.py`` reads its exact bytes (never running
+them) against the claim's definition. Every number in it must be trivial (0, 1 or 2) or
+written in the definition, so that the blind recompute and the receipt line see every
+assumption. The refusal's ``findings`` hold one finding per item: ``reason``, ``subject``
+(claim id), ``line`` (1-based, in the program as written: the wrapper lines of a chat
+program, ``calc_programs.HEADER``, are not counted), ``detail``, ``literal`` (the source
+text as written) and ``value``. Refusal reason, most serious first:
+  script_not_checkable  reflection or decoding code (``eval``, ``getattr``, ``__doc__``,
+                        ``base64`` ...): Jarvis cannot tell which numbers it uses
+  input_not_gated       a path written into the script, ``sys.argv`` other than [1] and
+                        [2], ``__file__``, path steps, the environment, network or
+                        process modules: a value from outside the gated inputs
+  unstated_constant     a number, a number in text or a named constant (``math.pi``) that
+                        is neither trivial nor in the definition
+A script that cannot be read as Python is ``script_failed``. Claims recorded before this
+rule are not refused on ``regenerate`` (their bytes are pinned); ``check_claim`` reports
+them instead, so they cannot reach a page silently.
 
 Storage: the module creates its own tables lazily (``CREATE TABLE IF NOT EXISTS`` on the
 journal connection) or immutable JSON under ``<state>/claims/``. Claims are never updated
@@ -393,7 +417,7 @@ def _tail(path):
     return text.strip()
 
 
-def run_script(script, inputs, *, extra=None, timeout=60, with_program=False):
+def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, screen=None):
     """Run a script under the contract in the module docstring.
 
     ``script`` is a path; ``inputs`` maps input names to row lists; ``extra`` is merged
@@ -402,6 +426,9 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False):
     Returns ``{"script_sha256": str, "values": {key: value, ...}}``; with
     ``with_program=True`` also ``"program_sha256"`` (``program_sha256`` of the exact bytes
     that ran, or None).
+    ``screen``, when given, is called with the exact bytes that will run, after they are
+    read and hashed and before anything is written or executed; a ``Refused`` it raises
+    passes through unchanged and nothing runs.
     Raises ``Refused("script_missing")`` if the path is not a file and
     ``Refused("script_failed")`` on a non-zero exit, timeout, missing or malformed
     ``result.json``, or a value that is not a finite number or a string.
@@ -419,6 +446,8 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False):
     except OSError:
         raise Refused("script_missing", "The script could not be read.") from None
     script_sha256 = _sha256(code).hexdigest()
+    if screen is not None:
+        screen(code)
     request = dict(extra or {})
     request["inputs"] = inputs  # extra can never replace the gated inputs
     request_bytes = encode(request).encode("utf-8")
@@ -490,6 +519,79 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- script constants
+
+_CONSTANT_REASONS = {"number": "unstated_constant", "string_digits": "unstated_constant",
+                     "named_constant": "unstated_constant", "outside_source": "input_not_gated",
+                     "dynamic": "script_not_checkable"}
+_CONSTANT_DETAILS = {
+    "unstated_constant": "The calculation uses {value} ({literal}) but the definition does not say so.",
+    "input_not_gated": "The calculation reads from outside its inputs ({literal}).",
+    "script_not_checkable": "The calculation builds values at run time ({literal}), so Jarvis cannot tell "
+                            "which numbers it uses.",
+}
+
+
+def constant_findings(code, definition, subject=None):
+    """Findings for the script-constant rule (module docstring) on script bytes or text.
+
+    One finding per item of ``script_constants.unstated_constants``; ``line`` counts lines
+    of the program as written (a chat program's wrapper header is not counted). Raises
+    ``ValueError`` when the script cannot be read as Python.
+    """
+    from . import calc_programs, script_constants
+    items = script_constants.unstated_constants(code, definition)
+    header = calc_programs.HEADER if isinstance(code, str) else calc_programs.HEADER.encode("utf-8")
+    offset = calc_programs.HEADER.count("\n") if code.startswith(header) else 0
+    found = []
+    for item in items:
+        reason = _CONSTANT_REASONS[item["kind"]]
+        literal = _one_line(item["literal"])[:120]
+        found.append({**finding(reason, subject, _CONSTANT_DETAILS[reason].format(value=item["value"],
+                                                                                 literal=literal),
+                                max(item["line"] - offset, 1)),
+                      "literal": item["literal"], "value": item["value"]})
+    return found
+
+
+def refuse_unstated_constants(code, definition, subject=None):
+    """Raise ``Refused`` when script bytes break the script-constant rule; return None otherwise."""
+    try:
+        found = constant_findings(code, definition, subject)
+    except ValueError:
+        raise Refused("script_failed", "The script is not valid Python, or is too deeply nested to check.",
+                      subject=subject) from None
+    reasons = {item["reason"] for item in found}
+    if "script_not_checkable" in reasons:
+        raise Refused("script_not_checkable", "The script builds values at run time, so Jarvis cannot tell which "
+                      "numbers it uses.", subject=subject, findings=found)
+    if "input_not_gated" in reasons:
+        raise Refused("input_not_gated", "The script reads from outside its gated inputs.", subject=subject,
+                      findings=found)
+    if found:
+        raise Refused("unstated_constant", "The script uses numbers its definition does not state: "
+                      + ", ".join(dict.fromkeys(item["value"] for item in found)) + ".",
+                      subject=subject, findings=found)
+
+
+def _pinned_constant_findings(record):
+    """Script-constant findings for a computed claim's intact pinned script (a claim recorded
+    before the rule); [] when the script is missing or changed (integrity reports that)."""
+    try:
+        code = Path(record["script_path"]).read_bytes()
+    except OSError:
+        return []
+    if _sha256(code).hexdigest() != record["script_sha256"]:
+        return []
+    claim_id = record["claim_id"]
+    try:
+        found = constant_findings(code, record["definition"], claim_id)
+    except ValueError:
+        return [finding("script_not_checkable", claim_id, "The pinned script could not be read as Python.")]
+    # Claim findings carry the page line; the script line moves to its own key.
+    return [{**item, "script_line": item["line"], "line": None} for item in found]
+
+
 # ---------------------------------------------------------------- recording
 
 
@@ -508,6 +610,9 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
     receipt.
 
     Further gates:
+      * unstated_constant, input_not_gated, script_not_checkable, script_failed: the
+        script-constant rule in the module docstring, applied to the exact bytes before
+        they run, against ``definition``.
       * source_changed: for each read whose dataset is in the default catalog
         (``dataset_proposals.catalog(state)``), the dataset's current metadata must still
         equal the source of the split the read was taken under. Stated limit: a dataset
@@ -536,8 +641,8 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
 
     ``receipt_sha256`` is a digest of every other field. Raises ``Refused`` with
     invalid_claim_id, claim_exists, definition_missing, input_not_gated, unknown_read,
-    source_changed, script_missing, script_failed, value_missing, invalid_value,
-    invalid_option or recompute_disagreed.
+    source_changed, script_missing, script_failed, unstated_constant, script_not_checkable,
+    value_missing, invalid_value, invalid_option or recompute_disagreed.
     """
     _check_new_id(state, claim_id)
     if not isinstance(definition, str) or not definition.strip():
@@ -579,9 +684,10 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
                         "partition_id": read["partition_id"], "sha256": read["sha256"]}
     _require_current_sources(state, pinned, claim_id)
     try:
-        ran = run_script(script, rows, with_program=True)
+        ran = run_script(script, rows, with_program=True,
+                         screen=lambda code: refuse_unstated_constants(code, definition, claim_id))
     except Refused as error:
-        raise Refused(error.reason, str(error), subject=claim_id) from None
+        raise Refused(error.reason, str(error), subject=claim_id, findings=error.findings) from None
     values = ran["values"]
     if value_key not in values:
         raise Refused("value_missing", f"The script produced no value named {value_key!r}.", subject=claim_id)
@@ -828,7 +934,9 @@ def check_claim(state, claim_id):
 
     Computed: script_changed, input_changed, recompute_disagreed, and (while integrity
     holds) value_changed or script_failed when the latest recorded rerun of the unchanged
-    script on unchanged inputs was not identical. Sourced:
+    script on unchanged inputs was not identical, and (while integrity holds)
+    unstated_constant / input_not_gated / script_not_checkable when the pinned script breaks
+    the script-constant rule (a claim recorded before it). Sourced:
     capture_missing, capture_changed, or (capture intact) source_not_approved when an
     outside capture is not approved under the claim's locator. Judgment: none. Each finding's ``subject`` is the
     claim id. An intact, undisputed claim returns ``[]``. Raises
@@ -837,7 +945,9 @@ def check_claim(state, claim_id):
     record = claim(state, claim_id)
     if record["kind"] == "computed":
         integrity = _integrity(state, record)
-        return integrity + _disagreement(state, record) + ([] if integrity else _rerun_findings(record, state))
+        if integrity:
+            return integrity + _disagreement(state, record)
+        return _disagreement(state, record) + _rerun_findings(record, state) + _pinned_constant_findings(record)
     if record["kind"] == "sourced":
         path = Path(record["capture_path"])
         if not path.is_file():
@@ -1023,6 +1133,8 @@ def _grade(state, record):
     # A non-identical latest rerun leaves _regenerated False, so the grade falls to "recorded".
     if agreement == "disagreed":
         return "disputed"
+    if _pinned_constant_findings(record):
+        return "recorded"  # recorded before the script-constant rule and breaking it: never proven
     if not _regenerated(state, record):
         return "recorded"
     return "confirmed" if agreement == "agreed" else "regenerated"

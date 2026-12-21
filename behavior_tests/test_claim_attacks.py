@@ -174,15 +174,43 @@ class RecomputeAttacks(_Helpers):
 
 class GradeAttacks(_Helpers):
     def test_a_later_different_rerun_takes_away_the_regenerated_grade(self):
-        """Attack: a flaky or time-dependent script (here it reads a value from a file outside
-        its inputs) reproduces its value once and is graded ``regenerated``. A later rerun gives
-        a different value (``value_changed``) but the grade stays ``regenerated`` forever and
-        ``check_claim`` reports nothing, so the page still builds at ``require="regenerated"``.
+        """Attack: a flaky or time-dependent script reproduces its value once and is graded
+        ``regenerated``. A later rerun gives a different value (``value_changed``) but the
+        grade stays ``regenerated`` forever and ``check_claim`` reports nothing, so the page
+        still builds at ``require="regenerated"``.
 
         Correct: after a non-identical rerun of the unchanged script on unchanged inputs, the
         claim is no longer ``regenerated``/``confirmed`` and ``check_claim`` (hence
         ``check_document``) reports ``value_changed``. Owner: kit/receipts.py.
+
+        The flakiness is simulated around the runner: a script that reads a value from a
+        file outside its inputs is now refused when it is recorded (``input_not_gated``).
         """
+        self.ready_dataset()
+        read = self.training_read()
+        script = self.write("flaky.py", "import json, sys\n"
+                            "rows = json.load(open(sys.argv[1], encoding='utf-8'))['inputs']['contracts']\n"
+                            "count = len({row['contract_id'] for row in rows})\n"
+                            "json.dump({'values': {'flaky_count': count}}, open(sys.argv[2], 'w', encoding='utf-8'))\n")
+        receipts.record_computed(self.state, "flaky_count", script=script,
+                                 inputs={"contracts": {"read_id": read["read_id"]}},
+                                 definition="Number of distinct contract ids in the input.")
+        self.assertTrue(receipts.regenerate(self.state, "flaky_count")["identical"])
+        real_run = receipts.run_script
+
+        def drifting(*args, **kwargs):
+            ran = real_run(*args, **kwargs)
+            return {**ran, "values": {key: value + 7 for key, value in ran["values"].items()}}
+
+        with patch.object(receipts, "run_script", drifting):
+            rerun = receipts.regenerate(self.state, "flaky_count")
+        self.assertEqual(reasons(rerun["findings"]), {"value_changed"})
+        self.assertNotIn(receipts.grade(self.state, "flaky_count"), ("regenerated", "confirmed"))
+        self.assertIn("value_changed", reasons(receipts.check_claim(self.state, "flaky_count")))
+        self.assertTrue(self.blocked("The partition holds {{flaky_count}} contracts.\n", require="regenerated"))
+
+    def test_a_script_reading_a_file_outside_its_inputs_is_refused(self):
+        """A value read from a file named in the script never came through a gated read."""
         self.ready_dataset()
         read = self.training_read()
         toggle = self.write("toggle.txt", "0")
@@ -191,16 +219,14 @@ class GradeAttacks(_Helpers):
                             f"extra = int(open({str(toggle)!r}, encoding='utf-8').read())\n"
                             "count = len({row['contract_id'] for row in rows}) + extra\n"
                             "json.dump({'values': {'flaky_count': count}}, open(sys.argv[2], 'w', encoding='utf-8'))\n")
-        receipts.record_computed(self.state, "flaky_count", script=script,
-                                 inputs={"contracts": {"read_id": read["read_id"]}},
-                                 definition="Number of distinct contract ids in the input.")
-        self.assertTrue(receipts.regenerate(self.state, "flaky_count")["identical"])
-        toggle.write_text("7", encoding="utf-8")
-        rerun = receipts.regenerate(self.state, "flaky_count")
-        self.assertEqual(reasons(rerun["findings"]), {"value_changed"})
-        self.assertNotIn(receipts.grade(self.state, "flaky_count"), ("regenerated", "confirmed"))
-        self.assertIn("value_changed", reasons(receipts.check_claim(self.state, "flaky_count")))
-        self.assertTrue(self.blocked("The partition holds {{flaky_count}} contracts.\n", require="regenerated"))
+        with self.assertRaises(Refused) as caught:
+            receipts.record_computed(self.state, "flaky_count", script=script,
+                                     inputs={"contracts": {"read_id": read["read_id"]}},
+                                     definition="Number of distinct contract ids in the input.")
+        self.assertEqual(caught.exception.reason, "input_not_gated")
+        self.assertEqual([(item["line"], item["reason"]) for item in caught.exception.findings],
+                         [(3, "input_not_gated")])
+        self.assertEqual(receipts.claims(self.state), [])
 
     def test_a_judgment_leaning_on_a_disputed_claim_does_not_build(self):
         """Attack: the outlook judgment depends on mean_dte, whose blind recompute disagreed.

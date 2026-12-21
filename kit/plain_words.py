@@ -85,6 +85,14 @@ WORDS = {
                        "The assistant should send the program again."),
     "script_failed": ("The calculation did not finish, or it did not produce a usable number.",
                       "The assistant should fix the calculation and run it again."),
+    "unstated_constant": ("The calculation uses a number that its description never mentions, so the second "
+                          "check and the reader cannot see it.",
+                          "Add the number to the description in plain words, saying what it is for, or remove it "
+                          "from the calculation."),
+    "script_not_checkable": ("The calculation builds its values in a way Jarvis cannot read, so Jarvis cannot tell "
+                             "which numbers it uses.",
+                             "The assistant should rewrite it as plain arithmetic on the data, with every number "
+                             "written out."),
     "program_refused": ("Jarvis refused to run that calculation because it does more than arithmetic "
                         "on the data.",
                         "The assistant should rewrite it without files, the internet or other programs."),

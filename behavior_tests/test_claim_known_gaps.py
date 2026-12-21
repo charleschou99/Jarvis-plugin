@@ -80,8 +80,11 @@ class KnownGapTests(ClaimTestCase):
         read = self.training_read()
         script = self.work / "dte_cutoff.py"
         script.write_text(CUTOFF_SCRIPT, encoding="utf-8")
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             receipts.record_computed(self.state, "mean_dte", script=script,
                                      inputs={"contracts": {"read_id": read["read_id"]}},
                                      definition=DTE_DEFINITION, decimals=1)
+        self.assertEqual(caught.exception.reason, "unstated_constant")
+        self.assertEqual([(item["reason"], item["literal"], item["value"]) for item in caught.exception.findings],
+                         [("unstated_constant", "1100", "1100")])
         self.assertEqual(receipts.claims(self.state), [])

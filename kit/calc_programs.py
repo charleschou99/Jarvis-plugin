@@ -54,6 +54,11 @@ accepts any script and is not screened; it is the developer's surface.
 
 Refusal reason (``kit.refusals.Refused.reason``): ``program_refused``; ``findings`` holds
 one finding per problem with the 1-based ``line`` in the program as the assistant wrote it.
+
+The screen does not know the claim's definition. The script-constant rule (every number
+other than 0, 1 and 2 written in the definition) is applied to the wrapped bytes when they
+run, by ``receipts.record_computed`` and ``recompute.submit``; its findings also give lines
+in the program as the assistant wrote it.
 """
 import ast
 import builtins
@@ -95,7 +100,10 @@ the rows and nothing else: no files, no network, no other programs. It may impor
 these standard modules: math, statistics, datetime, decimal, fractions, collections,
 itertools, functools, operator, bisect, heapq, re, json, calendar. It may not print, define
 a class, import typing, add an "if __name__" block or use a name that starts with two
-underscores. Format text with an f-string. Jarvis runs it in a separate process."""
+underscores. Format text with an f-string. Every number in the program other than 0, 1
+and 2, digits inside text included (a date, a cut-off, a rounding), must also be written
+in the claim's definition, so the second calculation and the reader see it. Jarvis runs
+it in a separate process."""
 
 ALLOWED_BUILTINS = frozenset({
     "abs", "all", "any", "ascii", "bin", "bool", "callable", "chr", "complex", "dict", "divmod",

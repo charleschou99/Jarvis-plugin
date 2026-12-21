@@ -27,7 +27,7 @@ To start, say something like: "Jarvis, I want proof for every number. Use the fi
 2. **Read what Jarvis found.** The assistant reports a headline (rows and columns), any warnings, any notes and anything that blocks. A warning might say that a column holds the same value on every row, or that two names have identical rows and may be the same thing listed twice. Notes need no decision. A block means the file must be fixed first.
 3. **Answer each warning in your own words, then say yes or no.** Only an explicit yes counts as approval. Asking the assistant to look at or analyse a file is not approval. Your answers are recorded with it.
 4. **Say where the working part of the data ends.** Give a date or a share of users. Jarvis keeps the rest aside, locked, for one fair final test.
-5. **Ask your questions.** For every number the assistant writes a small calculation and Jarvis runs it on your approved data. A second calculation, written separately, must get the same answer before the number counts as proven.
+5. **Ask your questions.** For every number the assistant writes a small calculation and Jarvis runs it on your approved data. A second calculation, written separately, must get the same answer before the number counts as proven. Every setting inside a calculation, such as a cut-off, a time window or a start date, must be written in its description, which you can read on the page. If the assistant asks to add one, say whether you agree with it.
 6. **Save a copy of any source you want quoted, and approve it.** For a fact from a paper, website or notice, save the source in your Jarvis folder as text or HTML. The assistant proposes the copy and says where it came from. Jarvis tells you what it found, and any warnings. Open the real source yourself, compare it with the copy, answer each warning, then say yes or no. Only a copy you approved can be quoted. The assistant then quotes exact words, and Jarvis checks that they are in your copy. Nothing is quoted from memory, and a file the assistant wrote itself is not a source.
 7. **Expect opinions to be labelled.** They start with "Judgment:".
 8. **Ask for the page.** The assistant asks Jarvis to check it. Jarvis lists, line by line and in plain words, every sentence that has no proof. The page is built only when that list is empty. It ends with a Receipts section that starts with one sentence on how to read it.
@@ -68,6 +68,7 @@ Assistant: One sentence cannot be shown: a number in it was typed by hand.
 - It does not check that a sentence means what its proof supports, only that the proof exists.
 - It does not check that a saved source is a true copy of the original. That is what you check before you approve it. Jarvis refuses files it can prove are not outside sources and warns about files that look like program code or data exports, but it cannot tell a forged document from a real one.
 - In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
+- A setting in a calculation has to be written in its description, but Jarvis does not check that the setting is sensible or where it came from. Read the descriptions.
 - Charts, tables and hover values are not checked. Only sentences are.
 - A chat approval, of a data file or of a saved source, is recorded when the assistant records it. It is told to wait for your yes. Nothing technical stops it from recording one you did not give.
 
@@ -145,7 +146,10 @@ the rows and nothing else: no files, no network, no other programs. It may impor
 these standard modules: math, statistics, datetime, decimal, fractions, collections,
 itertools, functools, operator, bisect, heapq, re, json, calendar. It may not print, define
 a class, import typing, add an "if __name__" block or use a name that starts with two
-underscores. Format text with an f-string. Jarvis runs it in a separate process.
+underscores. Format text with an f-string. Every number in the program other than 0, 1
+and 2, digits inside text included (a date, a cut-off, a rounding), must also be written
+in the claim's definition, so the second calculation and the reader see it. Jarvis runs
+it in a separate process.
 ```
 
 A tiny example:
@@ -174,6 +178,8 @@ The screen refuses:
 
 A refused program comes back with the line and the reason, so the assistant can correct it.
 
+The screen does not know the claim's definition. When the program runs, the [script-constant rule](#numbers-inside-a-calculation) is applied to the same bytes against the definition, for the first calculation and for the second. Its refusals also give lines in the program as the assistant wrote it.
+
 This is a screen, not a sandbox. It refuses every way known to the module of reaching a file, the network, another process or the interpreter's internals, and `behavior_tests/test_claim_programs.py` keeps the known escapes as tests. It does not prove that no other way exists. The program still runs in a separate process, in isolated mode, with a minimal environment, a temporary working directory and a timeout that kills the process tree.
 
 Rules for the result and the second check:
@@ -181,7 +187,7 @@ Rules for the result and the second check:
 - The result is hidden from the assistant until the first second-check attempt is recorded: in the claim list, in the recording result and in any page.
 - One agreeing second check makes the number `confirmed`: Jarvis also reruns the first calculation once.
 - A refused calculation leaves no file behind, and a refused read or a refused request to make choices final leaves the state folder exactly as it was. Programs behind recorded claims are kept under `claims/programs/` in the state folder.
-- Scripts given to the command line (`run.py record-computed`, `submit-verifier`) are not screened. That is the developer's surface.
+- Scripts given to the command line (`run.py record-computed`, `submit-verifier`) are not screened. That is the developer's surface. The script-constant rule applies to them too.
 
 ### The command line
 
@@ -237,6 +243,7 @@ python run.py --state var/receipts record-computed mean_dte --script work/dte_pr
 `contract_count` is 4 and `mean_dte` is 25.5. Options: `--value-key` (default: the claim ID), `--decimals` (display only), `--unit` and `--tolerance` (absolute, used by the recompute; default 0). Data that did not come through a read ID is refused as `input_not_gated`. Other refusals worth knowing:
 
 - The definition and the unit may not contain the value as a number. Reword the definition.
+- Every other number in the script must be in the definition (`unstated_constant`), and the script may read nothing but its request (`input_not_gated`). See [Numbers inside a calculation](#numbers-inside-a-calculation). A hard-coded result can therefore never be recorded: it would have to be stated, and stating the value is refused.
 - A read taken before its dataset's registration changed cannot back a new claim (`source_changed`).
 - The same program on the same inputs, after its blind recompute disagreed, cannot be recorded again under a new ID (`recompute_disagreed`).
 - A tolerance other than zero is printed on the claim's receipt line.
@@ -263,7 +270,7 @@ python run.py --state var/receipts submit-verifier PACKET_ID contract_count work
 python run.py --state var/receipts submit-verifier PACKET_ID mean_dte work/dte_verifier.py --submitted-by "Second analyst"
 ```
 
-The output shows `outcome` (`agreed` or `disagreed`), never the primary value. Submitting the primary script, or a copy of it with only names changed, is refused as `primary_script_reused` and is not recorded. The first submission stands. A later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`.
+The output shows `outcome` (`agreed` or `disagreed`), never the primary value. Submitting the primary script, or a copy of it with only names changed, is refused as `primary_script_reused` and is not recorded. The first submission stands. A later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`. The verifier is held to the same script-constant rule, against the definition in the packet. A refused verifier never runs and is not recorded as an attempt.
 
 **8. Record sourced claims and a judgment.**
 
@@ -337,7 +344,7 @@ The built file is the same text with values filled in. It ends with a `## Receip
 | --- | --- | --- |
 | computed | `invalid` | The script file or an input partition no longer matches what the receipt pinned. |
 | computed | `disputed` | The bytes match, but a blind recompute disagreed. |
-| computed | `recorded` | A receipt exists and the bytes match. Nothing was checked twice. |
+| computed | `recorded` | A receipt exists and the bytes match. Nothing was checked twice. A claim recorded before the script-constant rule whose script breaks it also stays here, whatever its reruns and recompute, and reports the rule's findings. |
 | computed | `regenerated` | An unchanged rerun gave the identical value. The result is repeatable. |
 | computed | `confirmed` | Regenerated, and a blind recompute by a different script agreed. |
 | sourced | `invalid` | The capture is gone or its bytes changed. |
@@ -392,6 +399,30 @@ The two synthetic notices raise no warnings. The approval binds to the bytes' sh
 
 **Claims recorded earlier.** A sourced claim recorded before this rule has no approval. `check-document` reports it as `source_not_approved`, its grade is `unapproved` and the page does not build. Approving those exact bytes under that locator clears it.
 
+### Numbers inside a calculation
+
+A computed claim is checked by a second calculation written from its definition, and its receipt line shows that definition. A number written into the script but not into the definition, such as a cut-off, a window, a rounding or a start date, would reach neither. So before a script runs, Jarvis reads its exact bytes (`kit/script_constants.py`, which never runs them) and checks them against the definition. This applies to `record_computed`, to the verifier in `recompute.submit`, and to calculations sent from chat.
+
+The rule: every number in the script is either trivial or written in the definition.
+
+- **Trivial:** 0, 1 and 2, and their negatives, plus infinity and not-a-number. They cover counting, `sys.argv[1]` and `sys.argv[2]`, the last item, halves and squares. Everything else, 100 and 0.5 included, must be stated.
+- **What counts as a number:** every numeric literal, wherever it is. That includes comparisons, default arguments, slices, indices, `range`, keyword arguments (`round(x, 4)`, `timedelta(days=1100)`), helpers and lambdas. Literal-only expressions are worked out first, and their result is what must be stated: `11 * 100`, `1 << 10`, `int("11" + "00")`, `len("x" * 1100)` and `ord("L")` count as 1100, 1024, 1100, 1100 and 76. Digits in text count too: `"2017-01-03"` and a column named `"2031"`. Digits that are part of a word do not: `"ret_20d"`, `"q4"`, `"%.2f"`, and an encoding name such as `"utf-8"`. `math.pi`, `math.e`, `math.tau` and the numeric `sys` attributes must be named as words in the definition ("pi"). Comments and docstrings do not count.
+- **How the definition states a number:** its text is normalised and split into number tokens exactly as a page is. `1100`, `1,100`, `1100.0` and `&#49;100` all state 1100. `2017-01-03` and `2017.01.03` state 2017, 1 and 3. `0.050` states 0.05. Matching is exact, so `12` does not state 2012, `5%` does not state 0.05 and "eleven hundred" states nothing. Signs are ignored, as on a page.
+
+A refusal carries one finding per item: the line in the program as written, the literal as written and the value. The reason is the most serious one found:
+
+| Reason | What the script does |
+| --- | --- |
+| `script_not_checkable` | It builds values at run time: `eval`, `exec`, `compile`, `getattr` and other reflection, a dunder name other than `__name__` (`__doc__` would read the docstring), or a decoding module (`base64`, `pickle`, `marshal`, `inspect`, `codecs` ...). Jarvis cannot tell which numbers it uses. |
+| `input_not_gated` | It reads from outside its request: a path written into it, `sys.argv` other than `[1]` and `[2]` (`sys.argv[0]` is its own copy, comments included), `__file__`, path steps such as `.parent`, directory listings, the environment, or the network, process and database modules. |
+| `unstated_constant` | It uses a number, a number in text or a named constant that is neither trivial nor in the definition. |
+
+A script that cannot be read as Python is `script_failed`. Fix the definition only when the number is right and the researcher agrees with it, or it comes from a quoted source. Say what it is for: "contracts more than 1,100 days from expiry are left out", not just "1100".
+
+Claims recorded before this rule are not refused on `regenerate`, because their bytes are pinned. `check_claim` and `check_document` report the rule's findings for them, each finding with `script_line`, `literal` and `value`, and their grade stays `recorded`. They cannot reach a page.
+
+What the rule does not see is listed under [What a receipt does not prove](#what-a-receipt-does-not-prove).
+
 ### Writing a page that passes
 
 The examples below were run against the synthetic state from the workflow. Each is one line checked with `check-document`.
@@ -406,7 +437,7 @@ The examples below were run against the synthetic state from the workflow. Each 
 ### What a receipt does not prove
 
 - **Chat calculations are screened, not sandboxed.** They are limited to arithmetic on the data, which blocks the known ways of reaching files, the network or other programs. It is not a proof that no other way exists. A calculation can still use the computer's memory and processor until the time limit stops it.
-- **Command-line scripts are not screened at all.** A script can read other files. The blind recompute raises the cost of an honest mistake. It does not raise the cost of deliberate fraud.
+- **Command-line scripts are not screened or sandboxed.** The script-constant rule refuses a path written into a script and the obvious ways of reading other files, but a script can still build a path at run time, for example by joining text to its request path. The blind recompute raises the cost of an honest mistake. It does not raise the cost of deliberate fraud.
 - **Independence is procedural.** Jarvis refuses a reused script. It cannot prove the second party never saw the first.
 - **In a chat with a single assistant, both calculations are written by the same assistant.** Jarvis hides the first result and refuses a copy, but the same mistake in reasoning can be made twice. Where the assistant can start a helper, the helper gets only the description.
 - **Meaning is not checked.** The gate proves a figure came from a receipt. It does not prove that the sentence around it says what the receipt supports.
@@ -419,7 +450,14 @@ The examples below were run against the synthetic state from the workflow. Each 
 - **The same-content checks compare whole files.** A re-export, a reordered copy or an extract of a registered dataset is not recognised.
 - **A freeze records what was declared.** Jarvis cannot tell whether the declaration is meaningful.
 - **A chat approval is recorded when the assistant calls the tool.** The assistant is told to wait for an explicit yes, but nothing technical stops it from recording an approval the researcher did not give. The same is true of brief approval and of source approval. The record shows the reviewer label and the answers, so it can be audited afterwards.
-- **Assumptions inside a script are not checked.** A hard-coded cut-off justified by a remembered fact is not a statement on the page.
+- **The script-constant rule finds numbers, not assumptions.** Every number in a script must be written in its definition, but Jarvis does not check that the number is right, or that the definition says what it is for. Writing "1100" in the definition is enough to pass. The rule also does not see:
+  - a threshold derived from the data (`max(...)`, a quantile), or from the time or randomness;
+  - a number made from trivial ones by a function outside the set Jarvis works out, such as `statistics.mean([1, 2])` or `date(2, 2, 2).toordinal()`;
+  - a number produced by ordinary code from text held in a variable, such as the length of a word stored first in a name (`w = "eleventh"`, then `len(w)`);
+  - a path built at run time from the request path by plain text operations;
+  - an assumption with no number in it, such as which column is used or a filter on a word;
+  - logic that uses only 0, 1 and 2, such as an off-by-one. That is what the second calculation is for.
+  The rule's lists of reflection, decoding and file-reading names are deny-lists. They are not complete.
 - **Numbers written as words are not caught.** Charts, tables and hover values are not checked, only sentences. Non-Markdown pages are not covered yet.
 - **Anyone with write access to the state folder can alter records,** as with the rest of Jarvis.
 - **Flags are heuristics.** A clean proposal is not proof that the data is right.

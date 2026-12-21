@@ -230,7 +230,7 @@ def reader_problems(text, allowed):
 
     Every visible number must be in ``allowed`` (the numbers Jarvis printed there). The
     character right before it must be a plain space, an opening bracket or quote, a currency
-    sign (category Sc), or nothing; after it may come ASCII closing punctuation and closing
+    sign (category Sc), an opening quotation mark (category Pi), or nothing; after it may come ASCII closing punctuation and closing
     quotation marks (category Pf), then a plain space or the end. Any other
     character against a number (a letter of any script, a symbol, a mark, a separator that
     is not a plain space, a sign) makes the reader see something other than the number.
@@ -244,7 +244,8 @@ def reader_problems(text, allowed):
             continue
         between = start >= 2 and text[start - 1] in _BETWEEN_NUMBERS_OK and _numeric(text[start - 2])
         # A currency sign in front of a number does not change it ($12 and \u20a012 both show 12).
-        currency = start and unicodedata.category(text[start - 1]) == "Sc"
+        # Nor does an opening quotation mark (category Pi, such as \u201c): \u201c12\u201d shows 12.
+        currency = start and unicodedata.category(text[start - 1]) in ("Sc", "Pi")
         if start and text[start - 1] not in _BEFORE_OK and not between and not currency:
             problems.append(("before", number, f"U+{ord(text[start - 1]):04X}"))
         if end + 1 < len(text) and text[end] in _BETWEEN_NUMBERS_OK and _numeric(text[end + 1]):
@@ -510,6 +511,8 @@ class ReaderModelTests(unittest.TestCase):
         self.assertEqual(reader_problems("Users (12), then 500.", {"12", "500"}), [])
         self.assertEqual(reader_problems("Users: 12\u00a0in total.", {"12"}), [])      # a no-break space is a space
         self.assertEqual(reader_problems('Paid $12, \u20a012 and "12\u201d, or (12\u2019).', {"12"}), [])
+        self.assertEqual(reader_problems("Said \u201c12\u201d and \u201812\u2019 and \u00ab12\u00bb.", {"12"}), [])
+        self.assertTrue(reader_problems("Users: 12\u201c in total.", {"12"}))               # Pi only before
         self.assertTrue(reader_problems("Users: 12\u2019500 in total.", {"12", "500"}))     # still one number
         self.assertTrue(reader_problems("Users: 12$ in total.", {"12"}))                     # only before
         self.assertEqual(reader_problems("Ranged 10-50 and 10\u201350, per day 150/5 (n=5).", {"10", "50", "150", "5"}), [])

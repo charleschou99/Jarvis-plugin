@@ -13,6 +13,7 @@ import threading
 from urllib.parse import parse_qs
 
 from .refusals import Refused
+from .signoff import DISPLAY_UNKNOWN
 
 PATH = re.compile(r"/signoff/([0-9a-f]{32})(/file)?")
 HIDING_TAGS = {"script": "script", "style": "style", "template": "template", "noscript": "noscript",
@@ -175,9 +176,14 @@ def _flags(material):
     flags = material.get("flags") or []
     if not flags:
         return "<section><h2>Warnings Jarvis raised</h2><p>None.</p></section>"
-    items = "".join(f"<li><strong>{escape(flag['check'].replace('_', ' '))}</strong>: {escape(flag.get('detail', ''))}</li>"
-                    for flag in flags)
-    return f"<section><h2>Warnings Jarvis raised</h2><ul>{items}</ul></section>"
+    said = material.get("assistant_answers") or {}
+    items = "".join(
+        f"<li><strong>{escape(flag['check'].replace('_', ' '))}</strong>: {escape(flag.get('detail', ''))}"
+        + (f'<div class="assistant"><p class="label">The assistant answered this in chat (its words, not yours):</p>'
+           f"<p>{escape(said[flag['flag_id']])}</p></div>" if flag["flag_id"] in said else "")
+        + "</li>" for flag in flags)
+    return (f"<section><h2>Warnings Jarvis raised</h2><p>You will answer each one yourself before you can "
+            f"approve.</p><ul>{items}</ul></section>")
 
 
 def _dataset(material, request_id):
@@ -209,8 +215,11 @@ def _source(material, request_id):
     says = material["assistant_says"]
     hidden = material["hidden"]
     found = ("<p><strong>This file holds text a browser would not show:</strong> "
-             + escape(", ".join(hidden)) + ". It is marked below.</p>") if hidden else \
-        "<p>Nothing in this file is hidden from a reader.</p>"
+             + escape(", ".join(hidden)) + ". It is marked below.</p>") if hidden else ""
+    if any(flag["flag_id"] == DISPLAY_UNKNOWN for flag in material["flags"]):
+        found += ("<p><strong>Jarvis cannot tell which of the text below a browser would show.</strong> This saved "
+                  "page has a style sheet, style settings or a script, which can hide text or shrink it to nothing. "
+                  "Open the real page in your browser and compare it with the text below.</p>")
     return (_assistant("Where the assistant says this copy came from",
                        [("Where it came from", says["locator"]), ("File name", material["file"]["file_name"])])
             + _flags(material)
@@ -246,11 +255,11 @@ def _claim(material):
               f"<th>Said to come from</th></tr>{data}</table></section>")
 
 
-def _form(record, material, token, answered):
+def _form(record, material, token):
     kind = record["kind"]
     hidden = f'<input type="hidden" name="token" value="{escape(token)}">'
     asks = ""
-    if kind in ("dataset", "source") and not answered:
+    if kind in ("dataset", "source"):
         for flag in material.get("flags") or []:
             name = "answer-" + flag["flag_id"]
             asks += (f"<label for=\"{escape(name)}\">Warning: {escape(flag['check'].replace('_', ' '))}. "
@@ -274,7 +283,7 @@ def render(record, material, decided, token, error=None):
         decision = ""
     else:
         outcome = ""
-        decision = _form(record, material, token, material.get("answered", False)) + (
+        decision = _form(record, material, token) + (
             "<section><h2>What happens next</h2><p>Your decision is saved by Jarvis on this computer. Then return to "
             "your chat; you do not need to repeat it there.</p></section>")
     banner = f'<section class="error" role="alert"><p>{escape(error)}</p></section>' if error else ""
@@ -282,7 +291,10 @@ def render(record, material, decided, token, error=None):
                  f"<h1>{escape(TITLES[kind])}</h1>{banner}{outcome}"
                  f"<section><h2>What you are deciding</h2><p>{escape(MEANS[kind])}</p>"
                  f"<p>Read what is below, then choose <a href=\"#decide\">Approve or Decline</a> at the end.</p>"
-                 f"<p>Fingerprint of what you are shown: <code>{escape(record['sha256'])}</code></p></section>"
+                 f"<p>Fingerprint of what you are shown: <code>{escape(record['sha256'])}</code></p>"
+                 "<p>What this page can and cannot prove: Jarvis records that the decision came through this page. "
+                 "Any program on this computer, the assistant included if it can run commands or use a browser, "
+                 "could open this page and press a button too. Decide here only yourself.</p></section>"
                  f"{body}{decision}")
 
 
@@ -329,7 +341,6 @@ def start(state, port):
                     raise LookupError("Page not found.")
                 request_id = match[1]
                 record, material, decided = signoff.current_material(state, request_id)
-                material = {**material, "answered": _already_approved(state, record)}
                 if match[2]:
                     self.send(200, _whole_file(state, record, material), "text/plain")
                     return
@@ -337,7 +348,8 @@ def start(state, port):
                     form = self.form()
                     answers = {key.removeprefix("answer-"): value for key, value in form.items()
                                if key.startswith("answer-")}
-                    signoff._decide_from_page(state, request_id, form.get("token"), form.get("decision"), answers)
+                    signoff._decide_from_page(state, request_id, token=form.get("token"),
+                                              decision=form.get("decision"), answers=answers, handler=self)
                     self.send_response(303)
                     self.send_header("Location", self.path)
                     self.send_header("Cache-Control", "no-store")
@@ -387,17 +399,6 @@ def start(state, port):
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, name="jarvis-signoff", daemon=True).start()
     return server
-
-
-def _already_approved(state, record):
-    from . import dataset_proposals, source_approvals
-    if record["kind"] == "source":
-        return source_approvals.approval(state, record["subject_id"]) is not None
-    if record["kind"] == "dataset":
-        proposal = dataset_proposals.get_proposal(state, record["subject_id"])
-        approved = dataset_proposals.approval(state, proposal["dataset_id"])
-        return bool(approved and approved["proposal_id"] == record["subject_id"])
-    return False
 
 
 def _whole_file(state, record, material):

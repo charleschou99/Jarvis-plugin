@@ -27,6 +27,9 @@ NEW_COMMANDS = (
     ["read-partition", "d", "training", "--purpose", "p"],
     ["freeze-exploration", "d", "--choices", "{}", "--frozen-by", "r"],
     ["record-computed", "c", "--script", "s.py", "--input", "a=b", "--definition", "d"],
+    ["propose-source", "x.txt", "--locator", "l"],
+    ["show-source-proposal", "p"],
+    ["approve-source", "p", "--hash", "h", "--reviewer", "r"],
     ["record-sourced", "c", "--locator", "l", "--excerpt", "e"],
     ["record-judgment", "c", "--rationale", "r"],
     ["list-claims"],
@@ -88,6 +91,16 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(len(rows_file.read_text(encoding="utf-8").splitlines()), 9)
         return read["read_id"]
 
+    def approve_source(self, name, locator):
+        proposal = self.ok("propose-source", self.work / name, "--locator", locator, "--proposed-by", "agent")
+        self.assertEqual(proposal["flags"], [])
+        shown = self.ok("show-source-proposal", proposal["proposal_id"])
+        self.assertEqual((shown["proposal_sha256"], shown["status"]), (proposal["proposal_sha256"], "proposed"))
+        approval = self.ok("approve-source", proposal["proposal_id"], "--hash", proposal["proposal_sha256"],
+                           "--reviewer", "Ada Reviewer")
+        self.assertEqual(approval["locator"], locator)
+        self.assertEqual(self.ok("show-source-proposal", proposal["proposal_id"])["status"], "approved")
+
     def record_claims(self, read_id, primary="dte_primary.py"):
         script = self.work / primary
         claim = self.ok("record-computed", "contract_count", "--script", script, "--input", "contracts=" + read_id,
@@ -97,6 +110,11 @@ class ReceiptCliTests(unittest.TestCase):
                         "--definition", DTE_DEFINITION, "--decimals", "1")
         self.ok("record-sourced", "split_rule", "--locator", "jarvis:split/" + DATASET,
                 "--excerpt", '"kind":"chronological"')
+        self.refused("source_not_approved", "record-sourced", "listing_notice", "--locator",
+                     "fixture://zephyr-quorum/circular", "--capture", self.work / "listing_notice.txt",
+                     "--excerpt", "lists weekly contracts on ZEPH and QUOR")
+        self.approve_source("listing_notice.txt", "fixture://zephyr-quorum/circular")
+        self.approve_source("tick_notice.txt", "fixture://zephyr-quorum/parameters")
         self.ok("record-sourced", "listing_notice", "--locator", "fixture://zephyr-quorum/circular",
                 "--capture", self.work / "listing_notice.txt", "--excerpt", "lists weekly contracts on ZEPH and QUOR")
         self.ok("record-sourced", "tick_notice", "--locator", "fixture://zephyr-quorum/parameters",
@@ -247,6 +265,20 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertIn("hand_typed_number subject=None line=9", done.stderr)
         self.assertIn("unreceipted_statement subject=None line=10", done.stderr)
         self.assertFalse((self.work / "built.md").exists())
+
+    def test_a_source_with_warnings_needs_an_answer_to_each(self):
+        export = self.work / "page_data.js"
+        export.write_text('window.PAGE_DATA = {"share_above":80.3};\n', encoding="utf-8")
+        proposal = self.ok("propose-source", export, "--locator", "file:reports/page_data.js")
+        self.assertEqual({flag["check"] for flag in proposal["flags"]}, {"looks_like_code", "locator_is_local"})
+        self.refused("unacknowledged_flag", "approve-source", proposal["proposal_id"], "--hash",
+                     proposal["proposal_sha256"], "--reviewer", "Ada Reviewer")
+        acks = [arg for flag in proposal["flags"] for arg in ("--ack", flag["flag_id"] + "=Checked by hand.")]
+        approval = self.ok("approve-source", proposal["proposal_id"], "--hash", proposal["proposal_sha256"],
+                           "--reviewer", "Ada Reviewer", *acks)
+        self.assertEqual(set(approval["acknowledged_flags"]), {flag["flag_id"] for flag in proposal["flags"]})
+        self.refused("unsupported_locator", "propose-source", self.work / "listing_notice.txt",
+                     "--locator", "jarvis:split/" + DATASET)
 
     def test_citation_with_no_capture_is_refused(self):
         self.refused("capture_missing", "record-sourced", "orphan", "--locator", "fixture://nowhere",

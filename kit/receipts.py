@@ -15,6 +15,8 @@ renders as visible text; claims stored before this rule are not migrated):
               (path + sha256) and the excerpt relied on, which must occur in the capture.
               A locator ``jarvis:split/<dataset_id>`` points at a recorded split; Jarvis
               writes that record's canonical JSON (``kit.store.encode``) as the capture.
+              Any other (outside) capture must be a saved source the researcher approved
+              by hash (``kit/source_approvals.py``) under the same locator.
 ``judgment``  the author's opinion. It must be visibly labelled in the document and may
               lean on other claims by id.
 
@@ -87,7 +89,7 @@ section: one plain-language sentence on how to read it (``plain_words.LEGEND``),
 line per claim used, in first-use order, each containing the claim id,
 its kind and its grade (plus, for computed claims, definition, value, script sha256, input
 partitions and, when it is not zero, the blind recompute tolerance; for sourced claims,
-locator, capture sha256 and excerpt; for judgments, rationale and dependencies).
+locator, who approved the source, capture sha256 and excerpt; for judgments, rationale and dependencies).
 
 Grades (``grade``), ordered by how far a claim has been proven:
   computed: "invalid"     an integrity finding (script or input bytes changed)
@@ -97,7 +99,10 @@ Grades (``grade``), ordered by how far a claim has been proven:
             "regenerated" the latest rerun of the unchanged script on unchanged inputs
                           reproduced the value identically
             "confirmed"   regenerated AND the blind recompute agreed
-  sourced:  "invalid" | "excerpt_matched"
+  sourced:  "invalid"         the capture is missing or changed
+            "unapproved"      the capture is intact but its bytes and locator are not an
+                              approved source (a claim recorded before approval existed)
+            "excerpt_matched" intact and approved (always, for ``jarvis:split`` captures)
   judgment: "judgment"
 These grades are new and separate: nothing here reads or changes the ``evidence_status``
 of study findings in ``kit/outcomes.py``.
@@ -108,6 +113,8 @@ Claim finding reasons (``check_claim``, ``regenerate``, ``check_document``):
   recompute_disagreed  ``recompute.status(...)["state"] == "disagreed"``
   capture_missing      the capture file is gone
   capture_changed      the capture file's sha256 changed
+  source_not_approved  an outside capture's bytes are not approved under the claim's locator
+                       (a sourced claim recorded before source approval existed)
   value_changed        the rerun produced a different value; ``check_claim`` keeps
                        reporting it while the latest rerun of the unchanged script on
                        unchanged inputs was not identical
@@ -134,7 +141,9 @@ Refusal reasons for ``record_*`` and ``run_script`` (``kit.refusals.Refused.reas
   invalid_claim_id, claim_exists, definition_missing, input_not_gated, unknown_read,
   script_missing, script_failed, value_missing, invalid_value, invalid_option,
   capture_missing, excerpt_not_in_capture, unsupported_locator, unknown_dependency,
-  unknown_claim, not_computed, build_refused, source_changed (a read's registration
+  unknown_claim, not_computed, build_refused, source_not_approved and
+  locator_not_approved (``record_sourced``: the outside capture is not an approved source,
+  or is approved only under another locator), source_changed (a read's registration
   changed; ``record_computed`` and ``regenerate``), recompute_disagreed (the same program
   was already disputed; ``record_computed``).
 
@@ -167,7 +176,7 @@ KINDS = ("computed", "sourced", "judgment")
 JUDGMENT_LABEL = "Judgment:"
 NUMBER_TOKEN = r"\d+(?:[.,]\d+)*"
 COMPUTED_GRADES = ("invalid", "disputed", "recorded", "regenerated", "confirmed")
-SOURCED_GRADES = ("invalid", "excerpt_matched")
+SOURCED_GRADES = ("invalid", "unapproved", "excerpt_matched")
 JUDGMENT_GRADES = ("judgment",)
 MINIMUM_GRADES = ("recorded", "regenerated", "confirmed")
 
@@ -689,6 +698,11 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     input_not_gated: dataset values reach a page only through a computed claim on a gated
     read.
 
+    An outside capture must be an approved source (``source_approvals.approve``): its
+    sha256 must be approved under ``locator`` (equal, or the approved locator plus a ``#``
+    fragment). Otherwise source_not_approved, or locator_not_approved when the bytes are
+    approved only under another locator. This is checked after the excerpt.
+
     Returns (and stores)::
 
         {"claim_id": str, "kind": "sourced", "locator": str,
@@ -697,8 +711,8 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
 
     Raises ``Refused`` with invalid_claim_id, claim_exists, capture_missing (no capture
     given, the file does not exist, or the Jarvis record does not exist),
-    excerpt_not_in_capture (also for an empty excerpt), unsupported_locator or
-    input_not_gated.
+    excerpt_not_in_capture (also for an empty excerpt), unsupported_locator,
+    input_not_gated, source_not_approved or locator_not_approved.
     """
     _check_new_id(state, claim_id)
     if not isinstance(locator, str) or not locator.strip():
@@ -746,6 +760,15 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
         raise Refused("excerpt_not_in_capture", "The excerpt does not occur in the capture, or it starts or ends "
                       "inside a number of the capture.", subject=claim_id)
     capture_sha256 = _sha256(data).hexdigest()
+    if capture_path is not None:
+        from . import source_approvals
+        _, missing = source_approvals.approval_for(state, capture_sha256, locator)
+        if missing == "locator_not_approved":
+            raise Refused("locator_not_approved", "These bytes are an approved source, but under another locator.",
+                          subject=claim_id)
+        if missing is not None:
+            raise Refused("source_not_approved", "The capture is not a source the researcher approved; propose it "
+                          "and have the researcher approve it first.", subject=claim_id)
     if capture_path is None:
         folder = Path(state) / "claims" / "captures"
         folder.mkdir(parents=True, exist_ok=True)
@@ -806,7 +829,8 @@ def check_claim(state, claim_id):
     Computed: script_changed, input_changed, recompute_disagreed, and (while integrity
     holds) value_changed or script_failed when the latest recorded rerun of the unchanged
     script on unchanged inputs was not identical. Sourced:
-    capture_missing, capture_changed. Judgment: none. Each finding's ``subject`` is the
+    capture_missing, capture_changed, or (capture intact) source_not_approved when an
+    outside capture is not approved under the claim's locator. Judgment: none. Each finding's ``subject`` is the
     claim id. An intact, undisputed claim returns ``[]``. Raises
     ``Refused("unknown_claim")``.
     """
@@ -824,8 +848,23 @@ def check_claim(state, claim_id):
             return [finding("capture_missing", claim_id, "The capture file could not be read.")]
         if changed:
             return [finding("capture_changed", claim_id, "The capture file's sha256 changed.")]
+        if _SPLIT_LOCATOR.fullmatch(record["locator"]) is None and _source_approval(state, record) is None:
+            return [finding("source_not_approved", claim_id, "The capture is not a source the researcher approved "
+                            "under this locator; it was probably quoted before source approval existed.")]
         return []
     return []
+
+
+def _source_approval(state, record):
+    from . import source_approvals
+    return source_approvals.approval_for(state, record["capture_sha256"], record["locator"])[0]
+
+
+def _sourced_grade(problems):
+    reasons = {item["reason"] for item in problems}
+    if reasons & {"capture_missing", "capture_changed"}:
+        return "invalid"
+    return "unapproved" if reasons else "excerpt_matched"
 
 
 def _integrity(state, record):
@@ -976,7 +1015,7 @@ def _grade(state, record):
     if record["kind"] == "judgment":
         return "judgment"
     if record["kind"] == "sourced":
-        return "invalid" if check_claim(state, record["claim_id"]) else "excerpt_matched"
+        return _sourced_grade(check_claim(state, record["claim_id"]))
     if _integrity(state, record):
         return "invalid"
     from . import recompute
@@ -1108,7 +1147,7 @@ def _analyse(state, source, require):
                     findings.append(finding("grade_below_minimum", claim_id,
                                             f"Grade {current!r} is below the required {require!r}.", number))
         elif record["kind"] == "sourced":
-            current = "invalid" if problems else "excerpt_matched"
+            current = _sourced_grade(problems)
         else:
             current = "judgment"
         used.append({"claim_id": claim_id, "kind": record["kind"], "grade": current, "record": record})
@@ -1196,7 +1235,7 @@ def _one_line(text):
     return _collapse(str(text)).strip()
 
 
-def _receipt_line(item):
+def _receipt_line(item, state=None):
     record, claim_id = item["record"], item["claim_id"]
     head = f"- [{claim_id}] {item['kind']}, grade {item['grade']}"
     if item["kind"] == "computed":
@@ -1208,8 +1247,14 @@ def _receipt_line(item):
         return (f"{head}: {_one_line(record['definition'])} Value {_format_value(record)}{unit}.{tolerance}"
                 f" Script sha256 {record['script_sha256']}. Inputs: {inputs}.")
     if item["kind"] == "sourced":
-        return (f"{head}: locator {_one_line(record['locator'])}; capture sha256 {record['capture_sha256']};"
-                f" excerpt \"{_one_line(record['excerpt'])}\".")
+        if _SPLIT_LOCATOR.fullmatch(record["locator"]):
+            origin = "written by Jarvis from the recorded split"
+        else:
+            approved = _source_approval(state, record) if state is not None else None
+            origin = (f"source approved by {_one_line(approved['reviewer'])}" if approved
+                      else "source not approved")
+        return (f"{head}: locator {_one_line(record['locator'])}; {origin}; capture sha256 "
+                f"{record['capture_sha256']}; excerpt \"{_one_line(record['excerpt'])}\".")
     depends = ", ".join(record["depends_on"]) or "none"
     return f"{head}: {_one_line(record['rationale'])} Depends on: {depends}."
 
@@ -1236,7 +1281,7 @@ def build_document(state, source, *, require="confirmed"):
         return f"[{match.group(2)}]"
 
     body = [_ANY_MARKER.sub(render, line) for line in analysis["lines"]]
-    receipt_lines = [_receipt_line(item) for item in analysis["used"]]
+    receipt_lines = [_receipt_line(item, state) for item in analysis["used"]]
     output = ("\n".join(body).rstrip("\n") + "\n\n## Receipts\n\n" + plain_words.LEGEND + "\n\n"
               + "\n".join(receipt_lines) + "\n")
     return {"output": output,

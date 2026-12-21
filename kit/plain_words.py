@@ -102,6 +102,22 @@ WORDS = {
                                "Quote the source exactly as it is written, or drop the statement."),
     "unsupported_locator": ("Jarvis cannot use that as the place a quotation came from.",
                             "Save a copy of the source in your Jarvis folder and quote from that."),
+    # saved sources and their approval
+    "source_not_approved": ("You have not approved the saved copy this quotation comes from.",
+                            "Ask the assistant to show you the saved copy and where it came from, then approve it "
+                            "if it is a true copy."),
+    "locator_not_approved": ("You approved this saved copy, but as coming from a different place.",
+                             "The assistant should name the place you approved, or propose the copy again."),
+    "source_not_text": ("Jarvis can only quote from a copy saved as plain text or a web page.",
+                        "Save the source again as text or as a web page in your Jarvis folder."),
+    "source_written_by_jarvis": ("That file was made by Jarvis itself, so it is not an outside source.",
+                                 "Quote the original document instead, saved in your Jarvis folder."),
+    "source_is_calculation": ("That file is a calculation behind one of the numbers, not an outside source.",
+                              "A calculated number is shown as a calculation, never as a quotation."),
+    "unknown_source_proposal": ("Jarvis has no record of that saved copy being proposed.",
+                                "Ask the assistant to propose the saved copy again."),
+    "source_already_approved": ("This saved copy was already approved, with different answers.",
+                                "Nothing more is needed. Approve a new proposal if something has changed."),
     "unknown_dependency": ("An opinion leans on a statement that was never recorded.",
                            "Record that statement first, or remove the link."),
     "unknown_claim": ("This points to a statement that was never recorded.",
@@ -152,13 +168,15 @@ GRADES = {
     ("computed", "recorded"): "Calculated from your data once. Not yet rechecked.",
     ("computed", "disputed"): "In dispute: a second calculation got a different answer.",
     ("computed", "invalid"): "Broken: the data or the calculation changed after the number was recorded.",
-    ("sourced", "excerpt_matched"): "Quoted: these exact words are in the saved source document.",
+    ("sourced", "excerpt_matched"): "Quoted: these exact words are in a saved source document that you approved.",
+    ("sourced", "unapproved"): "Not usable yet: nobody has approved the saved source document these words come "
+                               "from.",
     ("sourced", "invalid"): "Broken: the saved source document is missing or has changed.",
     ("judgment", "judgment"): "Opinion: the author's view, not a fact.",
 }
 LEGEND = ("How to read the receipts: 'computed, confirmed' means the number was calculated from the data and a "
           "second, separately written calculation got the same answer. 'sourced' means the words are quoted "
-          "from a saved document. 'judgment' means it is the author's opinion, not a fact.")
+          "from a saved document that the researcher approved. 'judgment' means it is the author's opinion, not a fact.")
 _HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
 
 
@@ -233,6 +251,41 @@ def proposal(record):
         question = "Jarvis found nothing wrong with it. Do you approve this data for research?"
         headline += " No warnings."
     return {"headline": headline, "blocking": blocking, "warnings": warnings, "notes": notes, "question": question}
+
+
+SOURCE_FLAGS = {
+    "looks_like_code": "This file looks like program code, not a document. Words in code, comments included, "
+                       "are the programmer's, not the outside source's.",
+    "looks_like_data_export": "This file looks like a data export, not a document. A figure in an export was "
+                              "usually calculated by someone, perhaps by the assistant.",
+    "contains_calculated_value": "This file contains a number that Jarvis calculated for this research. It may be "
+                                 "a copy of that calculation rather than an outside source.",
+    "locator_is_local": "The place it came from is given as a file on this computer, not an outside source.",
+}
+
+
+def source_proposal(record):
+    """Plain words for a saved-source proposal: what it is and what the researcher must decide.
+
+    Returns ``{"headline": str, "warnings": [{"flag_id": str, "plain": str}], "question":
+    str | None}``. ``question`` is None once approved.
+    """
+    warnings = [{"flag_id": flag["flag_id"], "plain": SOURCE_FLAGS.get(flag["check"], flag.get("detail", ""))}
+                for flag in record.get("flags", ())]
+    headline = f"Saved copy '{record['file_name']}', said to come from {record['locator']}."
+    if record.get("status") == "approved":
+        return {"headline": headline + " You approved it.", "warnings": warnings, "question": None}
+    check = ("Before you answer, open the original source yourself and compare it with this copy. Approve it only "
+             "if it is a true copy of a document someone outside this research wrote.")
+    if warnings:
+        headline += (" 1 warning needs your decision." if len(warnings) == 1
+                     else f" {len(warnings)} warnings need your decision.")
+        question = (f"{check} For each warning, why is the copy still an outside source? Then: do you approve "
+                    f"it as a source that can be quoted?")
+    else:
+        headline += " No warnings."
+        question = f"{check} Do you approve it as a source that can be quoted?"
+    return {"headline": headline, "warnings": warnings, "question": question}
 
 
 def document(source, findings):

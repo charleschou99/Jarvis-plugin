@@ -136,6 +136,7 @@ class SourcedAndJudgmentReceiptTests(ClaimTestCase):
 
     def test_excerpt_matches_across_line_breaks_and_pins_the_capture(self):
         notice = self.copy("listing_notice.txt")
+        self.approve_source(notice, "fixture://zephyr-quorum/circular")
         claim = receipts.record_sourced(self.state, "listing_notice", locator="fixture://zephyr-quorum/circular",
                                         capture=notice, excerpt=NOTICE_EXCERPT)
         self.assertEqual(claim["kind"], "sourced")
@@ -146,6 +147,7 @@ class SourcedAndJudgmentReceiptTests(ClaimTestCase):
 
     def test_capture_edited_or_deleted_after_the_receipt(self):
         notice = self.copy("listing_notice.txt")
+        self.approve_source(notice, "fixture://zephyr-quorum/circular")
         receipts.record_sourced(self.state, "listing_notice", locator="fixture://zephyr-quorum/circular",
                                 capture=notice, excerpt=NOTICE_EXCERPT)
         notice.write_text("Circular withdrawn.\n", encoding="utf-8")

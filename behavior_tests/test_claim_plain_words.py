@@ -14,7 +14,7 @@ from kit import plain_words  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATES = ("kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py", "kit/receipts.py",
-         "kit/recompute.py", "receipt_tools.py")
+         "kit/recompute.py", "kit/source_approvals.py", "receipt_tools.py")
 RAISED = re.compile(r"""(?:Refused|finding|refusal)\(\s*["']([a-z_]+)["']""")
 # Words a person without a technical background should never have to read.
 JARGON = re.compile(r"sha256|\bhash|partition|holdout|\bJSON\b|stdout|stderr|\bscript\b|recompute|\bMCP\b|"

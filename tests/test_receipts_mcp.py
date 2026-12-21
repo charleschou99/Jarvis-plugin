@@ -1,10 +1,10 @@
 """Claim-receipt tools behind JARVIS_RECEIPTS, through the real stdio server.
 
 Off (anything but "1" or "true", case and surrounding spaces ignored): the same 39 tools,
-the same instructions, and none of the receipt modules imported. On: 16 more tools, so a
+the same instructions, and none of the receipt modules imported. On: 19 more tools, so a
 researcher who never opens a command line can do every step from chat: propose and approve
 a data file, divide and read it, record calculations written in chat, run the blind second
-check, quote saved sources, record opinions and build a page.
+check, propose and approve saved sources and quote them, record opinions and build a page.
 
 Every call goes through ``ReceiptsHarness``: read-only tools leave every state file
 unchanged, each write tool may change only its own stores and add rows only to its own
@@ -57,6 +57,9 @@ NEW_TOOLS = {
     "jarvis_read_partition": (False, frozenset({"journal"}), frozenset({"exploration_reads"})),
     "jarvis_freeze_exploration": (False, frozenset({"journal"}), frozenset({"exploration_freezes"})),
     "jarvis_record_computed_claim": (False, frozenset({"journal", "claims"}), frozenset({"computed"})),
+    "jarvis_propose_source": (False, frozenset({"source_proposals"}), frozenset()),
+    "jarvis_get_source_proposal": (True, frozenset(), frozenset()),
+    "jarvis_approve_source": (False, frozenset({"source_proposals"}), frozenset({"source_approvals"})),
     "jarvis_record_sourced_claim": (False, frozenset({"journal", "claims"}), frozenset()),
     "jarvis_record_judgment": (False, frozenset({"journal"}), frozenset()),
     "jarvis_list_claims": (True, frozenset(), frozenset()),
@@ -70,9 +73,10 @@ NEW_TOOLS = {
 ALL_TOOLS = {**{name: (readonly, stores, frozenset()) for name, (readonly, stores) in BASE_TOOLS.items()},
              **NEW_TOOLS}
 NEW_MODULES = ("receipt_tools", "kit.dataset_proposals", "kit.exploration", "kit.receipts", "kit.recompute",
-               "kit.refusals", "kit.calc_programs", "kit.plain_words")
+               "kit.refusals", "kit.calc_programs", "kit.plain_words", "kit.source_approvals")
 BUNDLED_FILES = ("receipt_tools.py", "kit/calc_programs.py", "kit/dataset_proposals.py", "kit/exploration.py",
-                 "kit/plain_words.py", "kit/receipts.py", "kit/recompute.py", "kit/refusals.py")
+                 "kit/plain_words.py", "kit/receipts.py", "kit/recompute.py", "kit/refusals.py",
+                 "kit/source_approvals.py")
 OFF_VALUES = (None, "", "0", "false", "yes", "on", "${user_config.receipts}")
 ON_VALUES = ("1", "true", "TRUE", " True ", " 1")
 
@@ -127,6 +131,8 @@ def bucket(path):
         return "dataset_proposals"
     if path.startswith("claims/"):
         return "claims"
+    if path.startswith("source_proposals/"):
+        return "source_proposals"
     return base_bucket(path)
 
 
@@ -180,6 +186,14 @@ def text_of(payload):
     return payload
 
 
+def source_approvals(state):
+    """Source approvals in the order they were recorded (their file names are random ids)."""
+    folder = state / "source_proposals" / "approvals"
+    files = sorted(folder.glob("approval-*.json"),
+                   key=lambda p: json.loads(p.read_text(encoding="utf-8"))["approved_at"]) if folder.is_dir() else []
+    return tuple((p.name, hashlib.sha256(p.read_bytes()).hexdigest()) for p in files)
+
+
 def approvals(state):
     folder = state / "dataset_proposals" / "approvals"
     return tuple(sorted((p.name, hashlib.sha256(p.read_bytes()).hexdigest())
@@ -216,6 +230,7 @@ def authority(state):
     found["profiles"] = tuple(sorted(p.relative_to(profiles).as_posix() for p in profiles.rglob("*.json"))) \
         if profiles.is_dir() else ()
     found["approvals"] = approvals(state)
+    found["source_approvals"] = source_approvals(state)
     return found
 
 
@@ -295,6 +310,23 @@ class ReceiptsMcpTests(unittest.TestCase):
         return await harness.call("jarvis_read_partition", {
             "dataset_id": DATASET, "role": "training", "purpose": "desk note"})
 
+    async def approved_source(self, harness, capture_path, locator):
+        """Propose a saved source, show it, and approve it in chat as the researcher would."""
+        proposed = await harness.call("jarvis_propose_source", {"capture_path": capture_path, "locator": locator})
+        self.assertEqual(proposed["flags"], [], proposed)
+        words = proposed["plain_words"]
+        self.assertIn("No warnings", words["headline"])
+        self.assertTrue(words["question"].endswith("Do you approve it as a source that can be quoted?"))
+        shown = await harness.call("jarvis_get_source_proposal", {"proposal_id": proposed["proposal_id"]})
+        self.assertEqual(shown["proposal_sha256"], proposed["proposal_sha256"])
+        approved = await harness.call("jarvis_approve_source", {
+            "proposal_id": proposed["proposal_id"], "proposal_sha256": proposed["proposal_sha256"],
+            "reviewer": REVIEWER})
+        self.assertTrue(approved["plain_words"])
+        shown = await harness.call("jarvis_get_source_proposal", {"proposal_id": proposed["proposal_id"]})
+        self.assertEqual(shown["status"], "approved")
+        return approved
+
     async def record(self, harness, claim_id, read_id, program=PRIMARY):
         arguments = {"claim_id": claim_id, "program": program, "inputs": {"contracts": read_id},
                      "definition": COUNT_DEFINITION if claim_id == "contract_count" else DTE_DEFINITION}
@@ -328,17 +360,18 @@ class ReceiptsMcpTests(unittest.TestCase):
         for flag, result in off.items():
             self.assertEqual(result, baseline, flag)
 
-        self.assertEqual(len(NEW_TOOLS), 16)
+        self.assertEqual(len(NEW_TOOLS), 19)
         for flag in ON_VALUES:
             tools, count, instructions = self.run_session(self.env(flag), listing)
-            self.assertEqual(count, 55, flag)
+            self.assertEqual(count, 58, flag)
             self.assertEqual(set(tools), set(ALL_TOOLS), flag)
             for name, (readonly, _, _) in ALL_TOOLS.items():
                 self.assertEqual(tools[name], readonly, (flag, name))
             self.assertTrue(instructions.startswith(baseline[2]) and instructions != baseline[2], flag)
             for phrase in ("Read jarvis_receipts_guide", "never ask them to type a command",
                            "only the researcher approves it", "jarvis_approve_dataset",
-                           "Call jarvis_freeze_exploration only after the researcher says"):
+                           "Call jarvis_freeze_exploration only after the researcher says",
+                           "jarvis_approve_source only after their explicit yes"):
                 self.assertIn(phrase, instructions, (flag, phrase))
         # Listing tools creates nothing: no state and no Jarvis folder.
         self.assertFalse(self.state.exists() and any(self.state.rglob("*")))
@@ -405,7 +438,7 @@ class ReceiptsMcpTests(unittest.TestCase):
         off = self.run_session(self.env(None, state=self.root / "bundle-off"), names_of, server)
         unfilled = self.run_session(self.env("${user_config.receipts}", state=self.root / "bundle-raw"),
                                     names_of, server)
-        self.assertEqual((len(on), on), (55, set(ALL_TOOLS)))
+        self.assertEqual((len(on), on), (58, set(ALL_TOOLS)))
         self.assertEqual((len(off), off), (39, set(BASE_TOOLS)))
         self.assertEqual(unfilled, set(BASE_TOOLS))
 
@@ -444,10 +477,16 @@ class ReceiptsMcpTests(unittest.TestCase):
                 await harness.refused("jarvis_record_sourced_claim", {
                     "claim_id": "notice", "locator": "fixture://notice", "excerpt": "Zephyr",
                     "capture_path": path}, "path_refused")
+                await harness.refused("jarvis_propose_source", {
+                    "locator": "fixture://notice", "capture_path": path}, "path_refused")
             guide = text_of(await harness.call("jarvis_receipts_guide"))
             self.assertIn(str(self.work), guide)
             inside = await harness.call("jarvis_propose_dataset", {**proposal, "csv_path": "contracts_clean.csv"})
             self.assertEqual(inside["status"], "proposed")
+            await harness.refused("jarvis_record_sourced_claim", {
+                "claim_id": "notice", "locator": "fixture://notice", "excerpt": NOTICE_EXCERPT,
+                "capture_path": str(self.work / "listing_notice.txt")}, "source_not_approved")
+            await self.approved_source(harness, str(self.work / "listing_notice.txt"), "fixture://notice")
             absolute = await harness.call("jarvis_record_sourced_claim", {
                 "claim_id": "notice", "locator": "fixture://notice", "excerpt": NOTICE_EXCERPT,
                 "capture_path": str(self.work / "listing_notice.txt")})
@@ -470,6 +509,8 @@ class ReceiptsMcpTests(unittest.TestCase):
                 await harness.refused("jarvis_record_sourced_claim", {
                     "claim_id": "notice", "locator": "fixture://notice", "excerpt": NOTICE_EXCERPT,
                     "capture_path": path}, "path_refused")
+                await harness.refused("jarvis_propose_source", {
+                    "locator": "fixture://notice", "capture_path": path}, "path_refused")
 
         for setting in ("relative-folder", str(missing)):
             self.run_session(self.env("true", setting), refused)
@@ -507,6 +548,7 @@ class ReceiptsMcpTests(unittest.TestCase):
                 absolute = await harness.call("jarvis_propose_dataset", {
                     **proposal, "dataset_id": DATASET, "csv_path": str(folder / "contracts_clean.csv")})
                 self.assertEqual(absolute["sha256"], inside["sha256"])
+                await self.approved_source(harness, "listing_notice.txt", "fixture://notice")
                 quoted = await harness.call("jarvis_record_sourced_claim", {
                     "claim_id": "notice", "locator": "fixture://notice", "excerpt": NOTICE_EXCERPT,
                     "capture_path": "listing_notice.txt"})
@@ -739,6 +781,24 @@ class ReceiptsMcpTests(unittest.TestCase):
 
         await harness.call("jarvis_record_sourced_claim", {
             "claim_id": "split_rule", "locator": "jarvis:split/" + DATASET, "excerpt": '"kind":"chronological"'})
+        await harness.refused("jarvis_record_sourced_claim", {
+            "claim_id": "listing_notice", "locator": "fixture://zephyr-quorum/circular",
+            "capture_path": "listing_notice.txt", "excerpt": NOTICE_EXCERPT}, "source_not_approved")
+        folder.joinpath("page_data.js").write_text(
+            'window.PAGE_DATA = {"summary":{"share_above":80.3}};\n', encoding="utf-8")
+        export = await harness.call("jarvis_propose_source", {
+            "capture_path": "page_data.js", "locator": "file:reports/page/page_data.js"})
+        self.assertEqual({flag["check"] for flag in export["flags"]}, {"looks_like_code", "locator_is_local"})
+        self.assertEqual([item["flag_id"] for item in export["plain_words"]["warnings"]],
+                         [flag["flag_id"] for flag in export["flags"]])
+        self.assertIn("2 warnings need your decision", export["plain_words"]["headline"])
+        await harness.refused("jarvis_approve_source", {
+            "proposal_id": export["proposal_id"], "proposal_sha256": export["proposal_sha256"]},
+            "unacknowledged_flag")
+        await harness.refused("jarvis_approve_source", {
+            "proposal_id": export["proposal_id"], "proposal_sha256": "0" * 64}, "hash_mismatch")
+        await self.approved_source(harness, "listing_notice.txt", "fixture://zephyr-quorum/circular")
+        await self.approved_source(harness, str(folder / "tick_notice.txt"), "fixture://zephyr-quorum/parameters")
         await harness.call("jarvis_record_sourced_claim", {
             "claim_id": "listing_notice", "locator": "fixture://zephyr-quorum/circular",
             "capture_path": "listing_notice.txt", "excerpt": NOTICE_EXCERPT})
@@ -784,6 +844,8 @@ class ReceiptsMcpTests(unittest.TestCase):
         output = built["output"]
         self.assertIn("## Receipts\n\n" + LEGEND + "\n", output)
         self.assertIn("[mean_dte] computed, grade confirmed", output)
+        self.assertIn("[tick_notice] sourced, grade excerpt_matched: locator fixture://zephyr-quorum/parameters; "
+                      f"source approved by {REVIEWER};", output)
         self.assertIn("holds 4 contracts", output)
         self.assertIn("is 25.5 days", output)
         self.assertIn("Judgment: the short tenor", output)

@@ -589,13 +589,18 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     the split's rule (``split_capture``) under the state directory; other ``jarvis:``
     locators are ``unsupported_locator``. Otherwise ``capture`` is the path of a saved copy
     whose bytes must be an approved source under exactly ``locator``
-    (``source_approvals.approval_for``). In a saved HTML page the excerpt is matched against
-    the text a browser shows (``signoff_page.reveal``), never hidden text.
+    (``source_approvals.approval_for``). A plain-text copy is matched character for
+    character. In a saved web page (``signoff_page.is_markup``) the excerpt is matched
+    against the text Jarvis takes a browser to show (``signoff_page.reveal``), never hidden
+    text; Jarvis does not read a page the way a browser shows it (superscripts, table cells,
+    line breaks and style sheets all differ), so an excerpt that holds a number is refused
+    there (``number_from_web_page``): a number is quoted from a plain-text copy only.
 
     ``excerpt`` must occur in the capture, whitespace runs collapsed and case kept, on word
     boundaries (``_occurs_on_boundaries``). Refusals: invalid_claim_id, claim_exists,
     invalid_option, unsupported_locator, capture_missing, input_not_gated (the capture is a
-    catalogued dataset), excerpt_not_in_capture, source_not_approved, locator_not_approved.
+    catalogued dataset), number_from_web_page, excerpt_not_in_capture, source_not_approved,
+    locator_not_approved.
 
     Returns (and stores) ``claim_id``, ``kind``, ``locator``, ``capture_path``,
     ``capture_sha256``, ``excerpt``, ``recorded_at`` and ``receipt_sha256``.
@@ -635,8 +640,13 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     except UnicodeDecodeError:
         raise Refused("excerpt_not_in_capture", "The capture is not UTF-8 text.", subject=claim_id) from None
     if capture_path is not None:
-        from .signoff_page import reveal
-        if re.search(r"<[A-Za-z!/?]", text):  # a saved web page: only the text a reader sees can be quoted
+        from . import page
+        from .signoff_page import is_markup, reveal
+        if is_markup(text):  # a saved web page: only words Jarvis takes a browser to show can be quoted
+            if page.numbers_seen(excerpt):
+                raise Refused("number_from_web_page", "This saved copy is a web page, and Jarvis cannot tell how a "
+                              "browser shows a number in one. Save the text of the source as a plain-text file, "
+                              "propose that file, and quote the number from it.", subject=claim_id)
             text = "".join(item["text"] for item in reveal(text) if not item["hidden"])
     if not _occurs_on_boundaries(_collapse(excerpt), _collapse(text)):
         raise Refused("excerpt_not_in_capture", "The excerpt does not occur in the capture, or it starts or ends "
@@ -729,8 +739,10 @@ def standing(state, claim_id):
     person's latest decision is added as ``person`` (``decision``, ``current``, ``at``), and
     ``choices_frozen`` carries ``after_holdout_read``: True when the person decided only
     after the first read of the part kept aside. ``declined`` (by person, review_page;
-    ``about`` the kind, ``subject_id``, ``request_id``, ``at``, and ``dataset_id`` for data
-    and choices) is added when a person's latest decision was a decline.
+    ``about`` the kind, ``subject_id``: what the person decided on, ``request_id``, ``at``,
+    ``current``: whether that is still what is there now, and ``dataset_id`` for data and
+    choices) is added when a person's latest decision was a decline. For data and sources a
+    decision follows the file and its name across proposals (``kit/signoff.py``).
     ``second_calculation_agreed`` stands on ``recompute.standing_attempt`` and carries its
     ``attempt`` and ``printed_same``; when the two values print differently it also carries
     ``first_value``, ``second_value``, ``tolerance`` and ``decimals``. ``signed`` carries the
@@ -850,7 +862,9 @@ def _decision(state, kind, subject_id, record=None, *, notes=None, **extra):
     carries it now, or ``recorded_by(record)`` when no decision is known (a ``run.py``
     approval; None when there is no record). A person's latest decision is added as
     ``person``: ``{"decision", "current", "at"}``. ``extra_facts`` is a ``declined`` fact
-    when the person's latest decision was a decline."""
+    when the person's latest decision was a decline; its ``subject_id`` is what the person
+    decided on and ``current`` says whether that is still what is there now (a decline of
+    other final choices is not a decline of these)."""
     from . import signoff
     found = signoff.decision_standing(state, kind, subject_id, notes=notes)
     if found["rests_on"] is not None:
@@ -866,7 +880,8 @@ def _decision(state, kind, subject_id, record=None, *, notes=None, **extra):
     declined = []
     if found["declined_at"] is not None:
         declined.append({"fact": "declined", "by": "person", "channel": "review_page", "about": kind,
-                         "subject_id": subject_id, **extra, "request_id": found["person"]["request_id"],
+                         "subject_id": found["person"]["subject_id"], **extra,
+                         "request_id": found["person"]["request_id"], "current": found["person"]["current"],
                          "at": found["declined_at"]})
     return who, declined
 

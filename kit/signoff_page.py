@@ -6,6 +6,7 @@ page has no script at all. See ``kit/signoff.py`` for what the page does and doe
 """
 from hashlib import sha256 as _sha256
 from html import escape
+from html.entities import html5 as _NAMED
 from html.parser import HTMLParser
 import json
 import re
@@ -73,6 +74,21 @@ def _segments(text, hidden=None):
 
 
 STYLE_SHEET = re.compile(r"<style\b|<link\b[^>]*\bstylesheet\b", re.IGNORECASE)
+# A tag, a comment or declaration, or a character reference. ``a<b`` and ``x < y`` are plain text.
+_TAG = re.compile(r"<(?:[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?|/[A-Za-z][^<>]*|[!?][^<>]*)>")
+_REFERENCE = re.compile(r"&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|([A-Za-z][A-Za-z0-9]*));")
+NO_NUMBERS_NOTE = ("This is a saved web page. Jarvis does not read a web page the way a browser shows it, so "
+                   "no number can be quoted from this copy, only words. To quote a number, the text of the "
+                   "source has to be saved as a plain-text file and approved.")
+
+
+def is_markup(text):
+    """True when the text holds web-page markup: a tag (``<p>``, ``</td>``, ``<br/>``), a comment or
+    declaration, or a character reference (``&#8217;``, or a named one HTML defines, ``&amp;``).
+    Such a file is read as a web page; every other file is plain text, character for character."""
+    if _TAG.search(text):
+        return True
+    return any(match.group(1) is None or match.group(1) + ";" in _NAMED for match in _REFERENCE.finditer(text))
 
 
 class _Reveal(HTMLParser):
@@ -133,13 +149,13 @@ class _Reveal(HTMLParser):
 def reveal(text):
     """The whole text as plain text segments: ``[{"text": str, "hidden": None | why a browser hides it}]``.
 
-    HTML is detected by a tag at all; every text node is kept (hidden ones marked), and
+    A web page is detected by ``is_markup``; every text node is kept (hidden ones marked), and
     comments, scripts, styles, hidden elements, attribute values and invisible characters
     are made visible and marked. Text Jarvis cannot be sure a browser shows is marked too:
     inside any element with a style attribute, and, when the page has a style sheet, inside
     any element with a class or id. Plain text keeps every character, invisible ones marked.
     """
-    if not re.search(r"<[A-Za-z!/?]", text):
+    if not is_markup(text):
         return _merge(_segments(text))
     parser = _Reveal(style_sheet=STYLE_SHEET.search(text) is not None)
     parser.feed(text)
@@ -231,6 +247,8 @@ def _source(material, request_id):
         found += ("<p><strong>Jarvis cannot tell which of the text below a browser would show.</strong> This saved "
                   "page has a style sheet, style settings or a script, which can hide text or shrink it to nothing. "
                   "Open the real page in your browser and compare it with the text below.</p>")
+    if material.get("web_page"):
+        found += f"<p><strong>{escape(NO_NUMBERS_NOTE)}</strong></p>"
     return (_assistant("Where the assistant says this copy came from",
                        [("Where it came from", says["locator"]), ("File name", material["file"]["file_name"])])
             + _flags(material)

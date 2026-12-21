@@ -486,6 +486,18 @@ def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags
     return record
 
 
+def proposals(state):
+    """Every stored proposal, as recorded (no ``status``); ``[]`` when there are none."""
+    folder = _dir(state) / "proposals"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        try:
+            found.append(_load(path))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
 def approval(state, dataset_id):
     """Return the approval dict for an approved dataset id, or ``None``."""
     if not isinstance(dataset_id, str) or not _ID.fullmatch(dataset_id):

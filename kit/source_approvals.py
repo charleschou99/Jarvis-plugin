@@ -338,6 +338,18 @@ def get_proposal(state, proposal_id):
     return {**proposal, "status": "approved" if approval(state, proposal_id) else "proposed"}
 
 
+def proposals(state):
+    """Every stored proposal, as recorded (no ``status``); ``[]`` when there are none."""
+    folder = _dir(state) / "proposals"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        try:
+            found.append(_load(path))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
 def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags=None, channel="command_line"):
     """Approve the exact proposal, so its bytes can back sourced claims under its locator.
 
@@ -437,10 +449,14 @@ def _genuine(state, item):
 
 
 def approval_for(state, sha256, locator):
-    """``(approval, reason)`` for a capture: the first approval of these bytes whose locator
-    matches, with reason None; else ``(None, "locator_not_approved")`` when the bytes are
-    approved only under other locators, or ``(None, "source_not_approved")``."""
+    """``(approval, reason)`` for a capture: an approval of these bytes whose locator matches,
+    with reason None; else ``(None, "locator_not_approved")`` when the bytes are approved
+    only under other locators, or ``(None, "source_not_approved")``. When the same bytes and
+    locator were approved more than once, a person's approval on the review page comes
+    first, then the oldest: the answer never depends on the random proposal ids."""
     same_bytes = [item for item in approvals(state) if item.get("sha256") == sha256 and _genuine(state, item)]
+    same_bytes.sort(key=lambda item: (item.get("channel") != "review_page", str(item.get("approved_at") or ""),
+                                      str(item.get("proposal_id") or "")))
     for item in same_bytes:
         if locator_matches(item["locator"], locator):
             return item, None

@@ -19,7 +19,16 @@ A decision is ``{"request_id": str | None, "kind", "subject_id", "sha256": str |
 "decision": "approved" | "declined", "channel": "review_page" | "chat", "by": "person" |
 "assistant", "at": str, "basis": str | None, "answers": {flag_id: str}}``; ``decisions`` adds
 ``"current"``: for a review-page decision, whether it still covers what is there now (``None``
-for chat). For a dataset or source, ``basis`` is the proposal hash the person approved, and the
+for chat).
+
+A decision on a dataset or a source is about a file and the name it was proposed under (the
+dataset id, the source's locator), not about one proposal: ``decisions`` and
+``decision_standing`` read the decisions on every proposal of the same bytes under the same
+name. Proposing a file again does not give it a clean record, so a person's decline cannot
+be left behind by a new proposal, and a person's approval is found whichever proposal a claim
+came through. A decision about other bytes or another name is another subject.
+
+For a dataset or source, ``basis`` is the proposal hash the person approved, and the
 decision stays current while the proposal is unchanged: the approval binds to those bytes, so
 re-saving or moving the original file does not undo it. For a freeze or a claim, current means
 what Jarvis would show now has exactly the hash the person was shown.
@@ -30,6 +39,7 @@ How decisions combine is decided here and only here, by ``decision_standing``::
      "rests_on": "person" | "assistant" | None,    # whose approval the subject stands on now
      "channel": "review_page" | "chat" | None, "at": str | None, "request_id": str | None,
      "person": None | {"decision": "approved" | "declined", "at": str, "request_id": str,
+                       "subject_id": str,          # the proposal (or subject) the person decided on
                        "current": bool, "answers": {flag_id: str}},   # the person's latest decision
      "declined_at": str | None,                    # set when the person's latest decision is a decline
      "first_holdout_read_at": str | None,          # freeze only: the first read of the part kept aside
@@ -87,7 +97,10 @@ Warnings a person must answer: every flag Jarvis raised on a dataset or source, 
 assistant already answered it in chat (its answers are shown, marked as the assistant's), and,
 for a saved source holding any style sheet, style attribute or script, ``display_unknown``:
 Jarvis cannot tell which of the text a browser would show, so the person compares with the page
-as their browser shows it. Their answers are recorded with the decision.
+as their browser shows it. Their answers are recorded with the decision. Every saved web page
+(``signoff_page.is_markup``) is also shown with the sentence that no number can be quoted from
+it: Jarvis does not read a page the way a browser shows it, so ``receipts.record_sourced``
+quotes numbers from plain-text copies only.
 
 Reason codes (``kit.refusals.Refused``): unknown_kind, unknown_request, invalid_choices,
 not_computed, not_recalculated, material_missing, stale_request, already_decided,
@@ -249,7 +262,7 @@ def _dataset_material(state, proposal_id, sample):
 
 
 def _source_material(state, proposal_id):
-    from .signoff_page import reveal
+    from .signoff_page import is_markup, reveal
     proposal = source_approvals.get_proposal(state, proposal_id)
     try:
         data = Path(proposal["path"]).read_bytes()
@@ -270,6 +283,7 @@ def _source_material(state, proposal_id):
             "file": {"file_name": proposal["file_name"], "sha256": proposal["sha256"],
                      "byte_count": proposal["byte_count"], "proposal_sha256": proposal["proposal_sha256"]},
             "flags": flags, "text": shown,
+            **({"web_page": True} if is_markup(text) else {}),  # shown with: no number is quoted from one
             "assistant_answers": _chat_answers(source_approvals.approval(state, proposal_id), proposal_id),
             "hidden": sorted({item["hidden"] for item in shown if item["hidden"]})}
 
@@ -475,21 +489,38 @@ def status(state, request_id):
             "current": current, "url": _url(state, request_id) if decided is None and current else None}
 
 
+def _same_subject(state, kind, subject_id):
+    """Ids of every proposal of the same file under the same name, this one included (module
+    docstring). A freeze or a claim is its own subject."""
+    module, name = {"dataset": (dataset_proposals, "dataset_id"),
+                    "source": (source_approvals, "locator")}.get(kind, (None, None))
+    if module is None:
+        return [subject_id]
+    try:
+        mine = module.get_proposal(state, subject_id)
+    except Refused:
+        return [subject_id]
+    return [item["proposal_id"] for item in module.proposals(state)
+            if item.get("sha256") == mine["sha256"] and item.get(name) == mine[name]] or [subject_id]
+
+
 def decisions(state, kind, subject_id, *, notes=None):
-    """Every recorded decision on one subject, oldest first, each with ``current``.
+    """Every recorded decision on one subject, oldest first, each with ``current``. For a
+    dataset or a source the subject is the file under its name (``_same_subject``).
 
     For a claim, pass the notes ``receipts.standing`` computed, so this never calls back into
     standing. To learn who a subject rests on, use ``decision_standing``, not these records.
     """
     found = []
-    for item in _rows(state, "SELECT record FROM signoff_decisions WHERE kind=? AND subject_id=? ORDER BY seq",
-                      (kind, subject_id)):
+    subjects = _same_subject(state, kind, subject_id)
+    for item in _rows(state, "SELECT record FROM signoff_decisions WHERE kind=? AND subject_id IN (%s) ORDER BY seq"
+                      % ",".join("?" * len(subjects)), (kind, *subjects)):
         current = None
         if item["channel"] == "review_page":
             try:
                 if item.get("basis") and kind in ("dataset", "source"):
                     getter = dataset_proposals.get_proposal if kind == "dataset" else source_approvals.get_proposal
-                    current = getter(state, subject_id)["proposal_sha256"] == item["basis"]
+                    current = getter(state, item["subject_id"])["proposal_sha256"] == item["basis"]
                 else:
                     record = _request_record(state, item["request_id"])
                     material, _ = _material(state, record, notes=notes, check_grade=False)
@@ -521,7 +552,8 @@ def decision_standing(state, kind, subject_id, *, notes=None):
             "at": rests["at"] if rests else None, "request_id": rests["request_id"] if rests else None,
             "person": None if latest is None else {
                 "decision": latest["decision"], "at": latest["at"], "request_id": latest["request_id"],
-                "current": bool(latest["current"]), "answers": dict(latest.get("answers") or {})},
+                "subject_id": latest["subject_id"], "current": bool(latest["current"]),
+                "answers": dict(latest.get("answers") or {})},
             "declined_at": latest["at"] if latest is not None and latest["decision"] == "declined" else None,
             "first_holdout_read_at": first_read, "person_after_holdout_read": after}
 

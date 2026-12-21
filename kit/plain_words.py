@@ -100,6 +100,10 @@ WORDS = {
                         "The quotation no longer counts. Save the source again and record a new quotation."),
     "excerpt_not_in_capture": ("Those words are not in the saved source document.",
                                "Quote the source exactly as it is written, or drop the statement."),
+    "number_from_web_page": ("Jarvis does not quote a number from a saved web page. It cannot tell how a "
+                             "browser shows a number in one.",
+                             "Save the text of the source as a plain-text file in your Jarvis folder, have it "
+                             "approved, and quote the number from that copy."),
     "unsupported_locator": ("Jarvis cannot use that as the place a quotation came from.",
                             "Save a copy of the source in your Jarvis folder and quote from that."),
     # saved sources and their approval

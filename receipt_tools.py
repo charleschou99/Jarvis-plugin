@@ -116,12 +116,13 @@ What Jarvis can back up, and who said what
    can only put the number in dispute. If the two disagree, say so plainly; the dispute
    stays on record.
 6. Quotations. A fact from a paper, a website or a notice needs a saved copy in the Jarvis
-   folder, as text or HTML. Propose it with jarvis_propose_source, giving exactly where it
-   came from. Ask the researcher to compare the copy with the real source and decide, on
+   folder. Save it as plain text. Propose it with jarvis_propose_source, giving exactly where
+   it came from. Ask the researcher to compare the copy with the real source and decide, on
    the review page or by an explicit yes in chat (jarvis_approve_source). Then record the
-   exact words with jarvis_record_sourced_claim, naming exactly the same place. In a saved
-   web page only the words a reader sees can be quoted. Never quote from memory or from a
-   file you wrote yourself.
+   exact words with jarvis_record_sourced_claim, naming exactly the same place. A number can
+   be quoted only from a plain-text copy: Jarvis does not read a saved web page the way a
+   browser shows it, so from a web page it quotes words a reader sees and never a number.
+   Never quote from memory or from a file you wrote yourself.
 7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts with
    "Judgment:".
 8. The page. One statement per line. {{label}} prints a calculated number: Jarvis prints the

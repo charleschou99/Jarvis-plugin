@@ -31,12 +31,13 @@ drops a combining mark that does not sit on a letter. ``_escape`` writes every A
 character that a Markdown, HTML, LaTeX or emoji renderer gives a meaning as a named
 character reference (``&ast;``, ``&lsqb;``, ``&amp;`` ...; ``\\~`` for the tilde); a block
 mark at the start of a line is escaped too. Author text in the assistant's part of the page
-is shown this way. Every other piece of someone else's words (a unit or a text value in
-the receipts, typed text in Jarvis's box, an excerpt, a description, a reasoning) is
-printed the same way between quotation marks (``_verbatim``). Escaped text can never be bold
-or italic, and bold and italics are Jarvis's alone, so none of it can read as Jarvis's. Typed
-text listed in Jarvis's box is a code span (``_code``) instead: a quotation mark inside it
-cannot even seem to end it.
+is shown this way, and so is a quote printed beside its sentence there, between quotation
+marks (``_verbatim``). Escaped text can never be bold or italic, and bold and italics are
+Jarvis's alone, so none of it can read as Jarvis's. In Jarvis's own regions (its box and the
+Receipts section) every piece of someone else's words (typed text, a unit, a text value, a
+description, where a quote comes from, the quote, a reasoning) is a code span (``_code``): its
+fence is longer than any run of backticks inside, so no quotation mark or anything else in it
+can end it or even seem to.
 
 NFKC is used only to compare (an author's copy of a unit with the recorded unit, a unit
 against the digit rule). An author number counts as a quotation only when it is the same
@@ -179,15 +180,18 @@ def _escape(text):
 
 
 def _verbatim(text):
-    """Someone else's words, exactly as recorded, in plain type between quotation marks.
-    Nothing inside can be bold or italic, so nothing inside can read as Jarvis's."""
+    """A quote beside its sentence in the assistant's part of the page, exactly as recorded, in
+    plain type between quotation marks. Nothing inside can be bold or italic."""
     return "\u201c" + _escape(_line(text)) + "\u201d"
 
 
 def _code(text):
-    """Typed text in Jarvis's box: a code span, shown literally, whose fence is longer than any
-    backtick run inside, so no quotation mark or anything else in it can end it."""
+    """Someone else's words in Jarvis's box or the Receipts section: a code span, shown
+    literally, whose fence is longer than any backtick run inside, so no quotation mark or
+    anything else in it can end it. Words with nothing visible are named in Jarvis's italics."""
     content = _line(text)
+    if not content:
+        return _italic("(nothing visible)")
     fence = "`" * (max((len(run) for run in re.findall("`+", content)), default=0) + 1)
     pad = " " if content[:1] == "`" or content[-1:] == "`" else ""
     return f"{fence}{pad}{content}{pad}{fence}"
@@ -531,8 +535,11 @@ def build(source, claims, *, require="recalculated"):
     Returns::
 
         {"markdown": str | None,        # None when there is any finding
-         "standing": {"grade": str | None, "by_person": bool,
-                      "typed": [{"text": str, "line": int}], "notes": int},
+         "standing": {"grade": str | None,   # the weakest grade of the calculated values printed
+                      "by_person": bool,     # every printed value signed, and all the data, sources and
+                                             # final choices behind the page approved, by a person
+                      "typed": [{"text": str, "line": int}],
+                      "notes": int},         # notes on every claim listed under Receipts, leaned-on ones too
          "findings": [{"reason", "subject", "line", "detail"}, ...],
          "claims": [{"claim_id", "kind", "grade", "notes": [note dicts]}, ...]}  # first use
 
@@ -568,7 +575,7 @@ def build(source, claims, *, require="recalculated"):
     restated = _check_digits(parsed, view_of, findings, page_notes, typed)
     used, leaned_on = _check_claims(first_use, view_of, findings, require)
     notes = {item["claim_id"]: list(item["view"].get("notes") or []) + page_notes.get(item["claim_id"], [])
-             for item in used}
+             for item in used + leaned_on}  # every claim that gets a receipt line
     standing = _standing(used, typed, notes)
     result = {"standing": standing, "findings": _unique(findings), "markdown": None,
               "claims": [{"claim_id": item["claim_id"], "kind": item["kind"], "grade": item["grade"],
@@ -925,10 +932,11 @@ def _standing(used, typed, notes):
     computed = [item for item in used if item["kind"] == "computed"]
     grades = [item["grade"] for item in computed]
     lowest = min(grades, key=lambda g: COMPUTED_GRADES.index(g) if g in COMPUTED_GRADES else -1) if grades else None
-    approvals = [fact for item in used for fact in item["view"].get("facts") or []
-                 if fact.get("fact") in APPROVAL_FACTS]
+    # Data nobody approved (example data, data registered at setup) is not approved by a person either.
+    behind = [fact for item in used for fact in item["view"].get("facts") or []
+              if fact.get("fact") in APPROVAL_FACTS or fact.get("fact") == "data_not_approved"]
     by_person = (bool(computed) and all(_signed_by_person(item["view"]) for item in computed)
-                 and all(_person(fact) for fact in approvals))
+                 and all(_person(fact) for fact in behind))
     return {"grade": lowest, "by_person": by_person, "typed": typed,
             "notes": sum(len(items) for items in notes.values())}
 
@@ -1010,6 +1018,7 @@ def _step(view):
     return "recalculated" if grade == "signed" else grade
 
 
+DECLINED_OTHER_CHOICES = "A person declined other final choices on the review page, not these."
 _DECLINED = {"dataset": "A person declined the data on the review page.",
              "source": "A person declined the source on the review page.",
              "freeze": "A person declined the final choices on the review page.",
@@ -1029,6 +1038,8 @@ def _fact_sentence(fact):
     if code == "signed" and not _person(fact):
         return f"Marked as signed by {_who(fact)}. No person signed it on the review page."
     if code == "declined":
+        if fact.get("about") == "freeze" and fact.get("current") is False:
+            return DECLINED_OTHER_CHOICES  # what the person was shown is not what was made final
         return _DECLINED.get(fact.get("about"), "A person declined this on the review page.")
     person = fact.get("person") or {}
     if code in APPROVAL_FACTS and fact.get("rests_on_nobody"):
@@ -1116,7 +1127,8 @@ def _banner(standing, used, leaned_on, restated):
 LEGEND = ("How to read this section. Each line names a claim, says what it is and how far it was checked, and "
           "who did each step and how. The assistant in chat means a step was done through the chat window, "
           "where the assistant can act on its own. Only a person on the review page means a person clicked in "
-          "the page Jarvis opened in the browser. Words between quotation marks in plain type are someone else's, exactly as recorded. "
+          "the page Jarvis opened in the browser. Words in typewriter letters (between backtick marks when "
+          "this page is read as plain text) are someone else's, exactly as recorded. "
           "Grades of a calculated number, weakest first: recorded (calculated once), regenerated (Jarvis ran it "
           "again and got the same value), recalculated (a second calculation also agreed), signed (a person also "
           "signed it on the review page). A quote graded excerpt matched was found word for word in a saved copy "
@@ -1136,13 +1148,13 @@ def _receipt_line(item, notes, view_of, leaned=False):
     parts = []
     if item["kind"] == "computed" and kept_back(view):
         value = _italic(KEPT_BACK_WORDS)
+    elif item["kind"] == "computed" and _is_number(view.get("value")):
+        value = f"**{_escape(_clean(_format_value(view)))}**"
     elif item["kind"] == "computed":
-        _, value_parts = _value_piece(view, " ")
-        value = "".join(f"**{_escape(text)}**" if kind == "num" else _escape(text)
-                        for kind, text in value_parts if kind != "unit")
+        value = _code(_format_value(view))  # a label from the data: someone else's words
     if item["kind"] == "computed":
         parts.append(f"{_italic('Calculated value')} {value}"
-                     + (f", {_italic('unit as the assistant gave it')} {_verbatim(view.get('unit'))}"
+                     + (f", {_italic('unit as the assistant gave it')} {_code(view.get('unit'))}"
                         if view.get("unit") else "")
                      + f", {_italic('grade')} {_grade_words(view)}.")
     elif item["kind"] == "sourced":
@@ -1160,12 +1172,12 @@ def _receipt_line(item, notes, view_of, leaned=False):
         parts.append(_italic("Notes: " + " ".join(_note_sentence(note) for note in notes)))
     if item["kind"] == "computed":
         parts.append(f"{_italic('The description, as the assistant wrote it:')} "
-                     f"{_verbatim(view.get('description') or '')}")
+                     f"{_code(view.get('description') or '')}")
     elif item["kind"] == "sourced":
-        parts.append(f"{_italic('Where it comes from, as the assistant gave it:')} {_verbatim(view.get('origin') or '')} "
-                     f"{_italic('Quote:')} {_verbatim(view.get('excerpt') or '')}")
+        parts.append(f"{_italic('Where it comes from, as the assistant gave it:')} {_code(view.get('origin') or '')} "
+                     f"{_italic('Quote:')} {_code(view.get('excerpt') or '')}")
     else:
-        parts.append(f"{_italic('Reasoning, as the assistant wrote it:')} {_verbatim(view.get('reasoning') or '')}")
+        parts.append(f"{_italic('Reasoning, as the assistant wrote it:')} {_code(view.get('reasoning') or '')}")
     return head + " " + " ".join(parts)
 
 
@@ -1182,8 +1194,7 @@ def _render(parsed, used, leaned_on, notes, standing, restated):
             line += "\\"  # a hard line break: a renderer shows the next line on a line of its own
         body.append(line)
     receipts = [_receipt_line(item, notes[item["claim_id"]], view_of) for item in used]
-    receipts += [_receipt_line(item, list(item["view"].get("notes") or []), view_of, leaned=True)
-                 for item in leaned_on]
+    receipts += [_receipt_line(item, notes[item["claim_id"]], view_of, leaned=True) for item in leaned_on]
     text = re.sub("\n{3,}", "\n\n", "\n".join(body)).strip("\n")
     return (_banner(standing, used, leaned_on, restated) + "\n\n---\n\n" + text
             + "\n\n## *Receipts*\n\n" + _italic(LEGEND) + "\n\n" + "\n".join(receipts) + "\n")

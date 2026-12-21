@@ -129,10 +129,21 @@ on, transitively through ``depends_on``; the finding's ``subject`` is the depend
 its ``line`` the judgment's first use.
 Document finding reasons (``check_document``):
   hand_typed_number          a number token outside markers that no sourced claim cited
-                             on the same line covers, numbers out of the excerpt's order,
-                             or a value marker glued to a number-forming neighbour (one
-                             finding per offending line and kind)
-  reserved_heading           a heading named Receipts in the source
+                             on the same line covers, or numbers out of the excerpt's order
+                             (one finding per offending line and kind); an ordered-list
+                             number is not counted when it is 1 or one more than the
+                             item before
+  value_altered              text next to a value marker changes the number a reader sees
+                             (``_value_problems``: sign, dash, bracket, digit, scale word,
+                             emphasis or anything but a plain space or closing punctuation;
+                             read across lines a chat window joins into one paragraph)
+  hidden_character           a character a reader cannot see, or a space other than U+0020
+                             (``_hidden``: Unicode Cc, Cf, Co, Cs, Cn, Zl, Zp, other Zs)
+  markup_in_statement        HTML, a character reference, a link, an image or a bracket
+                             outside a [[ ]] marker
+  reserved_heading           a line whose letters alone spell Receipts or Receipt
+  capture_not_split_rule     a jarvis:split/ claim whose capture is not the split's rule
+                             alone (recorded before captures were limited to the rule)
   unreceipted_statement      a statement line with no marker
   unknown_claim              a marker names a claim id that was never recorded
   value_marker_not_computed  ``{{id}}`` names a sourced or judgment claim
@@ -150,7 +161,13 @@ Refusal reasons for ``record_*`` and ``run_script`` (``kit.refusals.Refused.reas
   or is approved only under another locator), source_changed (a read's registration
   changed; ``record_computed`` and ``regenerate``), recompute_disagreed (the same program
   was already disputed; ``record_computed``), unstated_constant and script_not_checkable
-  (``record_computed``, the script-constant rule below).
+  (``record_computed``, the script-constant rule below), text_value_not_in_data (a text
+  value that is not exactly a cell of the input rows), value_not_from_data (the script,
+  run again with every input emptied, exits cleanly with the same value; also
+  ``recompute.submit``). ``invalid_option`` also covers a nonzero tolerance without
+  ``decimals`` or wider than ``_tolerance_limit(decimals)`` (half a unit of the last shown
+  digit) and a unit or definition with hidden characters or HTML; an input name must
+  match ``_INPUT_NAME`` (``input_not_gated`` otherwise).
 
 Script-constant rule (``record_computed`` here, ``recompute.submit`` for the verifier):
 before a script runs, ``kit/script_constants.py`` reads its exact bytes (never running
@@ -655,16 +672,27 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
     if decimals is not None and (not isinstance(decimals, int) or isinstance(decimals, bool)
                                  or not 0 <= decimals <= 12):
         raise Refused("invalid_option", "decimals must be None or an integer from 0 to 12.", subject=claim_id)
-    if unit is not None and (not isinstance(unit, str) or not unit.strip() or _CONTROL.search(unit)):
-        raise Refused("invalid_option", "unit must be None or nonempty single-line text.", subject=claim_id)
+    if unit is not None and (not isinstance(unit, str) or not unit.strip() or _CONTROL.search(unit)
+                             or len(unit) > 40):
+        raise Refused("invalid_option", "unit must be None or nonempty single-line text of at most 40 characters.",
+                      subject=claim_id)
+    for field, text in (("definition", definition), ("unit", unit or "")):
+        problems = text_problems(text, brackets=False)  # brackets are escaped on the receipt line
+        if problems:
+            raise Refused("invalid_option", f"The {field} holds hidden characters or markup that would change how "
+                          f"the receipt reads: {problems[0][1]}", subject=claim_id)
     if not _is_number(tolerance) or tolerance < 0:
         raise Refused("invalid_option", "tolerance must be a finite number >= 0.", subject=claim_id)
+    if tolerance and (decimals is None or tolerance > _tolerance_limit(decimals)):
+        raise Refused("invalid_option", "A tolerance must be no wider than half a unit of the last decimal the page "
+                      "shows: give decimals, and a tolerance of at most 0.5 at 0 decimals, 0.05 at 1, and so on.",
+                      subject=claim_id)
     if not isinstance(inputs, dict) or not inputs:
         raise Refused("input_not_gated", "A computed claim needs at least one journaled read as input.",
                       subject=claim_id)
     for name, spec in inputs.items():
-        if (not isinstance(name, str) or not name or not isinstance(spec, dict) or set(spec) != {"read_id"}
-                or not isinstance(spec["read_id"], str)):
+        if (not isinstance(name, str) or not _INPUT_NAME.fullmatch(name) or not isinstance(spec, dict)
+                or set(spec) != {"read_id"} or not isinstance(spec["read_id"], str)):
             raise Refused("input_not_gated", f"Input {name!r} must be exactly {{'read_id': <journaled read>}}.",
                           subject=claim_id)
     pinned, rows = {}, {}
@@ -697,6 +725,10 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
                       subject=claim_id)
     if isinstance(value, str) and decimals is not None:
         raise Refused("invalid_option", "decimals applies to numeric values only.", subject=claim_id)
+    if isinstance(value, str) and not _text_in_rows(value, rows):
+        raise Refused("text_value_not_in_data", "A calculated text value must be a label that occurs, exactly, as "
+                      "a cell of the input rows (a ticker, a date, a category).", subject=claim_id)
+    refuse_value_without_data(script, rows, value_key, value, claim_id, sha256=ran["script_sha256"])
     if _is_number(value):
         shown = {str(value), _format_value({"value": value, "decimals": decimals})}
         for field, text in (("definition", definition), ("unit", unit or "")):
@@ -710,6 +742,39 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
               "inputs": pinned, "value_key": value_key, "value": value, "decimals": decimals,
               "unit": unit, "tolerance": tolerance, "recorded_at": now()}
     return _insert_claim(state, _seal(record))
+
+
+_INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _tolerance_limit(decimals):
+    """The widest tolerance for a value shown with ``decimals``: half a unit of the last shown digit."""
+    return 0.5 * 10 ** (-decimals)
+
+
+def _text_in_rows(value, rows):
+    return any(value == cell for table in rows.values() for row in table for cell in row.values())
+
+
+def refuse_value_without_data(script, rows, value_key, value, subject, *, extra=None, sha256=None):
+    """Refuse ``value_not_from_data`` when the script, run once more on the same inputs with
+    every row removed, still exits cleanly and returns the same value under ``value_key``.
+
+    An honest count returns 0 and an honest mean fails on no rows, so neither is refused,
+    unless the honest value is itself what an empty input gives (a count of zero). A script
+    that checks for empty input and answers differently is not caught. ``sha256``, when
+    given, must match the bytes that run again (a script swapped in between is refused
+    with script_failed)."""
+    empty = {name: [] for name in rows}
+    try:
+        again = run_script(script, empty, extra=extra)
+    except Refused:
+        return  # failing on no data is what a calculation from the data does
+    if sha256 is not None and again["script_sha256"] != sha256:
+        raise Refused("script_failed", "The script changed while it was being checked.", subject=subject)
+    if value_key in again["values"] and encode(again["values"][value_key]) == encode(value):
+        raise Refused("value_not_from_data", "The calculation gives the same value with every row of its input "
+                      "removed, so the value does not come from the data.", subject=subject)
 
 
 def _require_current_sources(state, pinned, claim_id):
@@ -772,17 +837,33 @@ def _is_catalog_dataset(state, data):
     return bool(known & {_sha256(variant).hexdigest() for variant in (data, lf, lf.replace(b"\n", b"\r\n"))})
 
 
+def _word_char(char):
+    return char.isalnum() or char == "_"
+
+
 def _occurs_on_boundaries(excerpt, text):
-    """True when ``excerpt`` occurs in ``text`` at a place that neither starts nor ends
-    strictly inside a number token of ``text``."""
+    """True when ``excerpt`` occurs in ``text`` at a place that starts and ends on word
+    boundaries: it neither starts nor ends inside a run of letters and digits (so "31"
+    does not match inside "2031", nor "1234" inside "a1234b"), and neither starts nor ends
+    strictly inside a number token of ``text`` (so "05" does not match inside "0.05")."""
     spans = [match.span() for match in _TOKEN_RE.finditer(text)]
     start = text.find(excerpt)
     while start != -1:
         end = start + len(excerpt)
-        if not any(a < start < b or a < end < b for a, b in spans):
+        inside_word = ((start > 0 and _word_char(text[start - 1]) and _word_char(text[start]))
+                       or (end < len(text) and _word_char(text[end - 1]) and _word_char(text[end])))
+        if not inside_word and not any(a < start < b or a < end < b for a, b in spans):
             return True
         start = text.find(excerpt, start + 1)
     return False
+
+
+def split_capture(record):
+    """The bytes Jarvis writes as the capture of a ``jarvis:split/<id>`` claim: the split's
+    own rule and nothing else (``kit.store.encode`` of ``record["rule"]``). Hashes, row
+    counts and the dataset's source and version text are left out: they are not the rule,
+    and the source and version are text the assistant typed when it proposed the data."""
+    return encode(record["rule"]).encode("utf-8")
 
 
 def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
@@ -791,13 +872,15 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     ``locator`` is a nonempty string saying where the source came from. For an outside
     source ``capture`` is the path of the captured copy; its bytes are hashed and decoded
     as UTF-8. For ``locator == "jarvis:split/<dataset_id>"`` the capture is omitted and
-    Jarvis writes the recorded split's ``kit.store.encode`` JSON under the state directory
+    Jarvis writes the recorded split's rule (``split_capture``) under the state directory
     as the capture. Other ``jarvis:`` locators raise ``unsupported_locator``.
 
     ``excerpt`` must occur in the capture text after collapsing every run of whitespace to
-    a single space on both sides (case-sensitive), at a place where it neither starts nor
-    ends strictly inside a number token of the capture (so "31" does not match inside
-    "2031"); otherwise excerpt_not_in_capture. No network access is used.
+    a single space on both sides (case-sensitive), at a place that starts and ends on word
+    boundaries (``_occurs_on_boundaries``: not inside a run of letters and digits, not
+    inside a number token, so "31" does not match inside "2031"); otherwise
+    excerpt_not_in_capture. No network access is used. The capture Jarvis writes for a
+    split is the split's rule only (``split_capture``).
 
     An outside capture whose bytes (raw, or with line endings converted either way) equal
     a dataset in the default catalog (``dataset_proposals.catalog(state)``) is refused with
@@ -841,7 +924,7 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
                 db.db.close()
         if record is None:
             raise Refused("capture_missing", f"No recorded split for {match.group(1)!r}.", subject=claim_id)
-        data = encode(record).encode("utf-8")
+        data = split_capture(record)
         capture_path = None
     else:
         if capture is None:
@@ -958,11 +1041,28 @@ def check_claim(state, claim_id):
             return [finding("capture_missing", claim_id, "The capture file could not be read.")]
         if changed:
             return [finding("capture_changed", claim_id, "The capture file's sha256 changed.")]
-        if _SPLIT_LOCATOR.fullmatch(record["locator"]) is None and _source_approval(state, record) is None:
+        split = _SPLIT_LOCATOR.fullmatch(record["locator"])
+        if split is not None and not _is_split_rule_capture(state, split.group(1), record["capture_sha256"]):
+            return [finding("capture_not_split_rule", claim_id, "The capture holds more of the split record than "
+                            "its rule; it was quoted before captures were limited to the rule.")]
+        if split is None and _source_approval(state, record) is None:
             return [finding("source_not_approved", claim_id, "The capture is not a source the researcher approved "
                             "under this locator; it was probably quoted before source approval existed.")]
         return []
     return []
+
+
+def _is_split_rule_capture(state, dataset_id, capture_sha256):
+    record = None
+    if (Path(state) / "journal.sqlite3").exists():
+        db = Journal.reader(state)
+        try:
+            record = datasets.split_record(db, dataset_id)
+        except sqlite3.OperationalError:
+            record = None
+        finally:
+            db.db.close()
+    return record is not None and _sha256(split_capture(record)).hexdigest() == capture_sha256
 
 
 def _source_approval(state, record):
@@ -973,6 +1073,8 @@ def _source_approval(state, record):
 def _sourced_grade(problems):
     reasons = {item["reason"] for item in problems}
     if reasons & {"capture_missing", "capture_changed"}:
+        return "invalid"
+    if "capture_not_split_rule" in reasons:
         return "invalid"
     return "unapproved" if reasons else "excerpt_matched"
 
@@ -1154,10 +1256,6 @@ def check_document(state, source, *, require="confirmed"):
     return _analyse(state, source, require)["findings"]
 
 
-def _strip_bullet(line):
-    return line[2:] if line.startswith(("- ", "* ")) else line
-
-
 def _analyse(state, source, require):
     """Document findings, claim findings and the used claims (first-use order, with grades)."""
     if not isinstance(require, str) or require not in MINIMUM_GRADES:
@@ -1174,15 +1272,33 @@ def _analyse(state, source, require):
                 cache[claim_id] = None
         return cache[claim_id]
 
-    lines = source.splitlines()
+    # Split on line ends only: a chat window does not break a line at U+2028 or the other
+    # characters str.splitlines() treats as line ends, so they stay in the line and are found.
+    lines = re.split(r"\r\n|\n|\r", source)
+    if lines and lines[-1] == "":
+        lines.pop()
     findings, first_use = [], {}
+    last_ordered = None
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
         heading = _ATX_HEADING.match(line) is not None
-        if heading and _heading_title(line) == "receipts":
+        if _reserved_title(line):
             findings.append(finding("reserved_heading", None, "Jarvis appends the only Receipts section; "
-                                    "rename this heading.", number))
+                                    "rename this line.", number))
+        for reason, detail in dict.fromkeys(text_problems(line)):
+            findings.append(finding(reason, None, detail, number))
+        ordered = _ORDERED_ITEM.match(line)
+        list_number = None
+        if ordered:
+            value = int(ordered.group(1))
+            if value == 1 or (last_ordered is not None and value == last_ordered + 1):
+                list_number = ordered  # rendered as list numbering, not as a figure
+                last_ordered = value
+            else:
+                last_ordered = None
+        elif heading or (not _joins(lines, number - 1) and not _BULLET.match(line)):
+            last_ordered = None
         markers = [(match.group(1) is not None, match.group(1) if match.group(1) is not None else match.group(2))
                    for match in _ANY_MARKER.finditer(line)]
         value_ids = [claim_id for is_value, claim_id in markers if is_value]
@@ -1209,18 +1325,25 @@ def _analyse(state, source, require):
         cited = [record for record in cited if record is not None]
         judgments = [record for record in cited if record["kind"] == "judgment"]
         if judgments:
-            body = line.lstrip("#").lstrip() if heading else _strip_bullet(line)
-            if not body.startswith(JUDGMENT_LABEL):
+            body = line[_body_start(line):]
+            if not _JUDGMENT_START.match(body):
                 for record in judgments:
                     findings.append(finding("judgment_unlabelled", record["claim_id"],
                                             f"A statement citing a judgment must start with {JUDGMENT_LABEL!r}.",
                                             number))
-        glued = _glued_value_markers(line)
-        if glued:
-            findings.append(finding("hand_typed_number", None, "A value marker touches another value marker, "
-                                    "a digit, a decimal separator or a sign, which would show a number "
-                                    "nobody computed: " + ", ".join(glued), number))
-        tokens = _tokens(_ANY_MARKER.sub(" ", line))
+        units = {}
+        for claim_id in value_ids:
+            record = lookup(claim_id)
+            if record is not None and record.get("unit"):
+                units[claim_id] = _normalise(record["unit"]).casefold().strip()
+        altered = _value_problems(lines, number - 1, units)
+        if altered:
+            findings.append(finding("value_altered", None, "Text right next to a calculated value changes the "
+                                    "number a reader sees (a sign, a bracket, a scale word, markup, another "
+                                    "number or a character other than a plain space): " + ", ".join(altered),
+                                    number))
+        counted = line[list_number.end():] if list_number else line
+        tokens = _tokens(_ANY_MARKER.sub(" ", counted))
         if tokens:
             sources = [record for record in cited if record["kind"] == "sourced"]
             if sources and not judgments and not value_ids:
@@ -1288,31 +1411,176 @@ def _analyse(state, source, require):
 
 
 _ATX_HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
-_SIGNS = "-+\u2212\u00b1"
+_ORDERED_ITEM = re.compile(r"(\d{1,9})([.)])[ \t]")
+_BULLET = re.compile(r"[-*+][ \t]")
+_JUDGMENT_START = re.compile(r"Judgment:|(\*\*|__|\*|_)Judgment(?::\1|\1:)")
+# Anything a chat window would treat as markup rather than text: an HTML tag, comment or
+# declaration, a character reference, an image, or a Markdown link bracket.
+_HTML_TAG = re.compile(r"<[A-Za-z!/?]")
+_ENTITY = re.compile(r"&#|&[A-Za-z][A-Za-z0-9]{0,31};")
+# Signs and operators that change a number's sign or size when written next to it: every
+# dash (Unicode Pd), every minus and plus form, multiplication, division and power signs,
+# and, before a value, every opening bracket (Unicode Ps, the accounting negative).
+_SIGN_CHARS = "+*/^\\\u2212\u00b1\u2213\u00d7\u00f7\u2052\u2215\u2217\u22c5\uff0b\uff0d\u207a\u207b\u208a\u208b"
+_SIGN_WORDS = frozenset({"minus", "negative"})
+# Words that rescale a number when written after it. A word equal to the claim's own unit
+# is allowed: the unit is recorded with the claim and shown on its receipt line.
+_SCALE_WORDS = frozenset({
+    "%", "\u2030", "\u2031", "percent", "per-cent", "pct", "percentage", "permille", "bp", "bps", "pp",
+    "hundred", "hundreds", "thousand", "thousands", "k", "m", "mm", "mn", "mio", "million", "millions",
+    "b", "bn", "billion", "billions", "t", "tn", "trillion", "trillions", "quadrillion", "lakh", "lakhs",
+    "crore", "crores", "dozen", "dozens", "x", "fold", "-fold", "squared", "cubed"})
+_SCALE_PAIRS = frozenset({("per", "cent"), ("basis", "point"), ("basis", "points"), ("per", "mille"),
+                          ("percentage", "point"), ("percentage", "points")})
+# Characters that may close a value (sentence punctuation and a closing bracket).
+_CLOSERS = ".,;:!?)"
 
 
-def _heading_title(line):
-    title = _normalise(_ANY_MARKER.sub("", line.lstrip("#"))).strip().rstrip("#").strip()
-    return title.strip("*_` \t").casefold()
+def _hidden(char):
+    """True for a character a reader cannot see or that is not an ordinary space: control,
+    format (zero-width, joiners, bidi controls, soft hyphen), private-use, surrogate or
+    unassigned code points, and every separator other than the plain space (no-break and
+    narrow spaces, line and paragraph separators). A tab counts as an ordinary space."""
+    if char in " \t":
+        return False
+    category = unicodedata.category(char)
+    return category in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") or category == "Zs"
 
 
-def _glued_value_markers(line):
-    """Value markers (``{{id}}``) that touch something that would merge into the rendered number."""
-    spans = [match.span() for match in _VALUE_MARKER.finditer(line)]
-    starts, ends = {s for s, _ in spans}, {e for _, e in spans}
-    glued = []
-    for start, end in spans:
-        before = _normalise(line[:start])[-2:]
-        after = _normalise(line[end:])[:2]
-        prev = before[-1:]
-        touching = (start in ends or end in starts
-                    or (prev and (prev.isdigit() or prev in ".,"))
-                    or (prev and prev in _SIGNS and not before[:-1].isalnum())
-                    or (after[:1].isdigit())
-                    or (after[:1] in (".", ",") and after[:1] and (after[1:2].isdigit() or line[end + 1:end + 3] == "{{")))
-        if touching:
-            glued.append(line[start:end])
-    return glued
+def text_problems(text, *, brackets=True):
+    """Plain-language problems with author text that a chat window would render: hidden
+    characters or markup (see ``_hidden``, ``_HTML_TAG``, ``_ENTITY``, images and link
+    brackets). Used for statements and for every author field of a receipt line."""
+    problems = []
+    hidden = sorted({f"U+{ord(char):04X}" for char in text if _hidden(char)})
+    if hidden:
+        problems.append(("hidden_character", "Characters a reader cannot see, or spaces other than a plain "
+                         "space: " + ", ".join(hidden)))
+    if _HTML_TAG.search(text) or _ENTITY.search(text):
+        problems.append(("markup_in_statement", "HTML or an HTML character reference."))
+    bare = _ANY_MARKER.sub(" ", text)
+    if brackets and ("[" in bare or "]" in bare or re.search(r"\]\][(\[:]", text)):
+        problems.append(("markup_in_statement", "Square brackets outside a [[label]] marker, a link or an "
+                         "image."))
+    return problems
+
+
+def _body_start(line):
+    """Index where a statement's text starts: after an ATX heading's marks, a bullet, an
+    ordered-list number or a block-quote mark, and the spaces after them."""
+    index = 0
+    while True:
+        rest = line[index:]
+        match = (_ATX_HEADING.match(rest) if index == 0 else None) or _BULLET.match(rest) \
+            or _ORDERED_ITEM.match(rest) or re.match(r">[ \t]?", rest)
+        if match is None or not match.group(0):
+            break
+        index += match.end()
+        while index < len(line) and line[index] in " \t":
+            index += 1
+    return index
+
+
+def _starts_block(line):
+    return (_ATX_HEADING.match(line) is not None or _BULLET.match(line) is not None
+            or _ORDERED_ITEM.match(line) is not None or line.startswith(">"))
+
+
+def _joins(lines, index):
+    """True when line ``index`` continues the paragraph of line ``index - 1``: a chat window
+    renders them as one paragraph, the line break as a space."""
+    if index <= 0 or index >= len(lines):
+        return False
+    previous, line = lines[index - 1], lines[index]
+    return (bool(previous.strip()) and bool(line.strip()) and _ATX_HEADING.match(previous) is None
+            and not _starts_block(line))
+
+
+def _words(text):
+    """The first two words of ``text`` as a reader sees them (casefolded, NFKC), and
+    whether it starts with a value marker or a digit."""
+    rest = _normalise(text).lstrip(" \t")
+    if rest.startswith("{{") or rest[:1].isdigit():
+        return [], True
+    tokens = re.findall(r"[^\s.,;:!?()\[\]\"']+", rest)[:2]
+    return [token.casefold() for token in tokens], False
+
+
+def _value_problems(lines, index, units):
+    """Value markers on line ``index`` whose surroundings change the number a reader sees.
+
+    Principle: a calculated value must read as a word of its own. Right before it there is
+    the start of the statement or an ordinary space, and before that space no sign, dash,
+    opening bracket, digit or the word minus/negative. Right after it there is the end of
+    the statement, an ordinary space, or closing punctuation (``_CLOSERS``) followed by a
+    space or the end; then no digit or value marker after spaces alone, and no scale word
+    (``_SCALE_WORDS``) unless it is the claim's own unit. A line the chat window joins to
+    the one before or after (``_joins``) is read across the break."""
+    line = lines[index]
+    body = _body_start(line)
+    before_text = (lines[index - 1] + " ") if _joins(lines, index) else ""
+    after_text = (" " + lines[index + 1]) if _joins(lines, index + 1) else ""
+    bad = []
+    for match in _VALUE_MARKER.finditer(line):
+        start, end = match.span()
+        label = match.group(0)
+        # Left side. An opening parenthesis may touch the value only when the value is not
+        # closed right after it: "(4 days)" reads as 4, "(4)" reads as minus 4.
+        opened = start > body and line[start - 1] == "(" and not re.match(
+            r"\s*(" + re.escape(units.get(match.group(1)) or "\0") + r")?\s*\)",
+            _normalise(line[end:]).casefold())
+        if start > body:
+            if line[start - 1] not in " \t" and not opened:
+                bad.append(label)
+                continue
+            left = line[:start - 1] if opened else line[:start]
+        else:
+            left = before_text
+        left = _normalise(left).rstrip(" \t")
+        if left:
+            last = left[-1]
+            word = re.findall(r"[^\s]+$", left)
+            if (last in _SIGN_CHARS or unicodedata.category(last) in ("Pd", "Ps") or last.isdigit()
+                    or (word and word[0].casefold().strip(".,;:") in _SIGN_WORDS)):
+                bad.append(label)
+                continue
+        # Right side: the claim's own unit, written right after the value, is skipped first.
+        rest = line[end:] + after_text
+        unit = units.get(match.group(1))
+        if unit:
+            shown = _normalise(rest).casefold()
+            for candidate in (unit, " " + unit):
+                if shown.startswith(candidate) and not shown[len(candidate):len(candidate) + 1].isalnum():
+                    rest = _normalise(rest)[len(candidate):]
+                    break
+        closers = re.match(r"[" + re.escape(_CLOSERS) + r"]*", rest).group(0)
+        after = rest[len(closers):]
+        if after and after[0] not in " \t":
+            bad.append(label)
+            continue
+        words, numeric = _words(after)
+        # An operator after a value joins it to what follows. A dash or plus/minus sign is
+        # refused when a number or value follows it ("{{a}} - {{b}}", a range or a
+        # difference); in prose ("{{a}} - a lot") it is a pause. Other operators always.
+        stripped = after.lstrip(" \t")
+        operator = stripped[:1]
+        if operator and (operator in _SIGN_CHARS or unicodedata.category(operator) == "Pd"):
+            if operator in "*/^\\\u00d7\u00f7\u2215\u2217\u22c5" or _words(stripped[1:])[1]:
+                bad.append(label)
+                continue
+        if numeric and not closers:
+            bad.append(label)
+            continue
+        if words and not numeric and (words[0] in _SCALE_WORDS or tuple(words[:2]) in _SCALE_PAIRS
+                                      or words[0].lstrip("-") in _SCALE_WORDS) and words[0] != unit:
+            bad.append(label)
+    return bad
+
+
+def _reserved_title(line):
+    """True when a line reads as a Receipts heading: its letters alone are "receipts"."""
+    letters = "".join(char for char in _normalise(_ANY_MARKER.sub("", line)) if char.isalnum()).casefold()
+    return letters in ("receipts", "receipt")
 
 
 def _in_excerpt_order(tokens, excerpts):
@@ -1347,28 +1615,50 @@ def _one_line(text):
     return _collapse(str(text)).strip()
 
 
+def _shown(text):
+    """Author text as a receipt line shows it: one line, every hidden character written out
+    as its code point, and HTML and Markdown link syntax escaped, so the rendered line
+    reads exactly as recorded and nothing in it can hide the rest of the line."""
+    text = _one_line(text)
+    text = "".join(f"(U+{ord(char):04X})" if _hidden(char) else char for char in text)
+    for raw, escaped in (("\\", "\\\\"), ("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "\\["),
+                         ("]", "\\]"), ("`", "\\`"), ("*", "\\*"), ("_", "\\_"), ("~", "\\~")):
+        text = text.replace(raw, escaped)
+    return text
+
+
+BUNDLED_NOTE = "bundled example data that no person approved"
+
+
 def _receipt_line(item, state=None):
+    """One receipt line. Every author field goes through ``_shown``; fixed facts (the grade,
+    hashes, the tolerance, bundled example data) come before free text where they can."""
     record, claim_id = item["record"], item["claim_id"]
     head = f"- [{claim_id}] {item['kind']}, grade {item['grade']}"
     if item["kind"] == "computed":
-        unit = f" {record['unit']}" if record.get("unit") else ""
-        inputs = "; ".join(f"{name} = {pinned['dataset_id']} {pinned['role']} partition {pinned['partition_id']}"
-                           f" (sha256 {pinned['sha256']})" for name, pinned in record["inputs"].items())
+        unit = f" {_shown(record['unit'])}" if record.get("unit") else ""
+        inputs = "; ".join(f"{_shown(name)} = {_shown(pinned['dataset_id'])} {pinned['role']} partition "
+                           f"{pinned['partition_id']} (sha256 {pinned['sha256']})"
+                           + (f", {BUNDLED_NOTE}" if pinned["dataset_id"] in datasets.EXAMPLES else "")
+                           for name, pinned in record["inputs"].items())
         tolerance = (f" Blind recompute tolerance {record['tolerance']} (agreement means within this)."
                      if record.get("tolerance") else "")
-        return (f"{head}: {_one_line(record['definition'])} Value {_format_value(record)}{unit}.{tolerance}"
-                f" Script sha256 {record['script_sha256']}. Inputs: {inputs}.")
+        bundled = (" Calculated from bundled example data that no person approved."
+                   if any(pinned["dataset_id"] in datasets.EXAMPLES for pinned in record["inputs"].values()) else "")
+        value = _shown(_format_value(record))
+        return (f"{head}:{bundled}{tolerance} Value {value}{unit}. Script sha256 {record['script_sha256']}."
+                f" {_shown(record['definition'])} Inputs: {inputs}.")
     if item["kind"] == "sourced":
         if _SPLIT_LOCATOR.fullmatch(record["locator"]):
-            origin = "written by Jarvis from the recorded split"
+            origin = "the rule Jarvis recorded for dividing the data, not a document anyone approved"
         else:
             approved = _source_approval(state, record) if state is not None else None
-            origin = (f"source approved by {_one_line(approved['reviewer'])}" if approved
+            origin = (f"source approved by {_shown(approved['reviewer'])}" if approved
                       else "source not approved")
-        return (f"{head}: locator {_one_line(record['locator'])}; {origin}; capture sha256 "
-                f"{record['capture_sha256']}; excerpt \"{_one_line(record['excerpt'])}\".")
+        return (f"{head}: {origin}; capture sha256 {record['capture_sha256']}; locator {_shown(record['locator'])};"
+                f" excerpt \"{_shown(record['excerpt'])}\".")
     depends = ", ".join(record["depends_on"]) or "none"
-    return f"{head}: {_one_line(record['rationale'])} Depends on: {depends}."
+    return f"{head}: Depends on: {depends}. {_shown(record['rationale'])}"
 
 
 def build_document(state, source, *, require="confirmed"):

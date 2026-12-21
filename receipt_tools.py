@@ -78,7 +78,10 @@ their Jarvis folder: {folder}
    too, with what it is for. Jarvis refuses a program that uses a number the description
    does not mention, and tells you which. Add it to the description only if the researcher
    agrees with it or it comes from a quoted source; a number remembered from memory is not
-   a reason. Jarvis keeps the result hidden until the second check.
+   a reason. The program must work from the rows: Jarvis runs it again with no rows and
+   refuses a result that does not change. A program may return a word only if it is a
+   label from the data (a ticker, a date). Give a tolerance only with decimals, at most
+   half of the last digit shown. Jarvis keeps the result hidden until the second check.
 5. The second check. jarvis_issue_recompute_packet, then a second program written from
    the description alone, sent with jarvis_submit_recompute. The second program is held
    to the same description: it may use no number the description does not mention. If you can start a helper
@@ -100,8 +103,11 @@ their Jarvis folder: {folder}
    the file is blocked, it cannot be quoted at all.
 7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts
    with "Judgment:" and holds no digits.
-8. The page. One statement per line. {{label}} inserts a calculated number and [[label]]
-   cites a statement. Check with jarvis_check_document and read its plain_words back, line
+8. The page. One statement per line, in plain text: no links, images, HTML or special
+   spaces. {{label}} inserts a calculated number and [[label]] cites a statement. Leave
+   a plain space or sentence punctuation around each number, with no sign, bracket,
+   emphasis or scale word such as "k" or "million" touching it; record a unit with the
+   claim instead. Check with jarvis_check_document and read its plain_words back, line
    by line. Build with jarvis_build_document only when nothing is left. Never present a
    page that failed the check as finished.
 9. The part kept aside. Only when the researcher says their choices are final, call

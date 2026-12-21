@@ -57,7 +57,8 @@ class SourceApprovalTests(ClaimTestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("source approved by Ada Reviewer", lines[0])
         split = [line for line in built["output"].splitlines() if line.startswith("- [split_rule]")][0]
-        self.assertIn("written by Jarvis from the recorded split", split)
+        self.assertIn("the rule Jarvis recorded for dividing the data, not a document anyone approved", split)
+        self.assertNotIn("approved by", split)
 
     def test_approval_binds_the_bytes_and_the_place_it_came_from(self):
         notice = self.copy("listing_notice.txt")

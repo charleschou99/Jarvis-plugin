@@ -850,8 +850,9 @@ class ReceiptsMcpTests(unittest.TestCase):
         output = built["output"]
         self.assertIn("## Receipts\n\n" + LEGEND + "\n", output)
         self.assertIn("[mean_dte] computed, grade confirmed", output)
-        self.assertIn("[tick_notice] sourced, grade excerpt_matched: locator fixture://zephyr-quorum/parameters; "
-                      f"source approved by {REVIEWER};", output)
+        self.assertIn(f"[tick_notice] sourced, grade excerpt_matched: source approved by {REVIEWER}; capture sha256 ",
+                      output)
+        self.assertIn("locator fixture://zephyr-quorum/parameters;", output)
         self.assertIn("holds 4 contracts", output)
         self.assertIn("is 25.5 days", output)
         self.assertIn("Judgment: the short tenor", output)

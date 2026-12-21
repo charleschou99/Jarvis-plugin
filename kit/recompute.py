@@ -28,6 +28,9 @@ Protocol:
      trivial or written in that definition. Otherwise unstated_constant, input_not_gated,
      script_not_checkable or script_failed, with one finding per item, and nothing is
      recorded, so a refused submission never becomes the first attempt.
+  4b. After it runs, Jarvis runs it once more with every row of every input removed. If
+     it still exits cleanly with the same value, the value does not come from the data:
+     value_not_from_data, and nothing is recorded.
   5. The first submission stands. A later attempt is recorded but never erases a
      disagreement: a claim is "agreed" only if its first attempt agreed and no attempt
      disagreed; it is "disagreed" as soon as any attempt disagreed.
@@ -43,7 +46,7 @@ unknown_packet):
   unknown_claim, not_computed, empty_packet, unknown_packet, claim_not_in_packet,
   primary_script_reused, script_missing, script_failed, unstated_constant, input_not_gated,
   script_not_checkable (the script-constant rule, step 4a), value_missing, invalid_value,
-  invalid_option (submitted_by is not a nonempty string).
+  value_not_from_data (step 4b), invalid_option (submitted_by is not a nonempty string).
 """
 from hashlib import sha256 as _sha256
 import json
@@ -228,7 +231,8 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
     claim_not_in_packet, primary_script_reused, script_missing, script_failed,
     unstated_constant, input_not_gated, script_not_checkable (the script-constant rule,
     checked against the packet's definition before the script runs), value_missing,
-    invalid_value or invalid_option; a refused submission is not recorded.
+    invalid_value, value_not_from_data (step 4b) or invalid_option; a refused submission
+    is not recorded.
     """
     if not isinstance(submitted_by, str) or not submitted_by.strip():
         raise Refused("invalid_option", "submitted_by must be a nonempty string.",
@@ -274,6 +278,8 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
     value = ran["values"][claim_id]
     if not (_is_number(value) or isinstance(value, str)):
         raise Refused("invalid_value", "The value must be a finite number or a string.", subject=claim_id)
+    receipts.refuse_value_without_data(script, rows, claim_id, value, claim_id, extra={"claim_id": claim_id},
+                                       sha256=ran["script_sha256"])
     outcome = "agreed" if _agrees(value, primary["value"], primary["tolerance"]) else "disagreed"
     db = _writer(state)
     try:

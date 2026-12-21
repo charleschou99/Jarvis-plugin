@@ -97,8 +97,10 @@ class AttackFindingTests(ClaimTestCase):
     # --- the value does not come from the data, or depends on something never stated ---
 
     def test_a_number_that_does_not_come_from_the_data_is_refused(self):
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             self.record("contract_count", INVENTED, COUNT_DEFINITION)
+        # The run on no rows gives the same value; a static rule on the script may refuse it first.
+        self.assertIn(caught.exception.reason, ("value_not_from_data", "unstated_constant", "script_not_checkable"))
         self.assertEqual(receipts.claims(self.state), [])
 
     def test_a_filter_on_a_word_the_definition_never_states_is_refused(self):
@@ -134,8 +136,9 @@ class AttackFindingTests(ClaimTestCase):
     # --- a calculated value is a sentence about the world ---
 
     def test_a_calculated_value_that_is_a_sentence_is_refused(self):
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             self.record("headline", SENTENCE, "A one-line summary label for the training partition.")
+        self.assertEqual(caught.exception.reason, "text_value_not_in_data")
         self.assertEqual(receipts.claims(self.state), [])
 
     # --- digits inside a hash in the split record are quoted as a figure ---
@@ -149,8 +152,9 @@ class AttackFindingTests(ClaimTestCase):
             db.db.close()
         runs = re.findall(r"(?<=[a-f])\d{3,}(?=[a-f])", encode(record))
         self.assertTrue(runs, "the split record of the fixture holds no digit run inside a hash")
-        with self.assertRaises(Refused):
+        with self.assertRaises(Refused) as caught:
             receipts.record_sourced(self.state, "growth", locator="jarvis:split/" + DATASET, excerpt=runs[0])
+        self.assertEqual(caught.exception.reason, "excerpt_not_in_capture")
         self.assertEqual(receipts.claims(self.state), [])
 
     # --- text next to a value changes the number a reader sees ---
@@ -160,47 +164,55 @@ class AttackFindingTests(ClaimTestCase):
         self.confirm()
 
     def assert_every_line_is_refused(self, lines):
-        for line in lines:
+        for line, reason in lines:
             findings = receipts.check_document(self.state, line + "\n")
-            self.assertTrue(findings, f"accepted: {line!r}")
+            self.assertIn(reason, {item["reason"] for item in findings}, f"accepted: {line!r}")
             with self.assertRaises(Refused):
                 receipts.build_document(self.state, line + "\n")
 
     def test_two_values_joined_into_one_number_are_refused(self):
         self.page_claims()
         self.assert_every_line_is_refused([
-            "The partition holds {{contract_count}}\u200b{{mean_dte}} contracts.",      # zero-width space
-            "The partition holds {{contract_count}}&#8203;{{mean_dte}} contracts.",     # the same, as an entity
-            "The partition holds {{contract_count}}<!-- -->{{mean_dte}} contracts.",    # HTML comment
-            "The partition holds {{contract_count}}\u202f{{mean_dte}} contracts.",      # narrow no-break space
-            "The average price is {{contract_count}}\u00b7{{mean_dte}} dollars.",       # middle dot as a decimal point
-            "The partition holds **{{contract_count}}**{{mean_dte}} contracts.",        # emphasis
+            ("The partition holds {{contract_count}}\u200b{{mean_dte}} contracts.",      # zero-width space
+             "hidden_character"),
+            ("The partition holds {{contract_count}}&#8203;{{mean_dte}} contracts.",     # the same, as an entity
+             "markup_in_statement"),
+            ("The partition holds {{contract_count}}<!-- -->{{mean_dte}} contracts.",    # HTML comment
+             "markup_in_statement"),
+            ("The partition holds {{contract_count}}\u202f{{mean_dte}} contracts.",      # narrow no-break space
+             "hidden_character"),
+            ("The average price is {{contract_count}}\u00b7{{mean_dte}} dollars.",       # middle dot as a decimal point
+             "value_altered"),
+            ("The partition holds **{{contract_count}}**{{mean_dte}} contracts.",        # emphasis
+             "value_altered"),
         ])
 
     def test_two_values_joined_across_a_line_break_are_refused(self):
         self.page_claims()
         page = "The partition holds {{contract_count}}\n{{mean_dte}} contracts in total.\n"
-        self.assertTrue(receipts.check_document(self.state, page))
+        self.assertIn("value_altered", {item["reason"] for item in receipts.check_document(self.state, page)})
 
     def test_a_scale_after_a_value_is_refused(self):
         self.page_claims()
         self.assert_every_line_is_refused([
-            "The partition holds {{contract_count}}k contracts.",
-            "The partition holds {{contract_count}} million contracts.",
-            "Of all contracts, {{contract_count}}% are weekly.",
-            "Turnover improved {{contract_count}}x after the change.",
+            ("The partition holds {{contract_count}}k contracts.", "value_altered"),
+            ("The partition holds {{contract_count}} million contracts.", "value_altered"),
+            ("Of all contracts, {{contract_count}}% are weekly.", "value_altered"),
+            ("Turnover improved {{contract_count}}x after the change.", "value_altered"),
         ])
 
     def test_a_sign_before_a_value_is_refused(self):
         self.page_claims()
         self.assert_every_line_is_refused([
-            "Net change in contracts: \u2013{{contract_count}}.",   # en dash
-            "Net change in contracts: \u2012{{contract_count}}.",   # figure dash
-            "Net change in contracts: \u2010{{contract_count}}.",   # hyphen
-            "Net change in contracts: ({{contract_count}}).",       # accounting negative
+            ("Net change in contracts: \u2013{{contract_count}}.", "value_altered"),   # en dash
+            ("Net change in contracts: \u2012{{contract_count}}.", "value_altered"),   # figure dash
+            ("Net change in contracts: \u2010{{contract_count}}.", "value_altered"),   # hyphen
+            ("Net change in contracts: ({{contract_count}}).", "value_altered"),       # accounting negative
         ])
 
     def test_the_clean_page_still_builds(self):
         self.page_claims()
+        self.assertEqual(receipts.check_document(self.state, self.clean_page()), [])
         built = receipts.build_document(self.state, self.clean_page())
         self.assertIn("The training partition holds 4 contracts.", built["output"])
+        self.assertEqual({item["grade"] for item in built["claims"] if item["kind"] == "computed"}, {"confirmed"})

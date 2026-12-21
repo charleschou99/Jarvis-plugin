@@ -163,7 +163,8 @@ class SourcedAndJudgmentReceiptTests(ClaimTestCase):
         capture = Path(claim["capture_path"])
         self.assertTrue(capture.is_file())
         self.assertEqual(claim["capture_sha256"], sha256(capture.read_bytes()).hexdigest())
-        self.assertEqual(json.loads(capture.read_text(encoding="utf-8")), self.split)
+        # The capture is the split's rule only: no hashes, counts or proposal text to quote.
+        self.assertEqual(json.loads(capture.read_text(encoding="utf-8")), self.split["rule"])
         self.assertEqual(receipts.grade(self.state, "split_rule"), "excerpt_matched")
         with self.assertRaises(Refused) as caught:
             receipts.record_sourced(self.state, "other_split", locator="jarvis:split/no-such-set",

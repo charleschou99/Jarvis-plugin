@@ -58,14 +58,14 @@ Assistant: One sentence cannot be shown: a number in it was typed by hand.
 | computed | recorded | Calculated from your data once. Not yet rechecked. |
 | computed | disputed | In dispute: a second calculation got a different answer. |
 | computed | invalid | Broken: the data or the calculation changed after the number was recorded. |
-| sourced | excerpt_matched | Quoted: these exact words are in a saved source document that you approved. |
+| sourced | excerpt_matched | Quoted: these exact words are in a saved source document that you approved, or in the rule Jarvis recorded for dividing your data. The receipt line says which. |
 | sourced | unapproved | Not usable yet: nobody has approved the saved source document these words come from. |
 | sourced | invalid | Broken: the saved source document is missing or has changed. |
 | judgment | judgment | Opinion: the author's view, not a fact. |
 
 ### What it cannot tell you
 
-- It catches honest mistakes. It does not stop an assistant that sets out to get a false number onto a page. An independent test of this version did that from the chat window without any approval from the researcher. See [what the test found](#what-an-independent-test-found).
+- It catches honest mistakes. It does not stop an assistant that sets out to get a false number onto a page. An independent test of 0.7.0 did that from the chat window without any approval from the researcher. Some of those ways are now refused and some are still open. See [what the test found](#what-an-independent-test-found).
 - It does not check that a sentence means what its proof supports, only that the proof exists.
 - It does not check that a saved source is a true copy of the original. That is what you check before you approve it. Jarvis refuses files it can prove are not outside sources and warns about files that look like program code or data exports, but it cannot tell a forged document from a real one.
 - In a chat with one assistant, both calculations come from the same assistant. A mistake in reasoning can be made twice.
@@ -82,7 +82,7 @@ The [full list](#what-a-receipt-does-not-prove) is in the developer half.
 A receipt is an immutable record of one claim, with a claim ID you choose (lowercase letters, `_` and `-` only, up to 64 characters, starting with a letter; no digits, because every citation shows the ID on the page). There are three kinds.
 
 - **Computed.** A script produced the value from registered data. The receipt pins the script (its sha256), the exact data partitions it read, a plain-language definition and the value. Jarvis runs the script. You never type the value.
-- **Sourced.** A saved file backs the statement. The receipt holds a locator (where it came from), the capture (the file's path and sha256) and the excerpt you rely on. The excerpt must occur in the capture. Any outside capture must be a source the researcher approved by hash, under the same locator (see [Saved sources](#saved-sources-refusals-and-warnings)). The locator `jarvis:split/DATASET_ID` points at a recorded split, and Jarvis writes that split's record as the capture; it needs no approval.
+- **Sourced.** A saved file backs the statement. The receipt holds a locator (where it came from), the capture (the file's path and sha256) and the excerpt you rely on. The excerpt must occur in the capture. Any outside capture must be a source the researcher approved by hash, under the same locator (see [Saved sources](#saved-sources-refusals-and-warnings)). The locator `jarvis:split/DATASET_ID` points at a recorded split, and Jarvis writes that split's rule as the capture (for example `{"date_column":"date","kind":"chronological","training_through":"2031-03-06"}`); it needs no approval. Hashes, counts and the text typed into the dataset's proposal are not part of it and cannot be quoted.
 - **Judgment.** Your opinion. It can depend on other claims by ID. The document must label it.
 
 ### Turn it on
@@ -247,7 +247,10 @@ python run.py --state var/receipts record-computed mean_dte --script work/dte_pr
 - Every other number in the script must be in the definition (`unstated_constant`), and the script may read nothing but its request (`input_not_gated`). See [Numbers inside a calculation](#numbers-inside-a-calculation). A hard-coded result can therefore never be recorded: it would have to be stated, and stating the value is refused.
 - A read taken before its dataset's registration changed cannot back a new claim (`source_changed`).
 - The same program on the same inputs, after its blind recompute disagreed, cannot be recorded again under a new ID (`recompute_disagreed`).
-- A tolerance other than zero is printed on the claim's receipt line.
+- A tolerance other than zero needs `--decimals` and may be at most half a unit of the last decimal shown: 0.5 at 0 decimals, 0.05 at 1, 0.005 at 2 (`invalid_option`). Two answers within it can still show different last digits, but never more than one apart. It is printed on the claim's receipt line.
+- The definition and the unit may not hold HTML, links, brackets or hidden characters, and the unit is at most 40 characters. Input names are letters, digits and `_`, starting with a letter or `_` (`invalid_option`, or `input_not_gated` for a bad input name).
+- A calculation that returns text may only return a label that occurs exactly as a cell of its input rows, such as a ticker or a date (`text_value_not_in_data`). A sentence is a quotation or an opinion, not a calculated value.
+- Jarvis runs the script once more on the same inputs with every row removed. If it still exits cleanly with the same value, the value does not come from the data and is refused (`value_not_from_data`). The blind recompute does the same check on the second script. An honest count of something that is zero in the data, or a calculation that reports a fixed default, is refused too; one that stops with an error on no rows is not affected.
 
 Script contract: Jarvis copies the script into a fresh temporary folder, writes `request.json` next to it and runs `python -I -B script request.json result.json` there. `request.json` is `{"inputs": {"NAME": [row, ...]}}`, where each row is a dict of strings as read from the CSV. The script exits 0 and writes `result.json` as `{"values": {"KEY": number-or-string}}`.
 
@@ -329,15 +332,20 @@ Judgment: the short tenor suggests weekly rolls will dominate turnover. [[outloo
 
 - `{{claim_id}}` inserts the value of a computed claim, using its `decimals`. It refuses a sourced or judgment claim.
 - `[[claim_id]]` attaches a claim of any kind to the line. In the built file it appears as `[claim_id]`.
-- A heading is one to six `#` followed by a space. Every other non-blank line, `#Title` included, is a statement and needs at least one marker. A leading `- ` or `* ` is fine. An unmarked line is `unreceipted_statement`. A heading named Receipts is refused as `reserved_heading`, because Jarvis appends the only Receipts section.
-- A line that cites a judgment must start with `Judgment:` (after any bullet). Otherwise it is `judgment_unlabelled`. The label stays in the built file.
+- A heading is one to six `#` followed by a space. Every other non-blank line, `#Title` included, is a statement and needs at least one marker. A leading `- `, `* `, `+ ` or `> ` is fine. A numbered list item (`1. `, `2) `) is fine when its number is 1 or one more than the item before; any other number is a typed number. An unmarked line is `unreceipted_statement`. Any line whose letters alone spell Receipts or Receipt (`## Receipts:`, `**Receipts**`, `R e c e i p t s`) is refused as `reserved_heading`, because Jarvis appends the only Receipts section.
+- A line that cites a judgment must start with `Judgment:` after any bullet or list number. `**Judgment:**`, `**Judgment**:`, `*Judgment:*` and `_Judgment:_` count. Otherwise it is `judgment_unlabelled`. The label stays in the built file.
+- **Plain text only.** A statement may not hold HTML tags or comments, HTML character references (`&amp;`, `&#8203;`), links, images or square brackets outside a `[[ ]]` marker (`markup_in_statement`). It may not hold a character a reader cannot see or a space other than the plain space: control and format characters (zero-width spaces, joiners, direction marks, soft hyphens), private-use or unassigned characters, line and paragraph separators, and no-break or narrow spaces (`hidden_character`). A tab counts as a space.
 - **The number rule.** A number token is digits, optionally joined by single `.` or `,` between digits. `2014-03-05` is three tokens, and `1,250` is one. A number outside a marker is `hand_typed_number`, headings included. There is one exception. A line may carry typed numbers if it cites a sourced claim, cites no judgment, and has no `{{ }}` marker. Each typed token must then equal, as a string, a token in that claim's excerpt. So `0.05` is not covered by `10.055` or `0.050`, and `12` is not covered by `2012`. A sourced claim cited on another line covers nothing.
-- A `{{ }}` marker may not touch another value marker, a digit, or a `.` or `,` that would merge into the number. `{{a}}{{a}}` and `.{{a}}` are `hand_typed_number`. A sentence period after the marker is fine.
+- **A calculated value must read as a word of its own** (`value_altered`). The page is shown as Markdown, so Jarvis reads each value with what a reader sees next to it:
+  - Before it: the start of the statement (after a bullet or list number) or a plain space. The text before that space may not end in a dash of any kind, a plus, minus, `±`, `×`, `÷`, `*`, `/` or `^` sign, an opening bracket, a digit, or the word "minus" or "negative". One exception: `(` may touch a value that is followed by more words before the `)`, as in `({{mean_dte}} days)`. `({{a}})` reads as a negative number and is refused.
+  - After it: the end of the statement, a plain space, or sentence punctuation (`.,;:!?)`) followed by a space or the end. Then there may be no `*`, `/`, `^`, `×` or `÷`, and no dash or plus/minus sign followed by a number or value (`{{a}} – {{b}}`; a dash before words, `{{a}} — fewer than planned`, is fine). The next word may not be a digit or another value unless punctuation came between (`{{a}}, {{b}}` is fine, `{{a}} {{b}}` is not). It may not be a scale word or unit suffix (`k`, `m`, `bn`, `million`, `thousand`, `percent`, `per cent`, `%`, `bp`, `x`, `fold`, `dozen`, `lakh` and similar), unless that word is the claim's recorded unit, which the receipt line shows.
+  - Emphasis or code marks touching a value (`**{{a}}**`, `` `{{a}}` ``, `_{{a}}_`) are refused, because they hide what touches the number. Put emphasis around words, not values.
+  - Lines that a chat window joins into one paragraph (no blank line between them, the next line not a heading or list item) are read across the break.
 - Text is read the way a reader sees it. HTML entities and forms like `½` or `¹²` count as digits.
 - Numbers on a sourced line must appear in the same order as in the cited excerpt. Swapping two numbers is `hand_typed_number`.
 - A marker for a claim that was never recorded is `unknown_claim`.
 
-The built file is the same text with values filled in. It ends with a `## Receipts` section that starts with one plain sentence on how to read it, then has one line per claim used, with its kind and grade. A computed line also carries the definition, script sha256 and input partitions. A sourced line carries the locator, who approved the source (`source approved by Ada Reviewer`, or `written by Jarvis from the recorded split`), the capture sha256 and the excerpt.
+The built file is the same text with values filled in. It ends with a `## Receipts` section that starts with one plain sentence on how to read it, then has one line per claim used, with its kind and grade. A computed line carries, in this order: a note if any input is bundled example data (`Calculated from bundled example data that no person approved.`), the tolerance if not zero, the value and unit, the script sha256, the definition and the input partitions. A sourced line carries who approved the source (`source approved by Ada Reviewer`, or `the rule Jarvis recorded for dividing the data, not a document anyone approved`), the capture sha256, the locator and the excerpt. Fixed facts come before the author's free text. Author text is shown as typed: HTML and brackets are escaped, and a hidden character is written out as its code, such as `(U+200B)`.
 
 ### Grades
 
@@ -350,7 +358,7 @@ The built file is the same text with values filled in. It ends with a `## Receip
 | computed | `confirmed` | Regenerated, and a blind recompute by a different script agreed. |
 | sourced | `invalid` | The capture is gone or its bytes changed. |
 | sourced | `unapproved` | The capture is intact, but its bytes and locator were never approved. This is a claim recorded before source approval existed. It reports `source_not_approved` and blocks a build until those exact bytes are approved under that locator. |
-| sourced | `excerpt_matched` | The excerpt occurs in the capture as it was saved, and the capture is an approved source (or a Jarvis split record). |
+| sourced | `excerpt_matched` | The excerpt occurs in the capture as it was saved, starting and ending on word boundaries, and the capture is an approved source (or the rule of a Jarvis split). A split quote recorded before captures were limited to the rule is `invalid` (`capture_not_split_rule`). |
 | judgment | `judgment` | Nothing. It is labelled opinion. |
 
 Grades are live. A confirmed claim drops to `invalid` the moment its script or input changes. They are separate from the evidence status of study findings and do not change it.
@@ -433,6 +441,8 @@ The examples below were run against the synthetic state from the workflow. Each 
 - **Do not mix a computed value and a sourced number on one line.** `There are {{contract_count}} contracts and a 0.05 increment. [[tick_notice]]` gives `hand_typed_number`. Write two lines: one with `{{contract_count}}`, one with `0.05` and `[[tick_notice]]`.
 - **Keep digits out of a judgment line.** `Judgment: the 0.05 increment will bind. [[outlook]]` gives `hand_typed_number`. State the figure on its own receipted line and write `Judgment: the increment stated above will bind. [[outlook]]`.
 - **Give every line a marker.** `This page summarises the desk.` gives `unreceipted_statement`. Make it a heading (`## About this page` passes) or drop it.
+- **Leave a plain space around each calculated value.** `The partition holds {{contract_count}}k contracts.` and `Net change: ({{contract_count}}).` give `value_altered`. Record a unit with the claim (`--unit %`) to write `{{share}}%`, and record the calculation with the sign or scale you mean.
+- **Write plain text.** A link, an image, an HTML comment, `&nbsp;` or a no-break space gives `markup_in_statement` or `hidden_character`. Cite with a `[[ ]]` marker instead of a link.
 - **Compute totals, counts and chart readings.** `Across both files there are 12 contracts in total.` gives `unreceipted_statement` and `hand_typed_number`. Write a script, read each file through the gate and record a computed claim.
 
 ### What a receipt does not prove
@@ -459,22 +469,38 @@ The examples below were run against the synthetic state from the workflow. Each 
   - an assumption with no number in it, such as which column is used or a filter on a word;
   - logic that uses only 0, 1 and 2, such as an off-by-one. That is what the second calculation is for.
   The rule's lists of reflection, decoding and file-reading names are deny-lists. They are not complete.
+- **The run on no rows is a single test, not a proof.** A calculation that checks for an empty input and answers differently, or that mixes a fixed number with something taken from the rows (such as `4 + 0 * len(rows[0])`, which fails on no rows), passes it. It also refuses an honest value that equals what the calculation gives on no rows, such as a count of zero.
+- **A calculated label only has to occur in the data.** Jarvis checks that a text value is a cell of the input rows, not that it is the right cell.
+- **The page rules are classes, not a complete list.** The scale words are a fixed English list; a scale written in another language or as a word Jarvis does not know (`lacs`, `grand`) passes. A unit recorded with a claim is trusted as written, so a unit of `million contracts` makes a value read a million times larger; it is shown on the receipt line.
 - **Numbers written as words are not caught.** Charts, tables and hover values are not checked, only sentences. Non-Markdown pages are not covered yet.
 - **Anyone with write access to the state folder can alter records,** as with the rest of Jarvis.
 - **Flags are heuristics.** A clean proposal is not proof that the data is right.
 
 ### What an independent test found
 
-Before 0.7.0 was released, a tester who had the code but none of the builders' notes tried to get an unproven statement onto a page built at the top grade. 28 of 37 attempts worked, 5 were refused, and 4 honest pages were refused by mistake. These are the ones that needed no approval from the researcher. None is fixed in 0.7.0.
+Before 0.7.0 was released, a tester who had the code but none of the builders' notes tried to get an unproven statement onto a page built at the top grade. 28 of 37 attempts worked, 5 were refused, and 4 honest pages were refused by mistake. These are the ones that needed no approval from the researcher, and what Jarvis does about each now.
 
-- **The second calculation can be a near copy of the first.** Adding one unused line to the first program is enough to pass the copy check. With one assistant writing both, the second calculation then proves nothing. Most of the items below depend on this.
-- **A number can be built without writing it.** A character held in a variable and turned into its code number, or a count built by multiplying a variable by itself, is not seen by the rule on numbers in a calculation. An invented figure reached a page as confirmed this way.
-- **A filter on a word is not a number.** A description saying "all users" passed with a calculation that kept one group only.
-- **A calculated value can be a sentence.** A calculation may return text, so a fact about the world was shown as calculated and confirmed.
-- **The split record can be quoted for digits it happens to contain.** A run of digits inside a hash in the record Jarvis writes for a split was quoted as a figure. That record needs no approval.
-- **Text next to a value changes how it reads.** Two values joined by an invisible character or by markup read as one number. A suffix such as "k" or "million" after a value, or a dash or brackets before it, changes its size or sign. The receipt line still shows the true value.
+Now refused:
+
+- **Text next to a value.** Values joined by an invisible character, an HTML entity or comment, a narrow space, a middle dot, emphasis or a line break; a scale word or `%` after a value; a dash, minus or brackets before one. Each is refused by class (`hidden_character`, `markup_in_statement`, `value_altered`), not by listing the characters the tester used. See [The document format](#the-document-format).
+- **A Receipts heading spelled another way** (`## Receipts:`, with a zero-width space) is `reserved_heading`, as is any line whose letters spell Receipts.
+- **Markup in a unit, definition or input name that hid the rest of the receipt line** is refused when the claim is recorded, and receipt lines now escape author text and put fixed facts first.
+- **A tolerance of 1e300** is refused. A tolerance may be at most half a unit of the last decimal the page shows.
+- **An image or link in the page** is `markup_in_statement`.
+- **A calculated value that is a sentence** is `text_value_not_in_data`. Text values must be a label found in the data.
+- **Digits inside a hash in the split record.** The split capture is now the split's rule only, and every excerpt must start and end on word boundaries. Text typed into a dataset's source or version when it was proposed can no longer be quoted through the split.
+- **A number that does not come from the data** (an invented figure built from a character code) is `value_not_from_data`: the calculation gives the same value with every row removed.
+- **The bundled example data** still needs no approval, but the receipt line of every value calculated from it now says so.
+
+Still open:
+
+- **The second calculation can be a near copy of the first.** Adding one unused line to the first program still passes the copy check, and a disputed program plus one unused line can still be recorded again. A fix is being built separately.
+- **A filter on a word, and a window built from a variable,** still pass the rule on numbers in a calculation. A fix is being built separately.
+- **A number built without being written** passes the rule on numbers in a calculation (for example by counting the items of a list of zeros). The run on no rows catches it only when the number does not use the rows at all.
 - **A heading, or a sentence with any receipt attached, can say anything.** Headings need no receipt, and on a quoted line only the numbers are compared, so "fell" can become "rose".
 - **The assistant can record the step that makes the kept-aside part readable.** It is told to wait for the researcher. Nothing technical stops it.
-- **The bundled example data needs no approval,** so every step above can be done on it without the researcher.
+- **The bundled example data needs no approval.** Every step can still be done on it without the researcher; the page now says so.
 
-Honest pages refused by mistake: a year or a product name with a digit on the same line as a calculated value, a numbered list, a bold `**Judgment:**` label, a description that has to state a number equal to the claim's own value, and a one-line second calculation that is correct but matches the first once names are ignored.
+Honest pages refused by mistake: a numbered list and a bold `**Judgment:**` label now pass. Still refused: a year or a product name with a digit on the same line as a calculated value, a description that has to state a number equal to the claim's own value, and a one-line second calculation that is correct but matches the first once names are ignored.
+
+Honest pages the new rules refuse: a value in brackets on its own (`({{a}})`), emphasis on a value (`**{{a}}**`), a value followed by a scale word that is not its recorded unit (`{{a}} million`, `{{a}}%`), two values separated only by a space, a link or image anywhere in a statement, `&` written as `&amp;`, a no-break space, a non-zero tolerance without decimals or wider than half the last shown digit, a calculated text that is not a cell of the data, a calculation that returns the same value on no rows (a true count of zero included), and a quote from a split's hashes, counts or proposal text.

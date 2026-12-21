@@ -152,6 +152,23 @@ WORDS = {
     "value_changed": ("Running the same calculation again gave a different number.",
                       "Do not rely on it until the assistant finds out why it is not repeatable."),
     # the page
+    "value_altered": ("Something written right next to a calculated number changes the number a reader sees.",
+                      "Leave a plain space or sentence punctuation around each calculated number, with no sign, "
+                      "bracket, scale word or markup touching it."),
+    "hidden_character": ("This line holds a character a reader cannot see, or a space that is not a plain space.",
+                         "Retype the line with ordinary spaces and visible characters only."),
+    "markup_in_statement": ("This line holds web-page code, a link or an image, which can change what a reader "
+                            "sees.",
+                            "Write the line as plain text; cite sources with a receipt instead of a link."),
+    "value_not_from_data": ("The calculation gives the same answer with all of its data removed, so the number "
+                            "does not come from the data.",
+                            "The assistant should rewrite the calculation so that it works from the data."),
+    "text_value_not_in_data": ("The calculation returned words that do not appear in the data.",
+                               "A calculation may return a label from the data, such as a name or a date; write "
+                               "anything else as a quotation or an opinion."),
+    "capture_not_split_rule": ("This quotation comes from more of Jarvis's record of the dividing line than the "
+                               "rule itself.",
+                               "Quote the rule again; only the rule for dividing the data can be quoted."),
     "hand_typed_number": ("A number here was typed by hand. It did not come from a calculation or a "
                           "quoted source.",
                           "Replace it with a calculated number or an exact quotation, or remove it."),
@@ -176,7 +193,8 @@ GRADES = {
     ("computed", "recorded"): "Calculated from your data once. Not yet rechecked.",
     ("computed", "disputed"): "In dispute: a second calculation got a different answer.",
     ("computed", "invalid"): "Broken: the data or the calculation changed after the number was recorded.",
-    ("sourced", "excerpt_matched"): "Quoted: these exact words are in a saved source document that you approved.",
+    ("sourced", "excerpt_matched"): "Quoted: these exact words are in a saved source document that you approved, "
+                                    "or in the rule Jarvis recorded for dividing your data.",
     ("sourced", "unapproved"): "Not usable yet: nobody has approved the saved source document these words come "
                                "from.",
     ("sourced", "invalid"): "Broken: the saved source document is missing or has changed.",
@@ -184,7 +202,8 @@ GRADES = {
 }
 LEGEND = ("How to read the receipts: 'computed, confirmed' means the number was calculated from the data and a "
           "second, separately written calculation got the same answer. 'sourced' means the words are quoted "
-          "from a saved document that the researcher approved. 'judgment' means it is the author's opinion, not a fact.")
+          "either from a saved document that the researcher approved or from the rule Jarvis recorded for "
+          "dividing the data; each line says which. 'judgment' means it is the author's opinion, not a fact.")
 _HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
 
 

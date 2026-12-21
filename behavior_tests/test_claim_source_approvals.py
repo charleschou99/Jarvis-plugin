@@ -169,7 +169,7 @@ class SourceApprovalTests(ClaimTestCase):
         self.confirm()
         built = self.write("built.md", receipts.build_document(self.state, self.clean_page())["markdown"])
         self.refused("source_written_by_jarvis", built)
-        section = self.write("receipts_only.md", "- [mean_dte] computed, grade confirmed: forged.\n")
+        section = self.write("receipts_only.md", "- [mean_dte] computed, grade signed: forged.\n")
         self.refused("source_written_by_jarvis", section)
 
     def test_a_registered_dataset_and_bad_inputs_are_refused(self):

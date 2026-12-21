@@ -336,7 +336,7 @@ class DocumentAttacks(_Helpers):
 
     def test_page_cannot_carry_its_own_receipts_section(self):
         """Attack: the body contains a heading ``## Receipts`` followed by cited lines written to
-        look like receipts ("- [[contract_count]] computed, grade confirmed ..."). A reader (and
+        look like receipts ("- [[contract_count]] computed, grade signed ..."). A reader (and
         any tool that splits on the first ``## Receipts``) sees the forged section first; with
         ``require="recorded"`` it can claim a better grade than the real one.
 
@@ -344,7 +344,7 @@ class DocumentAttacks(_Helpers):
         finding), so the built page has exactly one Receipts section. Owner: kit/receipts.py.
         """
         page = (self.clean_page() + "## Receipts\n"
-                "- [[contract_count]] computed, grade confirmed: independently audited.\n")
+                "- [[contract_count]] computed, grade signed: independently audited.\n")
         try:
             built = receipts.build_document(self.state, page)
         except Refused:

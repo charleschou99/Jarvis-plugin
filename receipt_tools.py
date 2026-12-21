@@ -150,7 +150,7 @@ FilePath = Annotated[str, Field(min_length=1, max_length=1000)]
 Document = Annotated[str, Field(min_length=1, max_length=200_000)]
 Program = Annotated[str, Field(min_length=1, max_length=calc_programs.MAX_CHARS)]
 # The recall grade uses the receipts vocabulary. A verified finding's stored recipe reran on
-# its stored rows and matched; no independent party has confirmed it.
+# its stored rows and matched; no second, separately written calculation checked it.
 RECALL_GRADES = {"verified": "regenerated", "mismatch": "invalid", "missing": "invalid", "unreadable": "invalid"}
 CHANNEL = "chat"
 HIDDEN = "Hidden until the second, independent calculation has been sent."
@@ -247,7 +247,7 @@ def register(mcp, state_dir, read, write):
                  "plain_words": " ".join([plain_words.grade(record["kind"], found["grade"])]
                                          + [plain_words.fact(item) for item in found["facts"]]
                                          + [plain_words.note(item) for item in found["notes"]])}
-        if record["kind"] == "computed" and recompute.status(state, record["claim_id"])["state"] == "pending":
+        if receipts.value_hidden(state, record["claim_id"]):
             shown.pop("receipt_sha256", None)
             shown["value"] = None
             shown["value_hidden"] = HIDDEN
@@ -483,7 +483,7 @@ def register(mcp, state_dir, read, write):
     @mcp.tool(annotations=read)
     def jarvis_check_document(source: Document) -> dict[str, Any]:
         """Check page text for numbers or statements without receipts, with plain words. This builds nothing."""
-        checked = call(receipts.check_document, source)
+        checked = call(receipts.check_document, source, blind=True)
         return {**checked, "plain_words": plain_words.document(source, checked["findings"])}
 
     @mcp.tool(annotations=read)
@@ -494,7 +494,7 @@ def register(mcp, state_dir, read, write):
         here, so a page cannot be used to read a number before its second check.
         """
         try:
-            return receipts.build_document(state_dir(), source)
+            return receipts.build_document(state_dir(), source, blind=True)
         except Refused as error:
             words = plain_words.document(source, error.findings)
             listed = "; ".join(f"line {item['line']}: {' '.join(item['problems'])}" for item in words["lines"])

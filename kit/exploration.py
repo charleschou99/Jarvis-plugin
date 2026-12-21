@@ -270,6 +270,12 @@ def reads(state, dataset_id=None):
     return _query(state, "SELECT record FROM exploration_reads WHERE dataset_id=? ORDER BY seq", (dataset_id,))
 
 
+def first_read_at(state, dataset_id, role="holdout"):
+    """When ``role`` of ``dataset_id`` was first read: the ``at`` of its earliest journaled
+    read (ISO 8601, UTC), or None when it was never read."""
+    return next((item["at"] for item in reads(state, dataset_id) if item.get("role") == role), None)
+
+
 def read_rows(state, read_id):
     """Return the rows a journaled read served, re-checked against the recorded partition.
 

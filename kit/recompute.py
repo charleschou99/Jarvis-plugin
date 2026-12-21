@@ -17,8 +17,9 @@ Protocol:
      out) and ``same_without_data`` (which of the two calculations gives its value again
      with every row removed). Jarvis keeps a copy of the script it ran under
      ``<state>/claims/programs/`` so a person can read it.
-  6. The first submission stands: a claim is "agreed" only if its first attempt agreed and
-     no attempt disagreed; "disagreed" as soon as any attempt disagreed.
+  6. The first submission stands (``standing_attempt``): a claim is "agreed" only if its
+     first attempt agreed and no attempt disagreed; "disagreed" as soon as any attempt
+     disagreed.
 
 Refusal reasons (``subject`` = claim id, or packet id for unknown_packet): unknown_claim,
 not_computed, empty_packet, unknown_packet, claim_not_in_packet, primary_script_reused,
@@ -112,8 +113,12 @@ def _agrees(submitted, primary, tolerance):
     return False
 
 
-def first_attempt(state, claim_id):
-    """The first recorded second calculation for a claim, as stored, or None."""
+def standing_attempt(state, claim_id):
+    """The second calculation a claim's receipt stands on, as stored, or None: the first one
+    sent. It is the only one written before the value was shown (the value stays hidden until
+    a second calculation is sent), so later attempts can dispute a claim but never stand for
+    it. Its ``script_path`` is the copy Jarvis kept and ran. Receipts, the review page and a
+    signature all use this attempt."""
     rows = _query(state, "SELECT record FROM recompute_attempts WHERE claim_id=? ORDER BY attempt LIMIT 1",
                   (claim_id,))
     return rows[0] if rows else None

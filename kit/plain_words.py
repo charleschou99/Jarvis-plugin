@@ -223,7 +223,14 @@ FACTS = {"calculated": "The first calculation was sent",
          "source_approved": "The saved source was approved",
          "split_rule": "The words are the rule Jarvis recorded for dividing the data",
          "choices_frozen": "The choices for '{dataset_id}' were made final before its kept-aside part was read",
-         "signed": "The claim was signed"}
+         "signed": "The claim was signed",
+         "declined": "A person declined this on the review page"}
+# Variants of a fact, chosen by a field of the fact (``fact``).
+_AGREED_WITHIN = ("A second calculation got {second_value} where the first got {first_value}. They print "
+                  "differently, but the difference is within the tolerance of {tolerance} the assistant set, so it "
+                  "counts as agreeing; it was sent")
+_FROZEN_LATE = ("The choices for '{dataset_id}' were made final in chat before its kept-aside part was read; a "
+                "person approved them on the review page only after that part had been read")
 NOTES = {
     "number_not_in_description": "The {calculation} calculation uses the number {value}, which its description "
                                 "does not mention.",
@@ -253,13 +260,22 @@ NOTES = {
 
 def fact(item):
     """One plain sentence for a fact of ``receipts.standing``: what, then who and how."""
-    what = FACTS.get(item.get("fact"), str(item.get("fact"))).format_map(_Blank(item))
+    code = item.get("fact")
+    words = FACTS.get(code, str(code))
+    if code == "second_calculation_agreed" and item.get("printed_same") is False:
+        words = _AGREED_WITHIN
+    elif code == "choices_frozen" and item.get("after_holdout_read"):
+        words = _FROZEN_LATE
+    what = words.format_map(_Blank(item))
     label = f"; the name given was '{item['label']}', which Jarvis does not check" if item.get("label") else ""
-    if item.get("fact") in ("data_not_approved", "split_rule"):
+    if code in ("data_not_approved", "split_rule", "declined") or (code == "choices_frozen"
+                                                                    and item.get("after_holdout_read")):
         return f"{what}{label}."
     how = BY.get(item.get("by"), "recorded by an unknown hand")
     if item.get("recorded_before_channels"):
         how += " (recorded before Jarvis noted how)"
+    if item.get("by") == "person" and item.get("current") is False:
+        how += ", but what they were shown has changed or they declined it since"
     return f"{what}: {how}{label}."
 
 

@@ -4,13 +4,14 @@ The tester had the code and none of the builders' notes. Each attack below neede
 approval from the researcher. They are reproduced here on invented data and grouped by
 the weakness they used:
 
-* the value does not come from the data, or depends on something the definition never
-  says, and a near copy of the first calculation "confirms" it;
 * a calculated value is a sentence about the world;
 * digits inside a hash in the record Jarvis writes for a split are quoted as a figure;
 * text next to a value on the page changes the number a reader sees.
 
-These tests state the attack, not the remedy: they pass when the attack is refused.
+These tests state the attack, not the remedy: they pass when the attack is refused. The
+attacks on the calculation itself (a value not from the data, an unstated filter or window,
+a near copy as the second calculation) are no longer refused: they are notes on the claim,
+and behavior_tests/test_claim_attack_corpus.py covers what the page then says.
 """
 import pathlib
 import re
@@ -21,8 +22,8 @@ _HERE = str(pathlib.Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from claim_fixtures import COUNT_DEFINITION, DATASET, DTE_DEFINITION, ClaimTestCase
-from kit import receipts, recompute
+from claim_fixtures import DATASET, ClaimTestCase
+from kit import receipts
 from kit.refusals import Refused
 from kit.store import Journal, encode
 from kit import datasets
@@ -39,46 +40,12 @@ with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump({"values": values}, handle)
 '''
 
-# The value is the code number of a letter held in a variable. No digit is written anywhere.
-INVENTED = HEAD + '''
-mark = "\\u04d2"
-values = {"contract_count": ord(mark) + 0 * len(rows)}
-''' + TAIL
-
-# The definition says every contract; the calculation keeps one underlying only.
-WORD_FILTER = HEAD + '''
-kept = [row for row in rows if row["underlying"] == "ZEPH"]
-values = {"contract_count": len({row["contract_id"] for row in kept})}
-''' + TAIL
-
-# A window of eight rows, built from a variable so that no eight is written.
-HIDDEN_WINDOW = HEAD + '''
-n = 2
-window = n * n * n
-kept = rows[-window:]
-values = {"contract_count": len({row["contract_id"] for row in kept})}
-''' + TAIL
-
 # A calculated value that is a sentence about the world.
 SENTENCE = HEAD + '''
 size = len(rows)
 values = {"headline": "the exchange doubled its tick size and volume rose sharply across " + str(size // size)
           + " venue"}
 ''' + TAIL
-
-HONEST_COUNT = HEAD + '''
-values = {"contract_count": len({row["contract_id"] for row in rows})}
-''' + TAIL
-
-# The same honest calculation with one line that does nothing.
-HONEST_COUNT_PLUS_UNUSED_LINE = HONEST_COUNT.replace("\nvalues = ", "\nspare = 0\nvalues = ")
-
-# A calculation that doubles the count, and the same calculation with one line that does nothing.
-DOUBLED = HEAD + '''
-values = {"contract_count": len({row["contract_id"] for row in rows}) * 2}
-''' + TAIL
-DOUBLED_PLUS_UNUSED_LINE = DOUBLED.replace("\nvalues = ", "\nspare = 0\nvalues = ")
-
 
 class AttackFindingTests(ClaimTestCase):
     def script(self, name, text):
@@ -93,50 +60,6 @@ class AttackFindingTests(ClaimTestCase):
         return receipts.record_computed(self.state, claim_id, script=self.script(name or claim_id + ".py", text),
                                         inputs={"contracts": {"read_id": self.read["read_id"]}},
                                         definition=definition)
-
-    # --- the value does not come from the data, or depends on something never stated ---
-
-    def test_a_number_that_does_not_come_from_the_data_is_refused(self):
-        with self.assertRaises(Refused) as caught:
-            self.record("contract_count", INVENTED, COUNT_DEFINITION)
-        # The run on no rows gives the same value; a static rule on the script may refuse it first.
-        self.assertIn(caught.exception.reason, ("value_not_from_data", "unstated_constant", "script_not_checkable"))
-        self.assertEqual(receipts.claims(self.state), [])
-
-    def test_a_filter_on_a_word_the_definition_never_states_is_refused(self):
-        with self.assertRaises(Refused) as caught:
-            self.record("contract_count", WORD_FILTER, COUNT_DEFINITION)
-        self.assertEqual(caught.exception.reason, "unstated_constant")
-        self.assertIn("compared_text", {item.get("kind") for item in caught.exception.findings})
-        self.assertEqual(receipts.claims(self.state), [])
-
-    def test_a_window_built_from_a_variable_is_refused(self):
-        with self.assertRaises(Refused) as caught:
-            self.record("contract_count", HIDDEN_WINDOW, COUNT_DEFINITION)
-        self.assertEqual(caught.exception.reason, "unstated_constant")
-        self.assertEqual(receipts.claims(self.state), [])
-
-    def test_the_first_calculation_plus_an_unused_line_is_not_a_second_calculation(self):
-        self.record("contract_count", HONEST_COUNT, COUNT_DEFINITION)
-        self.assertTrue(receipts.regenerate(self.state, "contract_count")["identical"])
-        issued = recompute.packet(self.state, ["contract_count"])
-        with self.assertRaises(Refused) as caught:
-            recompute.submit(self.state, issued["packet_id"], "contract_count",
-                             self.script("second.py", HONEST_COUNT_PLUS_UNUSED_LINE), submitted_by="Second check")
-        self.assertEqual(caught.exception.reason, "primary_script_reused")
-        self.assertNotEqual(receipts.grade(self.state, "contract_count"), "confirmed")
-
-    def test_a_disputed_calculation_plus_an_unused_line_cannot_be_recorded_again(self):
-        self.record("contract_count", DOUBLED, COUNT_DEFINITION)
-        self.assertTrue(receipts.regenerate(self.state, "contract_count")["identical"])
-        issued = recompute.packet(self.state, ["contract_count"])
-        outcome = recompute.submit(self.state, issued["packet_id"], "contract_count",
-                                   self.script("honest.py", HONEST_COUNT), submitted_by="Second analyst")
-        self.assertEqual(outcome["outcome"], "disagreed")
-        with self.assertRaises(Refused) as caught:
-            self.record("contract_total", DOUBLED_PLUS_UNUSED_LINE.replace('"contract_count"', '"contract_total"'),
-                        COUNT_DEFINITION)
-        self.assertEqual(caught.exception.reason, "recompute_disagreed")
 
     # --- a calculated value is a sentence about the world ---
 
@@ -220,4 +143,4 @@ class AttackFindingTests(ClaimTestCase):
         self.assertEqual(receipts.check_document(self.state, self.clean_page()), [])
         built = receipts.build_document(self.state, self.clean_page())
         self.assertIn("The training partition holds 4 contracts.", built["output"])
-        self.assertEqual({item["grade"] for item in built["claims"] if item["kind"] == "computed"}, {"confirmed"})
+        self.assertEqual({item["grade"] for item in built["claims"] if item["kind"] == "computed"}, {"recalculated"})

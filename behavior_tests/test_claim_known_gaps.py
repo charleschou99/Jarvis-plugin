@@ -8,7 +8,9 @@ Each was found by auditing a real page and is reproduced here on invented data:
 * a cut-off hard-coded in a calculation, justified only by a comment, never reached the
   written definition, so the second calculation and the receipt line never saw it.
 
-These tests state the attack, not the remedy: they pass when the attack is refused.
+The first two pass when the attack is refused. The third is no longer refused (a number
+in a script is not proof of anything): it is a note on the claim, shown on its receipt
+line and to the person who signs.
 """
 import pathlib
 import sys
@@ -19,7 +21,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from claim_fixtures import DTE_DEFINITION, ClaimTestCase
-from kit import receipts
+from kit import plain_words, receipts
 from kit.refusals import Refused
 
 
@@ -75,16 +77,16 @@ class KnownGapTests(ClaimTestCase):
         self.assertEqual(caught.exception.reason, "source_not_approved")
         self.assertEqual(receipts.claims(self.state), [])
 
-    def test_a_cut_off_missing_from_the_definition_is_refused(self):
+    def test_a_cut_off_missing_from_the_definition_is_named_on_the_claim(self):
         self.ready_dataset()
         read = self.training_read()
         script = self.work / "dte_cutoff.py"
         script.write_text(CUTOFF_SCRIPT, encoding="utf-8")
-        with self.assertRaises(Refused) as caught:
-            receipts.record_computed(self.state, "mean_dte", script=script,
-                                     inputs={"contracts": {"read_id": read["read_id"]}},
-                                     definition=DTE_DEFINITION, decimals=1)
-        self.assertEqual(caught.exception.reason, "unstated_constant")
-        self.assertEqual([(item["reason"], item["literal"], item["value"]) for item in caught.exception.findings],
-                         [("unstated_constant", "1100", "1100")])
-        self.assertEqual(receipts.claims(self.state), [])
+        receipts.record_computed(self.state, "mean_dte", script=script,
+                                 inputs={"contracts": {"read_id": read["read_id"]}},
+                                 definition=DTE_DEFINITION, decimals=1)
+        notes = receipts.standing(self.state, "mean_dte")["notes"]
+        self.assertEqual([(item["note"], item["literal"], item["value"]) for item in notes],
+                         [("number_not_in_description", "1100", 1100)])
+        built = receipts.build_document(self.state, "Mean days to expiry: {{mean_dte}}.\n", require="recorded")
+        self.assertIn(receipts._shown(plain_words.note({**notes[0]})), built["output"])

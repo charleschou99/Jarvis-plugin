@@ -85,14 +85,6 @@ WORDS = {
                        "The assistant should send the program again."),
     "script_failed": ("The calculation did not finish, or it did not produce a usable number.",
                       "The assistant should fix the calculation and run it again."),
-    "unstated_constant": ("The calculation uses a number, or compares the data with a word, that its description "
-                          "never mentions, so the second check and the reader cannot see it.",
-                          "Add that number or word to the description, saying what it is for, or remove it from "
-                          "the calculation."),
-    "script_not_checkable": ("The calculation builds its values in a way Jarvis cannot read, so Jarvis cannot tell "
-                             "which numbers it uses.",
-                             "The assistant should rewrite it as plain arithmetic on the data, with every number "
-                             "written out."),
     "program_refused": ("Jarvis refused to run that calculation because it does more than arithmetic "
                         "on the data.",
                         "The assistant should rewrite it without files, the internet or other programs."),
@@ -139,7 +131,7 @@ WORDS = {
                        "The assistant should ask for a new one."),
     "claim_not_in_packet": ("That number is not part of this second-check request.",
                             "The assistant should ask for a second check that includes it."),
-    "primary_script_reused": ("The second calculation is a copy of the first one, so it proves nothing.",
+    "primary_script_reused": ("The second calculation is the first one, byte for byte, so it proves nothing.",
                               "It has to be written separately, from the description alone."),
     "recompute_disagreed": ("A second, separately written calculation got a different answer.",
                             "Do not rely on this number. Find out which calculation is wrong; the dispute "
@@ -160,9 +152,6 @@ WORDS = {
     "markup_in_statement": ("This line holds web-page code, a link or an image, which can change what a reader "
                             "sees.",
                             "Write the line as plain text; cite sources with a receipt instead of a link."),
-    "value_not_from_data": ("The calculation gives the same answer with all of its data removed, so the number "
-                            "does not come from the data.",
-                            "The assistant should rewrite the calculation so that it works from the data."),
     "text_value_not_in_data": ("The calculation returned words that do not appear in the data.",
                                "A calculation may return a label from the data, such as a name or a date; write "
                                "anything else as a quotation or an opinion."),
@@ -178,32 +167,95 @@ WORDS = {
                                   "Only calculated numbers can be inserted as values."),
     "judgment_unlabelled": ("This is an opinion, but it is not labelled as one.",
                             "Start the sentence with the word Judgment."),
-    "grade_below_minimum": ("This number was calculated but has not yet passed its second, independent check.",
-                            "Ask for the second check before the page is built."),
+    "grade_below_minimum": ("This number has not yet reached the level the page asks for: a second, separately "
+                            "written calculation that agrees, or a person's signature.",
+                            "Ask for the second calculation, or for the researcher to sign, before the page is "
+                            "built."),
     "reserved_heading": ("The page has its own heading called Receipts.",
                          "Rename it. Jarvis adds the Receipts section itself."),
     "build_refused": ("The page cannot be built yet because some statements have no proof.",
                       "Fix the lines listed, then build again."),
 }
 GRADES = {
-    ("computed", "confirmed"): "Proven: calculated from your data, and a second, separately written "
-                               "calculation got the same answer.",
-    ("computed", "regenerated"): "Calculated from your data and repeated with the same result. No second, "
-                                 "independent check yet.",
-    ("computed", "recorded"): "Calculated from your data once. Not yet rechecked.",
-    ("computed", "disputed"): "In dispute: a second calculation got a different answer.",
+    ("computed", "signed"): "Signed: recalculated, and a person signed it on the review page.",
+    ("computed", "recalculated"): "Recalculated: Jarvis ran the calculation again and got the same number, and a "
+                                  "second, separately sent calculation agreed. No person has signed it.",
+    ("computed", "regenerated"): "Calculated from the data and repeated with the same result. No second "
+                                 "calculation yet.",
+    ("computed", "recorded"): "Calculated from the data once. Not yet rechecked.",
+    ("computed", "disputed"): "In dispute: a second calculation, or a rerun of the same one, got a different "
+                              "answer.",
     ("computed", "invalid"): "Broken: the data or the calculation changed after the number was recorded.",
-    ("sourced", "excerpt_matched"): "Quoted: these exact words are in a saved source document that you approved, "
-                                    "or in the rule Jarvis recorded for dividing your data.",
+    ("sourced", "excerpt_matched"): "Quoted: these exact words are in a saved source document that was approved, "
+                                    "or in the rule Jarvis recorded for dividing the data. Each line says who "
+                                    "approved it and how.",
     ("sourced", "unapproved"): "Not usable yet: nobody has approved the saved source document these words come "
                                "from.",
     ("sourced", "invalid"): "Broken: the saved source document is missing or has changed.",
     ("judgment", "judgment"): "Opinion: the author's view, not a fact.",
 }
-LEGEND = ("How to read the receipts: 'computed, confirmed' means the number was calculated from the data and a "
-          "second, separately written calculation got the same answer. 'sourced' means the words are quoted "
-          "either from a saved document that the researcher approved or from the rule Jarvis recorded for "
-          "dividing the data; each line says which. 'judgment' means it is the author's opinion, not a fact.")
+LEGEND = ("How to read the receipts: 'computed, recalculated' means Jarvis ran the calculation again and got the "
+          "same number and a second, separately sent calculation agreed; 'signed' means a person also signed it "
+          "on the review page. Each line says who did each step and through which channel: what the assistant "
+          "recorded in chat is the assistant's word, not the researcher's. 'sourced' means the words are quoted "
+          "from a saved document that was approved or from the rule Jarvis recorded for dividing the data. "
+          "'judgment' means it is the author's opinion, not a fact.")
+BY = {"jarvis": "Jarvis did this itself and can redo it",
+      "assistant": "recorded by the assistant in chat",
+      "command_line": "recorded outside chat, through Jarvis's developer commands",
+      "person": "decided by a person on the review page"}
+FACTS = {"calculated": "The first calculation was sent",
+         "rerun_identical": "The calculation was run again and gave the same value",
+         "second_calculation_agreed": "A second calculation agreed; it was sent",
+         "data_approved": "The data '{dataset_id}' was approved",
+         "data_not_approved": "The data '{dataset_id}' was never approved by anyone",
+         "source_approved": "The saved source was approved",
+         "split_rule": "The words are the rule Jarvis recorded for dividing the data",
+         "signed": "The claim was signed"}
+NOTES = {
+    "number_not_in_description": "The {calculation} calculation uses the number {value}, which its description "
+                                "does not mention.",
+    "word_not_in_description": "The {calculation} calculation compares the data with '{value}', which its "
+                              "description does not mention.",
+    "reads_outside_inputs": "The {calculation} calculation may read something other than its data ({value}).",
+    "same_form_as_first": "The second calculation has the same form as the first once names are ignored. Two "
+                          "people often write the same plain program, but it may also be a copy.",
+    "same_form_as_disputed": "The calculation has the same form as '{claim_id}', which is disputed, on the same "
+                             "data.",
+    "same_value_without_data": "The {calculation} calculation gives the same value with every row of its data "
+                               "removed. That is right for a true count of zero; otherwise the value may not come "
+                               "from the data.",
+    "value_in_description": "The description or the unit states the claim's own value, so the second "
+                            "calculation was not written blind.",
+    "bundled_example_data": "It is calculated from bundled example data that no person approved.",
+    "scale_word_after_value": "A word right after the value changes its size (such as 'million' or '%').",
+    "split_rule_chosen_by_author": "The dividing line was chosen by whoever recorded the split; it is not a fact "
+                                   "about the world.",
+}
+
+
+def fact(item):
+    """One plain sentence for a fact of ``receipts.standing``: what, then who and how."""
+    what = FACTS.get(item.get("fact"), str(item.get("fact"))).format_map(_Blank(item))
+    label = f"; the name given was '{item['label']}', which Jarvis does not check" if item.get("label") else ""
+    if item.get("fact") in ("data_not_approved", "split_rule"):
+        return f"{what}{label}."
+    how = BY.get(item.get("by"), "recorded by an unknown hand")
+    if item.get("recorded_before_channels"):
+        how += " (recorded before Jarvis noted how)"
+    return f"{what}: {how}{label}."
+
+
+def note(item):
+    """One plain sentence for a note of ``receipts.standing``."""
+    return NOTES.get(item.get("note"), str(item.get("note"))).format_map(_Blank(item))
+
+
+class _Blank(dict):
+    def __missing__(self, key):
+        return "?"
+
+
 _HEADING = re.compile(r"#{1,6}(?=[ \t]|$)")
 
 

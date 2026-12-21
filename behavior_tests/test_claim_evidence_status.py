@@ -32,7 +32,7 @@ class EvidenceStatusUnchangedTests(ClaimTestCase):
         self.record_dte("mean_dte", read=self.training_read(), decimals=1)
         self.confirm(["mean_dte"])
         built = receipts.build_document(self.state, "# Synthetic note\n\nMean time to expiry is {{mean_dte}} days.\n")
-        self.assertEqual(built["claims"], [{"claim_id": "mean_dte", "kind": "computed", "grade": "confirmed"}])
+        self.assertEqual(built["claims"], [{"claim_id": "mean_dte", "kind": "computed", "grade": "recalculated"}])
 
         self.assertEqual(outcomes.findings(str(self.state), run_id=run_id), before)
         self.assertEqual(outcomes.findings(str(self.state), run_id=run_id)[0]["evidence_status"], "verified")

@@ -1,196 +1,55 @@
-"""Claim receipts, grades and the document gate: Jarvis cannot show an unproven number.
+"""Claim receipts: what is established about each claim, and the document gate.
 
-Owner: the receipts implementer. No other new module writes this module's state.
+Every figure and factual sentence on a Jarvis page carries a receipt of exactly one kind,
+recorded here as an immutable *claim* with a unique ``claim_id`` (``CLAIM_ID``: lowercase
+letters, ``_`` and ``-``, no digits, because every ``[[id]]`` renders as visible text):
 
-Every figure and every factual sentence in a Jarvis output document carries a receipt of
-exactly one kind, recorded here as an immutable *claim* with a unique ``claim_id``
-(``CLAIM_ID``: lowercase letters, ``_`` and ``-``, no digits, because every ``[[id]]``
-renders as visible text; claims stored before this rule are not migrated):
+``computed``  a script produced the value from journaled reads of registered data. The
+              receipt pins the script bytes (sha256), the inputs (dataset, role, partition
+              and its sha256), the plain-language definition and the value. Jarvis runs
+              the script itself; the author never types the value.
+``sourced``   a capture on disk backs the statement: a locator, the capture (path and
+              sha256) and the excerpt, which must occur in the capture. ``jarvis:split/<id>``
+              points at a recorded split, whose rule Jarvis writes as the capture. Any other
+              capture must be a saved source approved by hash under the same locator.
+``judgment``  the author's opinion, labelled on the page; it may depend on other claims.
 
-``computed``  produced by a script from registered data. The receipt pins the script
-              bytes (sha256), the inputs (journaled ``kit/exploration.py`` reads: dataset id,
-              role, partition id, partition sha256), the plain-language definition, and
-              the value. Jarvis runs the script itself; the author never types the value.
-``sourced``   backed by a capture on disk: a locator (where it came from), the capture
-              (path + sha256) and the excerpt relied on, which must occur in the capture.
-              A locator ``jarvis:split/<dataset_id>`` points at a recorded split; Jarvis
-              writes that record's canonical JSON (``kit.store.encode``) as the capture.
-              Any other (outside) capture must be a saved source the researcher approved
-              by hash (``kit/source_approvals.py``) under the same locator.
-``judgment``  the author's opinion. It must be visibly labelled in the document and may
-              lean on other claims by id.
+``standing(state, claim_id)`` is the one place anything learns how far a claim can be
+trusted: its grade, the facts behind it (who did what, through which channel), the notes a
+person should look at before signing, and the problems that break it. ``grade``,
+``check_claim``, the chat tools and the page all read it.
 
-Script contract (``run_script``) - used for primary scripts here and for verifier scripts
-in ``kit/recompute.py``:
+Grades, lowest first:
+  computed: invalid       the script or an input partition no longer matches the receipt
+            disputed      a second calculation disagreed, or the latest rerun of the
+                          unchanged script on unchanged inputs gave another value
+            recorded      the receipt exists and its bytes match
+            regenerated   the latest rerun gave the identical value
+            recalculated  regenerated, and a second calculation agreed
+            signed        recalculated, and a person signed it on the review page
+  sourced:  invalid, unapproved, excerpt_matched;   judgment: judgment
 
-    Jarvis copies the script bytes into a fresh temporary directory, hashes exactly the
-    bytes it will execute, writes ``request.json`` next to it and runs
-        sys.executable -I -B <script copy> <request.json> <result.json>
-    with that directory as the working directory. ``request.json`` is
-        {"inputs": {"<input name>": [ {column: str, ...}, ... ], ...}, **extra}
-    (rows are exactly the partition rows; every value is a string, as read from the CSV).
-    The script must exit 0 and write ``result.json`` as
-        {"values": {"<key>": <finite JSON number or string>, ...}}
-    stdout/stderr are captured for diagnostics only. No network access is needed or given.
+Facts carry ``by`` (``jarvis``, ``assistant``, ``command_line`` or ``person``) and
+``channel`` (None, ``chat``, ``command_line`` or ``review_page``). Both are decided by the
+surface a call came in on (``who``: the chat tools pass ``chat``, ``run.py`` passes
+``command_line``), never by a name the caller types. A name such as ``reviewer`` or
+``submitted_by`` is kept as a ``label`` and never shown as if Jarvis knew it. Records made
+before channels were kept read as the assistant's, with ``recorded_before_channels``.
 
-Document format (Markdown source, one statement per line):
+Refusals are kept only for what Jarvis can establish: a changed hash, an approval that does
+not exist, an excerpt that is not in its capture, a script that fails, a value that is
+neither a number nor a cell of the data, an input that was not read through a recorded
+split, and recording a byte-identical script on the same data again after it was disputed.
+What only looks suspicious (a number the description does not state, a filter on a word,
+a second program of the same form, the same value with every row removed) is a note.
 
-    # Synthetic desk note                         <- heading: no marker needed, no digits
-    The partition holds {{contract_count}} contracts.         <- value marker
-    Contracts are split chronologically. [[split_rule]]        <- citation marker
-    Judgment: weekly rolls will dominate. [[outlook]]           <- labelled judgment
+Script contract (``run_script``, for first and second calculations): Jarvis copies the
+script into a fresh temporary directory, writes ``request.json`` (``{"inputs": {name:
+[row, ...]}, **extra}``, every cell a string) and runs ``python -I -B script request.json
+result.json`` there. The script exits 0 and writes ``{"values": {key: number-or-string}}``.
 
-  * ``{{claim_id}}`` inserts the value of a *computed* claim, formatted with the claim's
-    ``decimals`` (``f"{value:.{decimals}f}"``) or ``str(value)`` when ``decimals`` is None.
-  * ``[[claim_id]]`` attaches a claim of any kind to the statement.
-  * A heading is an ATX heading only: 1-6 ``#`` followed by a space, a tab or the end of
-    the line. Every other non-blank line (``#The ...`` included) is one statement and
-    must carry at least one marker. A leading list bullet (``- `` or ``* ``) is allowed.
-  * A heading whose title (markers, emphasis and closing ``#`` removed, NFKC, case
-    ignored) is ``Receipts`` is ``reserved_heading``: Jarvis appends the only Receipts
-    section.
-  * A value marker must not touch anything that would merge into the rendered number:
-    another value marker, a digit, a ``.`` or ``,`` directly before it, a ``.`` or ``,``
-    directly after it that is followed by a digit or a value marker, or a standalone sign
-    (``-``, ``+``, ``−``, ``±`` not preceded by a letter or digit) directly before it.
-    So ``{{a}}{{a}}``, ``.{{a}}`` and ``{{a}},{{a}}`` are ``hand_typed_number``, while a
-    sentence period (``... is {{a}}.``) is fine.
-  * Numbers outside markers (headings included) are hand-typed unless a sourced claim
-    cited on the same line covers them:
-      - Text is first read as a reader sees it: HTML entities are unescaped
-        (``html.unescape``) and the result is NFKC-normalised, so "&half;", "½", "¹²"
-        and "⑫" carry digits. The same normalisation applies to excerpts.
-      - A *number token* is a maximal match of ``NUMBER_TOKEN`` (digits, optionally
-        joined by single ``.`` or ``,`` between digits), found left to right without
-        overlap. A sign, a unit or a trailing sentence period is not part of the token:
-        "0.05." gives "0.05"; "2014-03-05" gives "2014", "03", "05"; "1,250" is one token.
-      - A line may carry number tokens outside markers only if it cites (``[[id]]``) at
-        least one recorded *sourced* claim, cites no judgment claim, and has no ``{{id}}``
-        value marker. Judgment and computed lines are unchanged: their numbers come only
-        through ``{{id}}``.
-      - On such a line every token must be *equal as a string* to a token of the excerpt
-        of a sourced claim cited on that same line (tokenised the same way). So "0.05" is
-        not covered by "10.055" or "0.050", "12" is not covered by "2012", and a number
-        from a sourced claim cited on another line covers nothing here.
-      - The tokens must also keep the excerpts' order: reading the line's tokens left to
-        right, each must be found in one of the excerpts cited on the line at or after
-        the position last used in that excerpt (so a number may repeat the one just
-        used, and numbers from different excerpts may interleave). Swapping two numbers
-        of one excerpt is therefore ``hand_typed_number``, with a detail saying the order
-        differs.
-      - Any token not covered, or out of order, is ``hand_typed_number``. Covered tokens
-        are copied into the built output unchanged.
-  * A statement citing a judgment claim must start (after any bullet) with
-    ``JUDGMENT_LABEL``; the label stays visible in the built output.
-
-Built output: the same Markdown with every ``{{id}}`` replaced by the formatted value and
-every ``[[id]]`` replaced by a visible reference ``[id]``, followed by a ``## Receipts``
-section: one plain-language sentence on how to read it (``plain_words.LEGEND``), then one
-line per claim used, in first-use order, each containing the claim id,
-its kind and its grade (plus, for computed claims, definition, value, script sha256, input
-partitions and, when it is not zero, the blind recompute tolerance; for sourced claims,
-locator, who approved the source, capture sha256 and excerpt; for judgments, rationale and dependencies).
-
-Grades (``grade``), ordered by how far a claim has been proven:
-  computed: "invalid"     an integrity finding (script or input bytes changed)
-            "disputed"    integrity holds but the blind recompute disagreed
-            "recorded"    receipt recorded, integrity holds, and the latest rerun of the
-                          unchanged script on unchanged inputs (if any) was not identical
-            "regenerated" the latest rerun of the unchanged script on unchanged inputs
-                          reproduced the value identically
-            "confirmed"   regenerated AND the blind recompute agreed
-  sourced:  "invalid"         the capture is missing or changed
-            "unapproved"      the capture is intact but its bytes and locator are not an
-                              approved source (a claim recorded before approval existed)
-            "excerpt_matched" intact and approved (always, for ``jarvis:split`` captures)
-  judgment: "judgment"
-These grades are new and separate: nothing here reads or changes the ``evidence_status``
-of study findings in ``kit/outcomes.py``.
-
-Claim finding reasons (``check_claim``, ``regenerate``, ``check_document``):
-  script_changed       the script at ``script_path`` is missing or its sha256 changed
-  input_changed        a read's stored partition rows no longer hash to the pinned sha256
-  recompute_disagreed  ``recompute.status(...)["state"] == "disagreed"``
-  capture_missing      the capture file is gone
-  capture_changed      the capture file's sha256 changed
-  source_not_approved  an outside capture's bytes are not approved under the claim's locator
-                       (a sourced claim recorded before source approval existed)
-  value_changed        the rerun produced a different value; ``check_claim`` keeps
-                       reporting it while the latest rerun of the unchanged script on
-                       unchanged inputs was not identical
-  script_failed        the rerun exited non-zero or wrote no valid result (reported by
-                       ``check_claim`` on the same terms as value_changed)
-  unstated_constant, input_not_gated, script_not_checkable
-                       the intact pinned script breaks the script-constant rule below (a
-                       computed claim recorded before that rule existed); one finding per
-                       item, carrying ``script_line``, ``literal`` and ``value``
-``check_document`` also reports these findings for every claim a cited judgment depends
-on, transitively through ``depends_on``; the finding's ``subject`` is the dependency and
-its ``line`` the judgment's first use.
-Document finding reasons (``check_document``):
-  hand_typed_number          a number token outside markers that no sourced claim cited
-                             on the same line covers, or numbers out of the excerpt's order
-                             (one finding per offending line and kind); an ordered-list
-                             number is not counted when it is 1 or one more than the
-                             item before
-  value_altered              text next to a value marker changes the number a reader sees
-                             (``_value_problems``: sign, dash, bracket, digit, scale word,
-                             emphasis or anything but a plain space or closing punctuation;
-                             read across lines a chat window joins into one paragraph)
-  hidden_character           a character a reader cannot see, or a space other than U+0020
-                             (``_hidden``: Unicode Cc, Cf, Co, Cs, Cn, Zl, Zp, other Zs)
-  markup_in_statement        HTML, a character reference, a link, an image or a bracket
-                             outside a [[ ]] marker
-  reserved_heading           a line whose letters alone spell Receipts or Receipt
-  capture_not_split_rule     a jarvis:split/ claim whose capture is not the split's rule
-                             alone (recorded before captures were limited to the rule)
-  unreceipted_statement      a statement line with no marker
-  unknown_claim              a marker names a claim id that was never recorded
-  value_marker_not_computed  ``{{id}}`` names a sourced or judgment claim
-  judgment_unlabelled        a statement cites a judgment claim without ``JUDGMENT_LABEL``
-  grade_below_minimum        a computed claim's grade is below ``require`` (but not
-                             invalid or disputed, which report their own reasons)
-
-Refusal reasons for ``record_*`` and ``run_script`` (``kit.refusals.Refused.reason``,
-``subject`` = claim id where there is one):
-  invalid_claim_id, claim_exists, definition_missing, input_not_gated, unknown_read,
-  script_missing, script_failed, value_missing, invalid_value, invalid_option,
-  capture_missing, excerpt_not_in_capture, unsupported_locator, unknown_dependency,
-  unknown_claim, not_computed, build_refused, source_not_approved and
-  locator_not_approved (``record_sourced``: the outside capture is not an approved source,
-  or is approved only under another locator), source_changed (a read's registration
-  changed; ``record_computed`` and ``regenerate``), recompute_disagreed (the same program
-  was already disputed; ``record_computed``), unstated_constant and script_not_checkable
-  (``record_computed``, the script-constant rule below), text_value_not_in_data (a text
-  value that is not exactly a cell of the input rows), value_not_from_data (the script,
-  run again with every input emptied, exits cleanly with the same value; also
-  ``recompute.submit``). ``invalid_option`` also covers a nonzero tolerance without
-  ``decimals`` or wider than ``_tolerance_limit(decimals)`` (half a unit of the last shown
-  digit) and a unit or definition with hidden characters or HTML; an input name must
-  match ``_INPUT_NAME`` (``input_not_gated`` otherwise).
-
-Script-constant rule (``record_computed`` here, ``recompute.submit`` for the verifier):
-before a script runs, ``kit/script_constants.py`` reads its exact bytes (never running
-them) against the claim's definition. Every number in it must be trivial (0, 1 or 2) or
-written in the definition, so that the blind recompute and the receipt line see every
-assumption. The refusal's ``findings`` hold one finding per item: ``reason``, ``subject``
-(claim id), ``line`` (1-based, in the program as written: the wrapper lines of a chat
-program, ``calc_programs.HEADER``, are not counted), ``detail``, ``literal`` (the source
-text as written) and ``value``. Refusal reason, most serious first:
-  script_not_checkable  reflection or decoding code (``eval``, ``getattr``, ``__doc__``,
-                        ``base64`` ...): Jarvis cannot tell which numbers it uses
-  input_not_gated       a path written into the script, ``sys.argv`` other than [1] and
-                        [2], ``__file__``, path steps, the environment, network or
-                        process modules: a value from outside the gated inputs
-  unstated_constant     a number, a number in text or a named constant (``math.pi``) that
-                        is neither trivial nor in the definition
-A script that cannot be read as Python is ``script_failed``. Claims recorded before this
-rule are not refused on ``regenerate`` (their bytes are pinned); ``check_claim`` reports
-them instead, so they cannot reach a page silently.
-
-Storage: the module creates its own tables lazily (``CREATE TABLE IF NOT EXISTS`` on the
-journal connection) or immutable JSON under ``<state>/claims/``. Claims are never updated
-or deleted; regenerations are appended as their own records.
+Storage: tables created lazily on the journal, append-only by trigger; split captures
+under ``<state>/claims/captures``.
 """
 import ast
 from hashlib import sha256 as _sha256
@@ -207,7 +66,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import datasets, exploration, plain_words
+from . import datasets, exploration, plain_words, program_identity, script_constants
 from .refusals import Refused, finding  # noqa: F401  (Refused re-exported for callers)
 from .store import Journal, digest, encode, now
 
@@ -216,10 +75,13 @@ CLAIM_ID = r"[a-z][a-z_-]{0,63}"
 KINDS = ("computed", "sourced", "judgment")
 JUDGMENT_LABEL = "Judgment:"
 NUMBER_TOKEN = r"\d+(?:[.,]\d+)*"
-COMPUTED_GRADES = ("invalid", "disputed", "recorded", "regenerated", "confirmed")
+COMPUTED_GRADES = ("invalid", "disputed", "recorded", "regenerated", "recalculated", "signed")
 SOURCED_GRADES = ("invalid", "unapproved", "excerpt_matched")
 JUDGMENT_GRADES = ("judgment",)
-MINIMUM_GRADES = ("recorded", "regenerated", "confirmed")
+MINIMUM_GRADES = ("recorded", "regenerated", "recalculated", "signed")
+# The surfaces that call this module, and who a call through each is recorded as. The
+# review page records a person's decision through the sign-off module, never through here.
+CHANNELS = {"chat": "assistant", "command_line": "command_line"}
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS claim_receipts (
@@ -244,7 +106,26 @@ _CITE_MARKER = re.compile(r"\[\[([^\[\]]*)\]\]")
 _ANY_MARKER = re.compile(r"\{\{([^{}]*)\}\}|\[\[([^\[\]]*)\]\]")
 _SPLIT_LOCATOR = re.compile(r"jarvis:split/(.+)", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
+_INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _STDERR_TAIL = 2000
+
+
+# ---------------------------------------------------------------- who and how
+
+def who(channel):
+    """``{"by", "channel"}`` for a call that came in on ``channel`` (a key of ``CHANNELS``).
+    Raises ``Refused("invalid_option")`` for anything else, ``review_page`` included."""
+    if channel not in CHANNELS:
+        raise Refused("invalid_option", f"channel must be one of {', '.join(CHANNELS)}.")
+    return {"by": CHANNELS[channel], "channel": channel}
+
+
+def recorded_by(record):
+    """``by`` and ``channel`` of a stored record (a claim, an approval, a second calculation).
+    A record made before channels were kept reads as the assistant's, with no channel."""
+    if record.get("channel") in CHANNELS:
+        return {"by": CHANNELS[record["channel"]], "channel": record["channel"]}
+    return {"by": "assistant", "channel": None, "recorded_before_channels": True}
 
 
 # ---------------------------------------------------------------- storage helpers
@@ -298,6 +179,18 @@ def _check_new_id(state, claim_id):
         raise Refused("claim_exists", f"Claim already recorded: {claim_id}.", subject=claim_id)
 
 
+def _split_record(state, dataset_id):
+    if not (Path(state) / "journal.sqlite3").exists():
+        return None
+    db = Journal.reader(state)
+    try:
+        return datasets.split_record(db, dataset_id)
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        db.db.close()
+
+
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -308,6 +201,15 @@ def _is_value(value):
 
 def _sha_file(path):
     return _sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _intact_bytes(path, sha256):
+    """The bytes at ``path`` when they still hash to ``sha256``; otherwise None."""
+    try:
+        code = Path(path).read_bytes()
+    except (OSError, TypeError):
+        return None
+    return code if _sha256(code).hexdigest() == sha256 else None
 
 
 def _collapse(text):
@@ -324,78 +226,9 @@ def _tokens(text):
     return _TOKEN_RE.findall(_normalise(text))
 
 
-class _Canonical(ast.NodeTransformer):
-    """Docstrings dropped and every identifier alpha-renamed in order of first appearance."""
-
-    def __init__(self):
-        self.names = {}
-
-    def _name(self, name):
-        if name is None:
-            return None
-        return self.names.setdefault(name, f"_v{len(self.names)}")
-
-    def _strip_docstring(self, node):
-        body = getattr(node, "body", None)
-        if (isinstance(body, list) and body and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str)):
-            node.body = body[1:] or [ast.Pass()]
-
-    def generic_visit(self, node):
-        self._strip_docstring(node)
-        return super().generic_visit(node)
-
-    def visit_Name(self, node):
-        node.id = self._name(node.id)
-        return node
-
-    def visit_arg(self, node):
-        node.arg = self._name(node.arg)
-        node.annotation = None
-        return self.generic_visit(node)
-
-    def _named(self, node):
-        node.name = self._name(node.name)
-        return self.generic_visit(node)
-
-    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _named
-
-    def visit_alias(self, node):
-        if node.asname is not None:
-            node.asname = self._name(node.asname)
-        elif "." not in node.name:
-            self._name(node.name)
-        return node
-
-    def visit_Global(self, node):
-        node.names = [self._name(name) for name in node.names]
-        return node
-
-    visit_Nonlocal = visit_Global
-
-    def visit_ExceptHandler(self, node):
-        node.name = self._name(node.name)
-        return self.generic_visit(node)
-
-
 def program_sha256(code):
-    """sha256 of a script's canonical program form, or None if it is not valid Python.
-
-    The canonical form is the syntax tree without comments, layout, docstrings or
-    annotations on arguments, with every identifier (variables, functions, classes,
-    arguments, import aliases) renamed in order of first appearance. Two scripts that
-    differ only in those respects have the same ``program_sha256``. Attribute names,
-    keyword-argument names and constants are kept. Used for the blind recompute's reuse
-    check and to stop a disputed script being recorded again under a new claim id.
-    """
-    if isinstance(code, str):
-        code = code.encode("utf-8")
-    try:
-        tree = ast.parse(code)
-        tree = _Canonical().visit(tree)
-        return _sha256(ast.dump(tree, annotate_fields=False, include_attributes=False).encode()).hexdigest()
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None
+    """The form of a program with no result label (``program_identity.form``)."""
+    return program_identity.form(code)
 
 
 # ---------------------------------------------------------------- script runner
@@ -434,19 +267,14 @@ def _tail(path):
     return text.strip()
 
 
-def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, screen=None):
+def run_script(script, inputs, *, extra=None, timeout=60, with_program=False):
     """Run a script under the contract in the module docstring.
 
     ``script`` is a path; ``inputs`` maps input names to row lists; ``extra`` is merged
     into ``request.json`` (``kit/recompute.py`` passes ``{"claim_id": ...}``).
 
     Returns ``{"script_sha256": str, "values": {key: value, ...}}``; with
-    ``with_program=True`` also ``"code"`` (the exact bytes that ran, for ``program_form``) and
-    ``"program_sha256"`` (``program_sha256`` of the exact bytes
-    that ran, or None).
-    ``screen``, when given, is called with the exact bytes that will run, after they are
-    read and hashed and before anything is written or executed; a ``Refused`` it raises
-    passes through unchanged and nothing runs.
+    ``with_program=True`` also ``"code"``, the exact bytes that ran.
     Raises ``Refused("script_missing")`` if the path is not a file and
     ``Refused("script_failed")`` on a non-zero exit, timeout, missing or malformed
     ``result.json``, or a value that is not a finite number or a string.
@@ -464,8 +292,6 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, sc
     except OSError:
         raise Refused("script_missing", "The script could not be read.") from None
     script_sha256 = _sha256(code).hexdigest()
-    if screen is not None:
-        screen(code)
     request = dict(extra or {})
     request["inputs"] = inputs  # extra can never replace the gated inputs
     request_bytes = encode(request).encode("utf-8")
@@ -531,159 +357,41 @@ def run_script(script, inputs, *, extra=None, timeout=60, with_program=False, sc
                 except UnicodeEncodeError:  # a lone surrogate would break every later write of the value
                     raise Refused("script_failed", f"Value {key!r} is not valid text.") from None
         if with_program:
-            return {"script_sha256": script_sha256, "program_sha256": program_sha256(code), "code": code,
-                    "values": values}
+            return {"script_sha256": script_sha256, "code": code, "values": values}
         return {"script_sha256": script_sha256, "values": values}
     finally:
         shutil.rmtree(directory, ignore_errors=True)
-
-
-# ---------------------------------------------------------------- script constants
-
-_CONSTANT_REASONS = {"number": "unstated_constant", "string_digits": "unstated_constant",
-                     "named_constant": "unstated_constant", "compared_text": "unstated_constant",
-                     "outside_source": "input_not_gated", "dynamic": "script_not_checkable"}
-# Detail per kind. ``literal`` is the source as written; for a worked-out value it is the
-# expression the value came from (``-window`` for -8), so it is named as such.
-_CONSTANT_DETAILS = {
-    "number": "The calculation uses the number {value}{source} but the definition does not say so.",
-    "string_digits": "The calculation uses the number {value}{source} but the definition does not say so.",
-    "named_constant": "The calculation uses the named number {value}{source} but the definition does not say so.",
-    "compared_text": "The calculation compares the data with the word {value!r}{source} but the definition does "
-                     "not use that word.",
-    "outside_source": "The calculation reads from outside its inputs ({literal}).",
-    "dynamic": "The calculation builds values at run time ({literal}), so Jarvis cannot tell which numbers it "
-               "uses.",
-}
-
-
-def _constant_detail(item, literal):
-    if literal.strip() == str(item["value"]).strip():
-        source = ""
-    elif item["kind"] == "compared_text" or _TOKEN_RE.fullmatch(literal.strip().lstrip("-+")):
-        source = f" (written {literal})"
-    else:
-        source = f" (worked out from {literal})"
-    return _CONSTANT_DETAILS[item["kind"]].format(value=item["value"], literal=literal, source=source)
-
-
-def constant_findings(code, definition, subject=None):
-    """Findings for the script-constant rule (module docstring) on script bytes or text.
-
-    One finding per item of ``script_constants.unstated_constants``; ``line`` counts lines
-    of the program as written (a chat program's wrapper header is not counted). Raises
-    ``ValueError`` when the script cannot be read as Python.
-    """
-    from . import calc_programs, script_constants
-    items = script_constants.unstated_constants(code, definition)
-    header = calc_programs.HEADER if isinstance(code, str) else calc_programs.HEADER.encode("utf-8")
-    offset = calc_programs.HEADER.count("\n") if code.startswith(header) else 0
-    found = []
-    for item in items:
-        reason = _CONSTANT_REASONS[item["kind"]]
-        literal = _one_line(item["literal"])[:120]
-        found.append({**finding(reason, subject, _constant_detail(item, literal), max(item["line"] - offset, 1)),
-                      "literal": item["literal"], "value": item["value"], "kind": item["kind"]})
-    return found
-
-
-def refuse_unstated_constants(code, definition, subject=None):
-    """Raise ``Refused`` when script bytes break the script-constant rule; return None otherwise."""
-    try:
-        found = constant_findings(code, definition, subject)
-    except ValueError:
-        raise Refused("script_failed", "The script is not valid Python, or is too deeply nested to check.",
-                      subject=subject) from None
-    reasons = {item["reason"] for item in found}
-    if "script_not_checkable" in reasons:
-        raise Refused("script_not_checkable", "The script builds values at run time, so Jarvis cannot tell which "
-                      "numbers it uses.", subject=subject, findings=found)
-    if "input_not_gated" in reasons:
-        raise Refused("input_not_gated", "The script reads from outside its gated inputs.", subject=subject,
-                      findings=found)
-    if found:
-        numbers = list(dict.fromkeys(str(item["value"]) for item in found if item["kind"] != "compared_text"))
-        words = list(dict.fromkeys(repr(item["value"]) for item in found if item["kind"] == "compared_text"))
-        parts = ([("numbers" if len(numbers) > 1 else "the number") + " " + ", ".join(numbers)] if numbers else []) \
-            + ([("the words" if len(words) > 1 else "the word") + " " + ", ".join(words)] if words else [])
-        raise Refused("unstated_constant", "The script uses " + " and ".join(parts) + ", which its definition "
-                      "does not state.", subject=subject, findings=found)
-
-
-def _pinned_constant_findings(record):
-    """Script-constant findings for a computed claim's intact pinned script (a claim recorded
-    before the rule); [] when the script is missing or changed (integrity reports that)."""
-    try:
-        code = Path(record["script_path"]).read_bytes()
-    except OSError:
-        return []
-    if _sha256(code).hexdigest() != record["script_sha256"]:
-        return []
-    claim_id = record["claim_id"]
-    try:
-        found = constant_findings(code, record["definition"], claim_id)
-    except ValueError:
-        return [finding("script_not_checkable", claim_id, "The pinned script could not be read as Python.")]
-    # Claim findings carry the page line; the script line moves to its own key.
-    return [{**item, "script_line": item["line"], "line": None} for item in found]
 
 
 # ---------------------------------------------------------------- recording
 
 
 def record_computed(state, claim_id, *, script, inputs, definition, value_key=None, decimals=None,
-                    unit=None, tolerance=0):
+                    unit=None, tolerance=0, channel="command_line"):
     """Run ``script`` on journaled reads and record a computed claim.
 
     ``inputs`` maps an input name to ``{"read_id": str}`` (a read journaled by
-    ``exploration.read_partition``). Any other spec, such as ``{"path": ...}``, is refused
-    with ``input_not_gated``: data that did not come through a recorded split partition can
-    never back a claim. Jarvis feeds the script ``exploration.read_rows`` for each read.
-    ``value_key`` (default ``claim_id``) selects the value from the script's ``values``.
-    ``decimals`` (None or int 0-12) controls display only. ``tolerance`` (finite number
-    >= 0) is the absolute tolerance the blind recompute uses; it is never refused, but the
-    receipt line states it whenever it is not zero. ``unit`` is optional text shown in the
-    receipt.
+    ``exploration.read_partition``); anything else is ``input_not_gated``. ``value_key``
+    (default ``claim_id``) selects the value. ``decimals`` (None or 0-12) is display only.
+    ``tolerance`` is the absolute tolerance of the second calculation: nonzero only with
+    ``decimals`` and at most half a unit of the last decimal shown. ``unit`` is optional
+    single-line text of at most 40 characters. ``channel`` is the surface the call came in
+    on (``who``); the chat tools pass ``chat``.
 
-    Further gates:
-      * unstated_constant, input_not_gated, script_not_checkable, script_failed: the
-        script-constant rule in the module docstring, applied to the exact bytes before
-        they run, against ``definition``.
-      * source_changed: for each read whose dataset is in the default catalog
-        (``dataset_proposals.catalog(state)``), the dataset's current metadata must still
-        equal the source of the split the read was taken under. Stated limit: a dataset
-        absent from the default catalog (for example one only ever passed to exploration
-        as an explicit ``catalog``) cannot be checked and is let through.
-      * invalid_option: a numeric value may not appear in the definition or the unit as
-        a whole number token (after the document normalisation), neither as recorded
-        (``str(value)``) nor as displayed (with ``decimals``); the author must reword.
-        This occasionally refuses an honest definition whose parameter equals the value.
-      * recompute_disagreed: refused when a recorded computed claim with the same program
-        (same ``script_sha256`` or same ``program_form``, whatever its size and result
-        label) and the same input partitions (partition id and sha256, whatever the input
-        names) has a disagreeing blind recompute (``_refuse_disputed_twin``).
-      * script_not_checkable: also when ``program_form`` is None (nested too deeply).
+    Refusals: invalid_claim_id, claim_exists, definition_missing, invalid_option,
+    input_not_gated, unknown_read, source_changed (a read's dataset registration changed
+    since its split), script_missing, script_failed, value_missing, invalid_value,
+    text_value_not_in_data (a text value that is not exactly a cell of the input rows) and
+    recompute_disagreed (these exact script bytes on these partitions were already
+    disputed under another claim).
 
-    Returns (and stores) the claim::
-
-        {"claim_id": str, "kind": "computed", "definition": str,
-         "script_path": str,            # absolute path of the script as given
-         "script_sha256": str,          # of the bytes that ran
-         "program_sha256": str | None,  # program_sha256() of the bytes that ran (kept for
-                                        # kit/source_approvals.py; not used for copy checks)
-         "program_identity": {"sha256": str, "size": int, "version": int, "python": str},
-                                        # program_form() of the bytes that ran
-         "inputs": {name: {"read_id": str, "dataset_id": str, "role": str,
-                           "partition_id": str, "sha256": str}, ...},
-         "value_key": str, "value": number | str,
-         "decimals": int | None, "unit": str | None, "tolerance": number,
-         "recorded_at": str, "receipt_sha256": str}
-
-    ``receipt_sha256`` is a digest of every other field. Raises ``Refused`` with
-    invalid_claim_id, claim_exists, definition_missing, input_not_gated, unknown_read,
-    source_changed, script_missing, script_failed, unstated_constant, script_not_checkable,
-    value_missing, invalid_value, invalid_option or recompute_disagreed.
+    Returns (and stores) the claim: ``claim_id``, ``kind``, ``definition``, ``script_path``,
+    ``script_sha256``, ``program_sha256`` and ``program_form`` (``program_identity.form``
+    without and with the result label), ``inputs`` ({name: {read_id, dataset_id, role,
+    partition_id, sha256}}), ``value_key``, ``value``, ``decimals``, ``unit``,
+    ``tolerance``, ``by``, ``channel``, ``recorded_at`` and ``receipt_sha256``.
     """
+    caller = who(channel)
     _check_new_id(state, claim_id)
     if not isinstance(definition, str) or not definition.strip():
         raise Refused("definition_missing", "A computed claim needs a plain-language definition.",
@@ -699,11 +407,6 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
                              or len(unit) > 40):
         raise Refused("invalid_option", "unit must be None or nonempty single-line text of at most 40 characters.",
                       subject=claim_id)
-    for field, text in (("definition", definition), ("unit", unit or "")):
-        problems = text_problems(text, brackets=False)  # brackets are escaped on the receipt line
-        if problems:
-            raise Refused("invalid_option", f"The {field} holds hidden characters or markup that would change how "
-                          f"the receipt reads: {problems[0][1]}", subject=claim_id)
     if not _is_number(tolerance) or tolerance < 0:
         raise Refused("invalid_option", "tolerance must be a finite number >= 0.", subject=claim_id)
     if tolerance and (decimals is None or tolerance > _tolerance_limit(decimals)):
@@ -735,8 +438,7 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
                         "partition_id": read["partition_id"], "sha256": read["sha256"]}
     _require_current_sources(state, pinned, claim_id)
     try:
-        ran = run_script(script, rows, with_program=True,
-                         screen=lambda code: refuse_unstated_constants(code, definition, claim_id))
+        ran = run_script(script, rows, with_program=True)
     except Refused as error:
         raise Refused(error.reason, str(error), subject=claim_id, findings=error.findings) from None
     values = ran["values"]
@@ -748,30 +450,18 @@ def record_computed(state, claim_id, *, script, inputs, definition, value_key=No
                       subject=claim_id)
     if isinstance(value, str) and decimals is not None:
         raise Refused("invalid_option", "decimals applies to numeric values only.", subject=claim_id)
-    if isinstance(value, str) and not _text_in_rows(value, rows):
+    if isinstance(value, str) and not any(value == cell for table in rows.values() for row in table
+                                          for cell in row.values()):
         raise Refused("text_value_not_in_data", "A calculated text value must be a label that occurs, exactly, as "
                       "a cell of the input rows (a ticker, a date, a category).", subject=claim_id)
-    refuse_value_without_data(script, rows, value_key, value, claim_id, sha256=ran["script_sha256"])
-    if _is_number(value):
-        shown = {str(value), _format_value({"value": value, "decimals": decimals})}
-        for field, text in (("definition", definition), ("unit", unit or "")):
-            if shown & set(_tokens(text)):
-                raise Refused("invalid_option", f"The {field} contains the claim's own value, which would "
-                              "unblind the recompute. Reword it without the number.", subject=claim_id)
-    form = program_form(ran["code"], value_key)
-    if form is None:
-        raise Refused("script_not_checkable", "Jarvis cannot work out the form of this program (it is nested too "
-                      "deeply), so it cannot check it against disputed calculations.", subject=claim_id)
-    _refuse_disputed_twin(state, claim_id, ran, pinned, form)
+    _refuse_disputed_twin(state, claim_id, ran["script_sha256"], pinned)
     record = {"claim_id": claim_id, "kind": "computed", "definition": definition,
               "script_path": str(Path(script).absolute()), "script_sha256": ran["script_sha256"],
-              "program_sha256": ran["program_sha256"], "program_identity": form,
+              "program_sha256": program_identity.form(ran["code"]),
+              "program_form": program_identity.form(ran["code"], value_key),
               "inputs": pinned, "value_key": value_key, "value": value, "decimals": decimals,
-              "unit": unit, "tolerance": tolerance, "recorded_at": now()}
+              "unit": unit, "tolerance": tolerance, **caller, "recorded_at": now()}
     return _insert_claim(state, _seal(record))
-
-
-_INPUT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
 def _tolerance_limit(decimals):
@@ -779,29 +469,15 @@ def _tolerance_limit(decimals):
     return 0.5 * 10 ** (-decimals)
 
 
-def _text_in_rows(value, rows):
-    return any(value == cell for table in rows.values() for row in table for cell in row.values())
-
-
-def refuse_value_without_data(script, rows, value_key, value, subject, *, extra=None, sha256=None):
-    """Refuse ``value_not_from_data`` when the script, run once more on the same inputs with
-    every row removed, still exits cleanly and returns the same value under ``value_key``.
-
-    An honest count returns 0 and an honest mean fails on no rows, so neither is refused,
-    unless the honest value is itself what an empty input gives (a count of zero). A script
-    that checks for empty input and answers differently is not caught. ``sha256``, when
-    given, must match the bytes that run again (a script swapped in between is refused
-    with script_failed)."""
-    empty = {name: [] for name in rows}
+def same_without_data(script, rows, value_key, value, *, extra=None):
+    """True when ``script``, run once more with every input row removed, exits cleanly and
+    gives ``value`` again under ``value_key``: the value need not come from the data. A
+    true count of zero does this too, so it is only ever a note."""
     try:
-        again = run_script(script, empty, extra=extra)
+        again = run_script(script, {name: [] for name in rows}, extra=extra)
     except Refused:
-        return  # failing on no data is what a calculation from the data does
-    if sha256 is not None and again["script_sha256"] != sha256:
-        raise Refused("script_failed", "The script changed while it was being checked.", subject=subject)
-    if value_key in again["values"] and encode(again["values"][value_key]) == encode(value):
-        raise Refused("value_not_from_data", "The calculation gives the same value with every row of its input "
-                      "removed, so the value does not come from the data.", subject=subject)
+        return False
+    return value_key in again["values"] and encode(again["values"][value_key]) == encode(value)
 
 
 def _require_current_sources(state, pinned, claim_id):
@@ -813,15 +489,7 @@ def _require_current_sources(state, pinned, claim_id):
         entry = catalog.get(item["dataset_id"])
         if entry is None:
             continue  # not checkable: the dataset is not in the default catalog
-        record = None
-        if (Path(state) / "journal.sqlite3").exists():
-            db = Journal.reader(state)
-            try:
-                record = datasets.split_record(db, item["dataset_id"])
-            except sqlite3.OperationalError:
-                record = None
-            finally:
-                db.db.close()
+        record = _split_record(state, item["dataset_id"])
         if record is None or record["source"] != datasets.metadata(item["dataset_id"], entry):
             raise Refused("source_changed", f"Input {name!r}: the registration of {item['dataset_id']} changed "
                           "after this read's split was recorded.", subject=claim_id)
@@ -831,114 +499,25 @@ def _partitions(pinned):
     return sorted((item["partition_id"], item["sha256"]) for item in pinned.values())
 
 
-_PYTHON = f"{sys.version_info[0]}.{sys.version_info[1]}"
-_LABEL = "jarvis-result-label"
-
-
-def program_form(code, value_key):
-    """The form of a calculation for the copy checks: ``kit.program_identity.identity`` of
-    ``code`` after every text constant equal to the program's own result label
-    (``value_key``, or the claim ID for a second calculation) is replaced by one
-    placeholder, because the label a result is written under cannot change it. Returns
-    ``{"sha256", "size", "version", "python"}`` or None when the program cannot be
-    compared (not Python, nested too deeply). A digest is comparable only with one of the
-    same ``version`` (``program_identity.VERSION``) on the same Python minor version."""
-    from . import program_identity
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError, OverflowError):
-        return None
-    if isinstance(value_key, str) and any(isinstance(node, ast.Constant) and type(node.value) is str
-                                          and node.value == value_key for node in ast.walk(tree)):
-        class _Label(ast.NodeTransformer):
-            def visit_Constant(self, node):
-                if type(node.value) is str and node.value == value_key:
-                    return ast.copy_location(ast.Constant(_LABEL), node)
-                return node
-        try:
-            code = ast.unparse(_Label().visit(tree))
-        except (RecursionError, ValueError, MemoryError):
-            return None
-    found = program_identity.identity(code)
-    if found is None:
-        return None
-    return {"sha256": found["sha256"], "size": found["size"], "version": program_identity.VERSION,
-            "python": _PYTHON}
-
-
-def has_dead_code(code):
-    """True when ``code`` holds statements its canonical form removes (an unused name, an
-    unreachable branch, a bare constant, a docstring inside the calculation): the program
-    as written is larger than the calculation it performs. Plumbing that only reads the
-    request or writes the result, imports and a module docstring are not counted."""
-    from . import program_identity
-    found = program_identity.identity(code)
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError, OverflowError):
-        return False
-    if found is None:
-        return False
-    program_identity._unwrap(tree)
-    if (tree.body and isinstance(tree.body[0], ast.Expr) and isinstance(tree.body[0].value, ast.Constant)
-            and isinstance(tree.body[0].value.value, str)):
-        tree.body = tree.body[1:]
-    return program_identity._size(tree) > found["size"]
-
-
-def pinned_form(record):
-    """The program form pinned on a computed claim when it was made by this version on this
-    Python; otherwise worked out again from the script file while its bytes still match
-    the pinned sha256. None when the file is gone or changed and no usable form is pinned
-    (the claim is then already invalid, ``script_changed``)."""
-    form = record.get("program_identity")
-    if isinstance(form, dict):
-        from . import program_identity
-        if form.get("version") == program_identity.VERSION and form.get("python") == _PYTHON:
-            return form
-    try:
-        code = Path(record["script_path"]).read_bytes()
-    except OSError:
-        return None
-    if _sha256(code).hexdigest() != record["script_sha256"]:
-        return None
-    return program_form(code, record["value_key"])
-
-
-def _stored_program(record):
-    if record.get("program_sha256"):
-        return record["program_sha256"]
-    try:
-        code = Path(record["script_path"]).read_bytes()
-    except OSError:
-        return None
-    return program_sha256(code) if _sha256(code).hexdigest() == record["script_sha256"] else None
-
-
-def _refuse_disputed_twin(state, claim_id, ran, pinned, form):
-    """Refuse recompute_disagreed when the same calculation on the same partitions already
-    backs a claim whose blind recompute disagreed, whatever its size and result label.
-
-    Same means the same script bytes, or the same program form (``program_form``; the
-    result label is not part of it, so the value key need not match). When the disputed
-    claim's form cannot be worked out (its script is gone, and its pinned form was made by
-    another version or Python), its old ``program_sha256`` is compared instead when it has
-    one; that digest is coarser (it also matches ``len(x)`` against ``sum(x)``), which can
-    only refuse more."""
+def _refuse_disputed_twin(state, claim_id, script_sha256, pinned):
+    """Refuse recompute_disagreed when these exact script bytes on these partitions already back a
+    disputed claim. A program of the same form is a note instead (``same_form_as_disputed``)."""
     from . import recompute
     for other in claims(state):
-        if other["kind"] != "computed" or _partitions(other["inputs"]) != _partitions(pinned):
-            continue
-        same = other["script_sha256"] == ran["script_sha256"]
-        if not same:
-            theirs = pinned_form(other)
-            if theirs is not None:
-                same = theirs["sha256"] == form["sha256"]
-            elif other.get("program_sha256") and ran.get("program_sha256"):
-                same = other["program_sha256"] == ran["program_sha256"]
-        if same and recompute.status(state, other["claim_id"])["state"] == "disagreed":
+        if (other["kind"] == "computed" and other["script_sha256"] == script_sha256
+                and _partitions(other["inputs"]) == _partitions(pinned)
+                and recompute.status(state, other["claim_id"])["state"] == "disagreed"):
             raise Refused("recompute_disagreed", f"The same script on the same inputs was disputed as "
                           f"{other['claim_id']}; fix the script instead of recording it again.", subject=claim_id)
+
+
+def form_of(record):
+    """The result-label form of a computed claim's program: stored, or worked out from the
+    script while its bytes still match. None when neither is possible."""
+    if record.get("program_form"):
+        return record["program_form"]
+    code = _intact_bytes(record.get("script_path"), record["script_sha256"])
+    return program_identity.form(code, record["value_key"]) if code is not None else None
 
 
 def _is_catalog_dataset(state, data):
@@ -954,10 +533,9 @@ def _word_char(char):
 
 
 def _occurs_on_boundaries(excerpt, text):
-    """True when ``excerpt`` occurs in ``text`` at a place that starts and ends on word
-    boundaries: it neither starts nor ends inside a run of letters and digits (so "31"
-    does not match inside "2031", nor "1234" inside "a1234b"), and neither starts nor ends
-    strictly inside a number token of ``text`` (so "05" does not match inside "0.05")."""
+    """True when ``excerpt`` occurs in ``text`` starting and ending on word boundaries: not
+    inside a run of letters and digits (``31`` is not in ``2031``) and not strictly inside
+    a number token (``05`` is not in ``0.05``)."""
     spans = [match.span() for match in _TOKEN_RE.finditer(text)]
     start = text.find(excerpt)
     while start != -1:
@@ -971,49 +549,27 @@ def _occurs_on_boundaries(excerpt, text):
 
 
 def split_capture(record):
-    """The bytes Jarvis writes as the capture of a ``jarvis:split/<id>`` claim: the split's
-    own rule and nothing else (``kit.store.encode`` of ``record["rule"]``). Hashes, row
-    counts and the dataset's source and version text are left out: they are not the rule,
-    and the source and version are text the assistant typed when it proposed the data."""
+    """The capture Jarvis writes for ``jarvis:split/<id>``: the split's rule only
+    (``kit.store.encode`` of ``record["rule"]``), never its hashes, counts or proposal text."""
     return encode(record["rule"]).encode("utf-8")
 
 
 def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
     """Record a sourced claim backed by a capture on disk.
 
-    ``locator`` is a nonempty string saying where the source came from. For an outside
-    source ``capture`` is the path of the captured copy; its bytes are hashed and decoded
-    as UTF-8. For ``locator == "jarvis:split/<dataset_id>"`` the capture is omitted and
-    Jarvis writes the recorded split's rule (``split_capture``) under the state directory
-    as the capture. Other ``jarvis:`` locators raise ``unsupported_locator``.
+    For ``locator == "jarvis:split/<dataset_id>"`` the capture is omitted and Jarvis writes
+    the split's rule (``split_capture``) under the state directory; other ``jarvis:``
+    locators are ``unsupported_locator``. Otherwise ``capture`` is the path of a saved copy
+    whose bytes must be an approved source under ``locator`` (equal, or plus a ``#``
+    fragment; ``source_approvals.approval_for``).
 
-    ``excerpt`` must occur in the capture text after collapsing every run of whitespace to
-    a single space on both sides (case-sensitive), at a place that starts and ends on word
-    boundaries (``_occurs_on_boundaries``: not inside a run of letters and digits, not
-    inside a number token, so "31" does not match inside "2031"); otherwise
-    excerpt_not_in_capture. No network access is used. The capture Jarvis writes for a
-    split is the split's rule only (``split_capture``).
+    ``excerpt`` must occur in the capture, whitespace runs collapsed and case kept, on word
+    boundaries (``_occurs_on_boundaries``). Refusals: invalid_claim_id, claim_exists,
+    invalid_option, unsupported_locator, capture_missing, input_not_gated (the capture is a
+    catalogued dataset), excerpt_not_in_capture, source_not_approved, locator_not_approved.
 
-    An outside capture whose bytes (raw, or with line endings converted either way) equal
-    a dataset in the default catalog (``dataset_proposals.catalog(state)``) is refused with
-    input_not_gated: dataset values reach a page only through a computed claim on a gated
-    read.
-
-    An outside capture must be an approved source (``source_approvals.approve``): its
-    sha256 must be approved under ``locator`` (equal, or the approved locator plus a ``#``
-    fragment). Otherwise source_not_approved, or locator_not_approved when the bytes are
-    approved only under another locator. This is checked after the excerpt.
-
-    Returns (and stores)::
-
-        {"claim_id": str, "kind": "sourced", "locator": str,
-         "capture_path": str, "capture_sha256": str, "excerpt": str,
-         "recorded_at": str, "receipt_sha256": str}
-
-    Raises ``Refused`` with invalid_claim_id, claim_exists, capture_missing (no capture
-    given, the file does not exist, or the Jarvis record does not exist),
-    excerpt_not_in_capture (also for an empty excerpt), unsupported_locator,
-    input_not_gated, source_not_approved or locator_not_approved.
+    Returns (and stores) ``claim_id``, ``kind``, ``locator``, ``capture_path``,
+    ``capture_sha256``, ``excerpt``, ``recorded_at`` and ``receipt_sha256``.
     """
     _check_new_id(state, claim_id)
     if not isinstance(locator, str) or not locator.strip():
@@ -1025,15 +581,7 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
         if capture is not None:
             raise Refused("invalid_option", "Jarvis writes the capture for a jarvis:split locator; omit it.",
                           subject=claim_id)
-        record = None
-        if (Path(state) / "journal.sqlite3").exists():
-            db = Journal.reader(state)
-            try:
-                record = datasets.split_record(db, match.group(1))
-            except sqlite3.OperationalError:
-                record = None
-            finally:
-                db.db.close()
+        record = _split_record(state, match.group(1))
         if record is None:
             raise Refused("capture_missing", f"No recorded split for {match.group(1)!r}.", subject=claim_id)
         data = split_capture(record)
@@ -1087,13 +635,9 @@ def record_sourced(state, claim_id, *, locator, excerpt, capture=None):
 def record_judgment(state, claim_id, *, rationale, depends_on=()):
     """Record a judgment claim: the author's opinion, leaning on other claims by id.
 
-    Returns (and stores)::
-
-        {"claim_id": str, "kind": "judgment", "rationale": str,
-         "depends_on": [claim_id, ...], "recorded_at": str, "receipt_sha256": str}
-
-    Raises ``Refused`` with invalid_claim_id, claim_exists, invalid_option (empty
-    rationale) or unknown_dependency (a ``depends_on`` id that was never recorded).
+    Returns (and stores) ``claim_id``, ``kind``, ``rationale``, ``depends_on``,
+    ``recorded_at`` and ``receipt_sha256``. Refusals: invalid_claim_id, claim_exists,
+    invalid_option (empty rationale) and unknown_dependency.
     """
     _check_new_id(state, claim_id)
     if not isinstance(rationale, str) or not rationale.strip():
@@ -1124,57 +668,189 @@ def claims(state):
     return _query(state, "SELECT record FROM claim_receipts ORDER BY seq")
 
 
-def check_claim(state, claim_id):
-    """Re-check a claim without running any script; return a list of findings.
+# ---------------------------------------------------------------- standing
 
-    Computed: script_changed, input_changed, recompute_disagreed, and (while integrity
-    holds) value_changed or script_failed when the latest recorded rerun of the unchanged
-    script on unchanged inputs was not identical, and (while integrity holds)
-    unstated_constant / input_not_gated / script_not_checkable when the pinned script breaks
-    the script-constant rule (a claim recorded before it). Sourced:
-    capture_missing, capture_changed, or (capture intact) source_not_approved when an
-    outside capture is not approved under the claim's locator. Judgment: none. Each finding's ``subject`` is the
-    claim id. An intact, undisputed claim returns ``[]``. Raises
-    ``Refused("unknown_claim")``.
+
+def standing(state, claim_id):
+    """How far a claim can be trusted, live from disk and journal. Runs no script.
+
+    Returns::
+
+        {"claim_id": str, "kind": "computed" | "sourced" | "judgment",
+         "grade": str,                                    # module docstring
+         "facts": [{"fact": str, "by": str, "channel": str | None, ...}],
+         "notes": [{"note": str, ...}],                   # for a person to look at; never refuse
+         "problems": [{"reason": str, "subject": str, "line": None, "detail": str}]}
+
+    Fact codes: ``calculated`` (who sent the first calculation), ``rerun_identical``
+    (Jarvis reran it and got the same value), ``second_calculation_agreed`` (who sent it),
+    ``data_approved`` / ``data_not_approved`` (one per input dataset, with ``dataset_id``
+    and, when not approved, ``origin``), ``source_approved``, ``split_rule`` (Jarvis wrote
+    the capture from a recorded split) and ``signed``. A fact's ``label`` is a name the
+    caller typed, kept as typed and never vouched for.
+
+    Note codes: ``number_not_in_description``, ``word_not_in_description`` and
+    ``reads_outside_inputs`` (``kit/script_constants.py``; ``calculation`` says first or
+    second), ``same_form_as_first``, ``same_form_as_disputed`` (with ``claim_id``),
+    ``same_value_without_data`` (with ``calculation``), ``value_in_description`` (only once
+    the value is shown, so the note cannot be used to test a guess), ``bundled_example_data``
+    and ``split_rule_chosen_by_author``.
+
+    Problem reasons: computed script_changed, input_changed (grade invalid),
+    recompute_disagreed, value_changed, script_failed (grade disputed); sourced
+    capture_missing, capture_changed, capture_not_split_rule (grade invalid),
+    source_not_approved (grade unapproved). Raises ``Refused("unknown_claim")``.
     """
     record = claim(state, claim_id)
+    found = {"claim_id": claim_id, "kind": record["kind"], "grade": "judgment", "facts": [], "notes": [],
+             "problems": []}
     if record["kind"] == "computed":
-        integrity = _integrity(state, record)
-        if integrity:
-            return integrity + _disagreement(state, record)
-        return _disagreement(state, record) + _rerun_findings(record, state) + _pinned_constant_findings(record)
-    if record["kind"] == "sourced":
-        path = Path(record["capture_path"])
-        if not path.is_file():
-            return [finding("capture_missing", claim_id, "The capture file is gone.")]
-        try:
-            changed = _sha_file(path) != record["capture_sha256"]
-        except OSError:
-            return [finding("capture_missing", claim_id, "The capture file could not be read.")]
-        if changed:
-            return [finding("capture_changed", claim_id, "The capture file's sha256 changed.")]
-        split = _SPLIT_LOCATOR.fullmatch(record["locator"])
-        if split is not None and not _is_split_rule_capture(state, split.group(1), record["capture_sha256"]):
-            return [finding("capture_not_split_rule", claim_id, "The capture holds more of the split record than "
-                            "its rule; it was quoted before captures were limited to the rule.")]
-        if split is None and _source_approval(state, record) is None:
-            return [finding("source_not_approved", claim_id, "The capture is not a source the researcher approved "
-                            "under this locator; it was probably quoted before source approval existed.")]
+        found["grade"] = _computed_standing(state, record, found)
+    elif record["kind"] == "sourced":
+        found["grade"] = _sourced_standing(state, record, found)
+    return found
+
+
+def _computed_standing(state, record, found):
+    from . import recompute
+    claim_id, facts, notes, problems = record["claim_id"], found["facts"], found["notes"], found["problems"]
+    problems += _integrity(state, record)
+    invalid = bool(problems)
+    status = recompute.status(state, claim_id)
+    first = recompute.first_attempt(state, claim_id)
+    if status["state"] == "disagreed":
+        problems.append(finding("recompute_disagreed", claim_id, "A second calculation disagreed."))
+    if not invalid:
+        problems += _rerun_findings(record, state)
+    regenerated = not invalid and _regenerated(state, record)
+
+    facts.append({"fact": "calculated", **recorded_by(record), "script_sha256": record["script_sha256"]})
+    if regenerated:
+        facts.append({"fact": "rerun_identical", "by": "jarvis", "channel": None})
+    if status["state"] == "agreed":
+        facts.append({"fact": "second_calculation_agreed", **recorded_by(first),
+                      "script_sha256": first["script_sha256"], "label": first.get("submitted_by")})
+    facts += _data_facts(state, record, notes)
+
+    notes += _program_notes(_intact_bytes(record["script_path"], record["script_sha256"]), record, "first")
+    if first is not None:
+        notes += _program_notes(_intact_bytes(first.get("script_path"), first["script_sha256"]), record, "second")
+        if first.get("same_form") or first.get("identical_form"):
+            notes.append({"note": "same_form_as_first"})
+        notes += [{"note": "same_value_without_data", "calculation": which}
+                  for which in first.get("same_without_data", ())]
+    notes += [{"note": "same_form_as_disputed", "claim_id": other} for other in _disputed_twins(state, record)]
+    if (status["state"] != "pending" and _is_number(record["value"])  # never before the value is shown
+            and {str(record["value"]), _format_value(record)} & set(_tokens(record["definition"]
+                                                                            + " " + (record["unit"] or "")))):
+        notes.append({"note": "value_in_description"})
+
+    signature = _signature(state, record)
+    if signature is not None:
+        facts.append(signature)
+    if invalid:
+        return "invalid"
+    if problems:
+        return "disputed"
+    if not regenerated:
+        return "recorded"
+    if status["state"] != "agreed":
+        return "regenerated"
+    return "signed" if signature is not None else "recalculated"
+
+
+def _signature(state, record):
+    """The ``signed`` fact for a recalculated claim, or None.
+
+    The one place the sign-off module's decisions are read (phase 2: ``kit/signoff.py``).
+    Only a decision recorded on the review page, covering exactly what the claim shows now,
+    can be returned here. Until then nothing is signed."""
+    return None
+
+
+def _data_facts(state, record, notes):
+    from . import dataset_proposals
+    facts, bundled = [], False
+    for dataset_id in dict.fromkeys(item["dataset_id"] for item in record["inputs"].values()):
+        approved = dataset_proposals.approval(state, dataset_id)
+        if approved is not None:
+            facts.append({"fact": "data_approved", **recorded_by(approved), "dataset_id": dataset_id,
+                          "label": approved.get("reviewer")})
+        else:
+            origin = "bundled_example" if dataset_id in datasets.EXAMPLES else "operator_registry"
+            bundled = bundled or origin == "bundled_example"
+            facts.append({"fact": "data_not_approved", "by": "jarvis", "channel": None, "dataset_id": dataset_id,
+                          "origin": origin})
+    if bundled:
+        notes.append({"note": "bundled_example_data"})
+    return facts
+
+
+def _program_notes(code, record, which):
+    if code is None:
         return []
-    return []
+    from . import calc_programs
+    header = calc_programs.HEADER.encode("utf-8")
+    offset = calc_programs.HEADER.count("\n") if code.startswith(header) else 0
+    return [{**item, "calculation": which}
+            for item in script_constants.unstated(code, record["definition"], offset)]
 
 
-def _is_split_rule_capture(state, dataset_id, capture_sha256):
-    record = None
-    if (Path(state) / "journal.sqlite3").exists():
-        db = Journal.reader(state)
-        try:
-            record = datasets.split_record(db, dataset_id)
-        except sqlite3.OperationalError:
-            record = None
-        finally:
-            db.db.close()
-    return record is not None and _sha256(split_capture(record)).hexdigest() == capture_sha256
+def _disputed_twins(state, record):
+    """Other claims on the same partitions, already disputed, whose program has the same form."""
+    from . import recompute
+    mine = form_of(record)
+    if mine is None:
+        return []
+    return [other["claim_id"] for other in claims(state)
+            if other["kind"] == "computed" and other["claim_id"] != record["claim_id"]
+            and _partitions(other["inputs"]) == _partitions(record["inputs"])
+            and form_of(other) == mine and recompute.status(state, other["claim_id"])["state"] == "disagreed"]
+
+
+def _sourced_standing(state, record, found):
+    claim_id, problems = record["claim_id"], found["problems"]
+    path = Path(record["capture_path"])
+    split = _SPLIT_LOCATOR.fullmatch(record["locator"])
+    try:
+        changed = path.is_file() and _sha_file(path) != record["capture_sha256"]
+        missing = not path.is_file()
+    except OSError:
+        changed, missing = False, True
+    if missing:
+        problems.append(finding("capture_missing", claim_id, "The capture file is gone."))
+    elif changed:
+        problems.append(finding("capture_changed", claim_id, "The capture file's sha256 changed."))
+    elif split is not None:
+        rule = _split_record(state, split.group(1))
+        if rule is None or _sha256(split_capture(rule)).hexdigest() != record["capture_sha256"]:
+            problems.append(finding("capture_not_split_rule", claim_id, "The capture holds more of the split record "
+                                    "than its rule; it was quoted before captures were limited to the rule."))
+    if split is not None:
+        found["facts"].append({"fact": "split_rule", "by": "jarvis", "channel": None})
+        found["notes"].append({"note": "split_rule_chosen_by_author"})
+    else:
+        approved = _source_approval(state, record)
+        if approved is not None:
+            found["facts"].append({"fact": "source_approved", **recorded_by(approved),
+                                   "label": approved.get("reviewer")})
+        elif not problems:
+            problems.append(finding("source_not_approved", claim_id, "The capture is not a source the researcher "
+                                    "approved under this locator; it was probably quoted before source approval "
+                                    "existed."))
+    if problems and problems[0]["reason"] != "source_not_approved":
+        return "invalid"
+    return "unapproved" if problems else "excerpt_matched"
+
+
+def check_claim(state, claim_id):
+    """The problems of a claim (``standing(...)["problems"]``): ``[]`` for an intact claim."""
+    return standing(state, claim_id)["problems"]
+
+
+def grade(state, claim_id):
+    """The claim's current grade (``standing(...)["grade"]``). Raises ``Refused("unknown_claim")``."""
+    return standing(state, claim_id)["grade"]
 
 
 def _source_approval(state, record):
@@ -1182,25 +858,11 @@ def _source_approval(state, record):
     return source_approvals.approval_for(state, record["capture_sha256"], record["locator"])[0]
 
 
-def _sourced_grade(problems):
-    reasons = {item["reason"] for item in problems}
-    if reasons & {"capture_missing", "capture_changed"}:
-        return "invalid"
-    if "capture_not_split_rule" in reasons:
-        return "invalid"
-    return "unapproved" if reasons else "excerpt_matched"
-
-
 def _integrity(state, record):
     """script_changed / input_changed findings for a computed claim, live from disk and journal."""
     claim_id = record["claim_id"]
     found = []
-    script = Path(record["script_path"])
-    try:
-        intact = script.is_file() and _sha_file(script) == record["script_sha256"]
-    except OSError:
-        intact = False
-    if not intact:
+    if _intact_bytes(record["script_path"], record["script_sha256"]) is None:
         found.append(finding("script_changed", claim_id, "The script is missing or its sha256 changed."))
     db = Journal.reader(state) if (Path(state) / "journal.sqlite3").exists() else None
     try:
@@ -1216,13 +878,6 @@ def _integrity(state, record):
         if db is not None:
             db.db.close()
     return found
-
-
-def _disagreement(state, record):
-    from . import recompute
-    if recompute.status(state, record["claim_id"])["state"] == "disagreed":
-        return [finding("recompute_disagreed", record["claim_id"], "The blind recompute disagreed.")]
-    return []
 
 
 def _latest_rerun(state, record):
@@ -1255,20 +910,14 @@ def _regenerated(state, record):
 
 
 def regenerate(state, claim_id):
-    """Rerun a computed claim's pinned script on its pinned inputs.
+    """Rerun a computed claim's pinned script on its pinned inputs and append the result.
 
-    If ``check_claim`` reports script_changed or input_changed, the script is not run and
-    those findings are returned. Otherwise the script runs; a different value gives
-    value_changed and a failure gives script_failed. Every rerun that ran is appended with
-    an ``identical`` flag; the grade follows the latest rerun of the unchanged script on
-    unchanged inputs: an identical one (same ``kit.store.encode`` of the value) makes the
-    claim "regenerated", a later non-identical one takes that away again (and
-    ``check_claim`` reports it) until an identical rerun is recorded.
+    When the script or an input changed, nothing runs and those problems are returned.
+    Otherwise a different value gives value_changed and a failure script_failed. The grade
+    follows the latest rerun of the unchanged script on unchanged inputs.
 
-    Returns ``{"claim_id": str, "identical": bool, "findings": [finding, ...],
-    "grade": str}`` (the grade after this call). Raises ``Refused("unknown_claim")``,
-    ``Refused("not_computed")`` or ``Refused("source_changed")`` (same rule and limit as
-    ``record_computed``; nothing is run or recorded).
+    Returns ``{"claim_id", "identical": bool, "findings": [...], "grade"}``. Raises
+    ``Refused`` with unknown_claim, not_computed or source_changed (nothing recorded).
     """
     record = claim(state, claim_id)
     if record["kind"] != "computed":
@@ -1310,11 +959,9 @@ def regenerate(state, claim_id):
         ran_sha = record["script_sha256"]  # the unchanged, integrity-checked script ran and failed
     else:
         ran_sha = None
-    entry = {"claim_id": claim_id, "identical": identical, "at": now(),
-             "script_sha256": ran_sha,
+    entry = {"claim_id": claim_id, "identical": identical, "at": now(), "script_sha256": ran_sha,
              "inputs": {name: pinned["sha256"] for name, pinned in record["inputs"].items()},
-             "value": value if identical else None,
-             "reasons": sorted({item["reason"] for item in findings})}
+             "value": value if identical else None, "reasons": sorted(reasons)}
     db = _writer(state)
     try:
         with db.db:
@@ -1325,36 +972,7 @@ def regenerate(state, claim_id):
     return {"claim_id": claim_id, "identical": identical, "findings": findings, "grade": grade(state, claim_id)}
 
 
-def grade(state, claim_id):
-    """Return the claim's current grade (see the module docstring).
-
-    Computed grades are evaluated live: a claim that was regenerated and confirmed drops
-    to "invalid" as soon as its script or input bytes change. Raises
-    ``Refused("unknown_claim")``.
-    """
-    return _grade(state, claim(state, claim_id))
-
-
-def _grade(state, record):
-    if record["kind"] == "judgment":
-        return "judgment"
-    if record["kind"] == "sourced":
-        return _sourced_grade(check_claim(state, record["claim_id"]))
-    if _integrity(state, record):
-        return "invalid"
-    from . import recompute
-    agreement = recompute.status(state, record["claim_id"])["state"]
-    # A non-identical latest rerun leaves _regenerated False, so the grade falls to "recorded".
-    if agreement == "disagreed":
-        return "disputed"
-    if _pinned_constant_findings(record):
-        return "recorded"  # recorded before the script-constant rule and breaking it: never proven
-    if not _regenerated(state, record):
-        return "recorded"
-    return "confirmed" if agreement == "agreed" else "regenerated"
-
-
-def check_document(state, source, *, require="confirmed"):
+def check_document(state, source, *, require="recalculated"):
     """Check a document source (str, format in the module docstring); return findings.
 
     Reports every document finding and, for each distinct claim the document uses (and
@@ -1475,29 +1093,16 @@ def _analyse(state, source, require):
                                         + ", ".join(uncovered), number))
     used = []
     for claim_id, number in first_use.items():
-        record = cache[claim_id]
-        problems = check_claim(state, claim_id)
-        for item in problems:
+        found = standing(state, claim_id)
+        for item in found["problems"]:
             findings.append({**item, "line": number})
-        if record["kind"] == "computed":
-            reasons = {item["reason"] for item in problems}
-            if reasons & {"script_changed", "input_changed"}:
-                current = "invalid"
-            elif "recompute_disagreed" in reasons:
-                current = "disputed"
-            elif problems:
-                current = "recorded"  # the latest rerun was not identical
-            else:
-                current = _grade(state, record)
-                if (current not in ("invalid", "disputed")
-                        and MINIMUM_GRADES.index(current) < MINIMUM_GRADES.index(require)):
-                    findings.append(finding("grade_below_minimum", claim_id,
-                                            f"Grade {current!r} is below the required {require!r}.", number))
-        elif record["kind"] == "sourced":
-            current = _sourced_grade(problems)
-        else:
-            current = "judgment"
-        used.append({"claim_id": claim_id, "kind": record["kind"], "grade": current, "record": record})
+        current = found["grade"]
+        if (found["kind"] == "computed" and current not in ("invalid", "disputed")
+                and MINIMUM_GRADES.index(current) < MINIMUM_GRADES.index(require)):
+            findings.append(finding("grade_below_minimum", claim_id,
+                                    f"Grade {current!r} is below the required {require!r}.", number))
+        used.append({"claim_id": claim_id, "kind": found["kind"], "grade": current, "record": cache[claim_id],
+                     "standing": found})
     # Judgments: every claim reachable through depends_on (transitively) is checked too.
     reported = set(first_use)
     for item in used:
@@ -1739,46 +1344,31 @@ def _shown(text):
     return text
 
 
-BUNDLED_NOTE = "bundled example data that no person approved"
-
-
-def _receipt_line(item, state=None):
-    """One receipt line. Every author field goes through ``_shown``; fixed facts (the grade,
-    hashes, the tolerance, bundled example data) come before free text where they can."""
-    record, claim_id = item["record"], item["claim_id"]
-    head = f"- [{claim_id}] {item['kind']}, grade {item['grade']}"
+def _receipt_line(item):
+    """One receipt line from the claim's standing. Fixed facts (grade, who did what and how,
+    hashes, notes) come before the author's free text, which goes through ``_shown``."""
+    record, found = item["record"], item["standing"]
+    head = f"- [{item['claim_id']}] {item['kind']}, grade {item['grade']}"
+    said = " ".join(_shown(plain_words.fact(fact)) for fact in found["facts"])
+    notes = " ".join(_shown(plain_words.note(note)) for note in found["notes"])
+    notes = f" To look at: {notes}" if notes else ""
     if item["kind"] == "computed":
         unit = f" {_shown(record['unit'])}" if record.get("unit") else ""
         inputs = "; ".join(f"{_shown(name)} = {_shown(pinned['dataset_id'])} {pinned['role']} partition "
                            f"{pinned['partition_id']} (sha256 {pinned['sha256']})"
-                           + (f", {BUNDLED_NOTE}" if pinned["dataset_id"] in datasets.EXAMPLES else "")
                            for name, pinned in record["inputs"].items())
-        tolerance = (f" Blind recompute tolerance {record['tolerance']} (agreement means within this)."
+        tolerance = (f" Second calculation tolerance {record['tolerance']} (agreement means within this)."
                      if record.get("tolerance") else "")
-        bundled = (" Calculated from bundled example data that no person approved."
-                   if any(pinned["dataset_id"] in datasets.EXAMPLES for pinned in record["inputs"].values()) else "")
-        value = _shown(_format_value(record))
-        if state is not None:
-            from . import recompute
-            if recompute.identical_form(state, claim_id) is not None:
-                bundled += (" The second calculation has the same form as the first, as is usual for a one-line "
-                            "formula: it shows the arithmetic was done again, not that it was written separately.")
-        return (f"{head}:{bundled}{tolerance} Value {value}{unit}. Script sha256 {record['script_sha256']}."
-                f" {_shown(record['definition'])} Inputs: {inputs}.")
+        return (f"{head}: {said}{notes}{tolerance} Value {_shown(_format_value(record))}{unit}. Script sha256 "
+                f"{record['script_sha256']}. {_shown(record['definition'])} Inputs: {inputs}.")
     if item["kind"] == "sourced":
-        if _SPLIT_LOCATOR.fullmatch(record["locator"]):
-            origin = "the rule Jarvis recorded for dividing the data, not a document anyone approved"
-        else:
-            approved = _source_approval(state, record) if state is not None else None
-            origin = (f"source approved by {_shown(approved['reviewer'])}" if approved
-                      else "source not approved")
-        return (f"{head}: {origin}; capture sha256 {record['capture_sha256']}; locator {_shown(record['locator'])};"
-                f" excerpt \"{_shown(record['excerpt'])}\".")
+        return (f"{head}: {said}{notes} Capture sha256 {record['capture_sha256']}; locator "
+                f"{_shown(record['locator'])}; excerpt \"{_shown(record['excerpt'])}\".")
     depends = ", ".join(record["depends_on"]) or "none"
     return f"{head}: Depends on: {depends}. {_shown(record['rationale'])}"
 
 
-def build_document(state, source, *, require="confirmed"):
+def build_document(state, source, *, require="recalculated"):
     """Build the output document, or refuse.
 
     Raises ``Refused("build_refused", findings=check_document(...))`` when there is any
@@ -1800,7 +1390,7 @@ def build_document(state, source, *, require="confirmed"):
         return f"[{match.group(2)}]"
 
     body = [_ANY_MARKER.sub(render, line) for line in analysis["lines"]]
-    receipt_lines = [_receipt_line(item, state) for item in analysis["used"]]
+    receipt_lines = [_receipt_line(item) for item in analysis["used"]]
     output = ("\n".join(body).rstrip("\n") + "\n\n## Receipts\n\n" + plain_words.LEGEND + "\n\n"
               + "\n".join(receipt_lines) + "\n")
     return {"output": output,

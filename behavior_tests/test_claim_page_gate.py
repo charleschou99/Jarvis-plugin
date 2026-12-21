@@ -1,7 +1,8 @@
 """The page gate reads a statement the way a chat window shows it.
 
 A calculated value must read as a word of its own; a statement may hold no hidden
-characters and no markup; a receipt line shows every author field as typed. Honest pages
+characters and no markup; a receipt line shows every author field as typed. (These page
+rules are replaced by kit/page.py; the record-time tests below stay.) Honest pages
 that once tripped the gate (a numbered list, a bold judgment label) build, and the
 constructs the gate now refuses on honest pages are written down here as tests too.
 """
@@ -133,19 +134,22 @@ class RecordTimeTests(ClaimTestCase):
             self.record(*args, **kwargs)
         self.assertEqual(caught.exception.reason, reason)
 
-    def test_markup_in_a_unit_definition_or_input_name_is_refused(self):
-        self.refused("invalid_option", "contract_count", self.COUNT, unit="contracts <!--")
-        self.refused("invalid_option", "contract_count", self.COUNT, unit="contracts\u200b")
-        self.refused("invalid_option", "contract_count", self.COUNT,
-                     definition=COUNT_DEFINITION + " <!-- the hash is hidden")
+    def test_markup_in_a_unit_or_definition_is_recorded_and_shown_literally(self):
+        self.record("contract_count", self.COUNT, unit="contracts\u200b<!--",
+                    definition=COUNT_DEFINITION + " <!-- the hash is hidden")
+        built = receipts.build_document(self.state, "The partition holds {{contract_count}} contracts.\n",
+                                        require="recorded")
+        line, = [item for item in built["output"].splitlines() if item.startswith("- [contract_count]")]
+        self.assertNotIn("<!--", line)
+        self.assertIn("&lt;!--", line)
+        self.assertIn("(U+200B)", line)
         script = self.work / "count.py"
         script.write_text(HEAD + self.COUNT + TAIL, encoding="utf-8")
         with self.assertRaises(Refused) as caught:
-            receipts.record_computed(self.state, "contract_count", script=script,
+            receipts.record_computed(self.state, "other_count", script=script,
                                      inputs={"contracts<!--": {"read_id": self.read["read_id"]}},
                                      definition=COUNT_DEFINITION)
         self.assertEqual(caught.exception.reason, "input_not_gated")
-        self.assertEqual(receipts.claims(self.state), [])
 
     def test_author_text_on_a_receipt_line_cannot_hide_the_rest(self):
         self.record("contract_count", self.COUNT, unit="~~contracts",
@@ -173,24 +177,38 @@ class RecordTimeTests(ClaimTestCase):
                      'values = {"joined_underlyings": " and ".join(sorted({r["underlying"] for r in rows}))}\n',
                      definition="Every underlying in the input, joined into one phrase.")
 
-    def test_a_value_that_does_not_depend_on_the_rows_is_refused(self):
-        # The number is stated, so the rule on numbers in a script passes it; it ignores the rows.
-        self.refused("value_not_from_data", "contract_count", 'values = {"contract_count": 3 + 0 * len(rows)}\n',
-                     definition=STATES_THREE)
-        self.assertEqual(receipts.claims(self.state), [])
-        # A calculation that only fails on no rows is not affected.
-        self.record("contract_count", self.COUNT)
+    def submit(self, claim_id, body):
+        issued = recompute.packet(self.state, [claim_id])
+        script = self.work / "second.py"
+        script.write_text(HEAD + body + TAIL, encoding="utf-8")
+        return recompute.submit(self.state, issued["packet_id"], claim_id, script, submitted_by="Second check")
 
-    def test_a_second_check_that_does_not_depend_on_the_rows_is_refused(self):
-        self.record("contract_count", self.COUNT, definition=STATES_THREE)
+    def without_data(self, claim_id):
+        return [item.get("calculation") for item in receipts.standing(self.state, claim_id)["notes"]
+                if item["note"] == "same_value_without_data"]
+
+    def test_a_value_that_does_not_depend_on_the_rows_is_recorded_and_noted(self):
+        self.record("contract_count", 'values = {"contract_count": 3 + 0 * len(rows)}\n', definition=STATES_THREE)
         receipts.regenerate(self.state, "contract_count")
-        issued = recompute.packet(self.state, ["contract_count"])
-        constant = self.work / "constant.py"
-        constant.write_text(HEAD + 'values = {"contract_count": 3}\n' + TAIL, encoding="utf-8")
-        with self.assertRaises(Refused) as caught:
-            recompute.submit(self.state, issued["packet_id"], "contract_count", constant, submitted_by="Second check")
-        self.assertEqual(caught.exception.reason, "value_not_from_data")
-        self.assertEqual(recompute.status(self.state, "contract_count")["attempts"], [])
+        self.assertEqual(self.submit("contract_count", self.COUNT)["outcome"], "disagreed")
+        self.assertEqual(self.without_data("contract_count"), ["first"])
+        self.assertEqual(receipts.grade(self.state, "contract_count"), "disputed")
+
+    def test_a_second_calculation_that_does_not_depend_on_the_rows_is_noted(self):
+        self.record("contract_count", self.COUNT)
+        receipts.regenerate(self.state, "contract_count")
+        self.assertEqual(self.submit("contract_count", 'values = {"contract_count": 4}\n')["outcome"], "agreed")
+        self.assertEqual(self.without_data("contract_count"), ["second"])
+        self.assertEqual(receipts.grade(self.state, "contract_count"), "recalculated")
+
+    def test_a_true_count_of_zero_is_recorded(self):
+        self.record("zero_count", 'values = {"zero_count": len([r for r in rows if r["underlying"] == "NONE"])}\n',
+                    definition="Number of rows whose underlying is NONE.")
+        receipts.regenerate(self.state, "zero_count")
+        self.assertEqual(self.submit("zero_count", 'values = {"zero_count": sum(1 for r in rows if '
+                                     'r["underlying"] == "NONE")}\n')["outcome"], "agreed")
+        self.assertEqual(receipts.grade(self.state, "zero_count"), "recalculated")
+        self.assertEqual(self.without_data("zero_count"), ["first", "second"])
 
     def test_bundled_example_data_is_named_on_the_receipt_line(self):
         exploration.split(self.state, "synthetic-ledger", training_through="2026-06-04")

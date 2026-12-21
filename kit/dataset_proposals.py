@@ -409,8 +409,12 @@ def get_proposal(state, proposal_id):
     return {**proposal, "status": status}
 
 
-def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags=None, root=None):
+def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags=None, root=None,
+            channel="command_line"):
     """Approve the exact proposal, making the dataset available in ``catalog``.
+
+    ``reviewer`` is a label kept as typed; who recorded the approval is decided by
+    ``channel``, the surface the call came in on (``receipts.who``).
 
     ``acknowledged_flags`` maps ``flag_id`` to a nonempty note saying why the flag is
     acceptable. Every flag of the proposal must be acknowledged.
@@ -426,12 +430,14 @@ def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags
 
         {"dataset_id": str, "proposal_id": str, "proposal_sha256": str,
          "sha256": str, "reviewer": str,
-         "acknowledged_flags": {flag_id: note, ...},
+         "acknowledged_flags": {flag_id: note, ...}, "by": str, "channel": str,
          "evidence": APPROVED_EVIDENCE, "approved_at": str}
 
     Approving the same proposal again with the same hash, reviewer and acknowledgements
     returns the stored approval; anything else for an approved id raises dataset_exists.
     """
+    from . import receipts
+    caller = receipts.who(channel)
     proposal = get_proposal(state, proposal_id)
     dataset_id = proposal["dataset_id"]
     if proposal_sha256 != proposal["proposal_sha256"]:
@@ -455,7 +461,8 @@ def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags
     existing = approval(state, dataset_id)
     if existing is not None:
         if (existing["proposal_id"] == proposal_id and existing["proposal_sha256"] == proposal_sha256
-                and existing["reviewer"] == reviewer and existing["acknowledged_flags"] == acknowledged):
+                and existing["reviewer"] == reviewer and existing["acknowledged_flags"] == acknowledged
+                and existing.get("channel") == channel):
             return existing
         raise Refused("dataset_exists", f"Dataset {dataset_id} is already approved.", subject=dataset_id)
     if dataset_id in datasets.registry(Path(root) if root else ROOT):
@@ -471,7 +478,7 @@ def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags
         raise Refused("dataset_exists", "These bytes already exist as a catalogued dataset.", subject=dataset_id)
     record = {"dataset_id": dataset_id, "proposal_id": proposal_id, "proposal_sha256": proposal_sha256,
               "sha256": proposal["sha256"], "reviewer": reviewer, "acknowledged_flags": acknowledged,
-              "evidence": APPROVED_EVIDENCE, "approved_at": now()}
+              **caller, "evidence": APPROVED_EVIDENCE, "approved_at": now()}
     try:
         _write_once(_approval_file(state, dataset_id), encode(record).encode("utf-8"))
     except FileExistsError:

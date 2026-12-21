@@ -181,8 +181,8 @@ class ReceiptCliTests(unittest.TestCase):
                                 "--submitted-by", "Second analyst")
             self.assertEqual(submitted["outcome"], "agreed")
         self.assertEqual(self.ok("recompute-status", "mean_dte")["state"], "agreed")
-        self.assertEqual(self.grades()["contract_count"], "confirmed")
-        self.assertEqual(self.grades()["mean_dte"], "confirmed")
+        self.assertEqual(self.grades()["contract_count"], "recalculated")
+        self.assertEqual(self.grades()["mean_dte"], "recalculated")
 
         self.assertEqual(self.ok("check-document", page), {"findings": []})
         built = self.ok("build-document", page, "-o", output)
@@ -192,7 +192,7 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertIn("Their mean time to expiry is 25.5 days.", text)
         self.assertIn("Judgment: the short tenor", text)
         self.assertIn("## Receipts", text)
-        self.assertIn("[mean_dte] computed, grade confirmed", text)
+        self.assertIn("[mean_dte] computed, grade recalculated", text)
 
     def test_unacknowledged_flag_is_refused_at_approval(self):
         proposal = self.propose("prices_reused_id.csv", "desk-prices")
@@ -234,7 +234,7 @@ class ReceiptCliTests(unittest.TestCase):
         self.assertEqual(submitted["outcome"], "disagreed")
         self.assertEqual(self.grades()["mean_dte"], "disputed")
         output = self.work / "built.md"
-        for require in ("confirmed", "recorded"):
+        for require in ("recalculated", "recorded"):
             done = self.run_cli("build-document", self.work / "page_clean.md", "-o", output, "--require", require)
             self.assertEqual(done.returncode, 1)
             self.assertIn("refused: build_refused", done.stderr)

@@ -14,7 +14,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from claim_fixtures import NOTICE_EXCERPT, TICK_EXCERPT, ClaimTestCase, reasons
-from kit import dataset_proposals, receipts, source_approvals
+from kit import dataset_proposals, plain_words, receipts, source_approvals
 from kit.refusals import Refused
 from kit.store import now
 
@@ -55,10 +55,16 @@ class SourceApprovalTests(ClaimTestCase):
         built = receipts.build_document(self.state, self.clean_page())
         lines = [line for line in built["output"].splitlines() if line.startswith("- [tick_notice]")]
         self.assertEqual(len(lines), 1)
-        self.assertIn("source approved by Ada Reviewer", lines[0])
-        split = [line for line in built["output"].splitlines() if line.startswith("- [split_rule]")][0]
-        self.assertIn("the rule Jarvis recorded for dividing the data, not a document anyone approved", split)
-        self.assertNotIn("approved by", split)
+        self.assertNotIn("approved by Ada Reviewer", lines[0])
+        self.assertIn(receipts._shown(plain_words.fact(
+            {"fact": "source_approved", "by": "command_line", "channel": "command_line", "label": "Ada Reviewer"})),
+            lines[0])
+        facts = receipts.standing(self.state, "tick_notice")["facts"]
+        self.assertEqual([(item["fact"], item["by"], item["channel"], item["label"]) for item in facts],
+                         [("source_approved", "command_line", "command_line", "Ada Reviewer")])
+        split = receipts.standing(self.state, "split_rule")
+        self.assertEqual([(item["fact"], item["by"]) for item in split["facts"]], [("split_rule", "jarvis")])
+        self.assertEqual(split["notes"], [{"note": "split_rule_chosen_by_author"}])
 
     def test_approval_binds_the_bytes_and_the_place_it_came_from(self):
         notice = self.copy("listing_notice.txt")

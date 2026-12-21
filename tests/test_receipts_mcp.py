@@ -110,9 +110,6 @@ def compute(inputs):
         gaps.append((end - latest).days)
     return {"mean_dte": statistics.fmean(gaps), "contract_count": len(by_contract)}
 '''
-# The first program with every name changed: still a copy.
-RENAMED = (PRIMARY.replace("last", "latest_seen").replace("days = ", "spans = ")
-           .replace("(days)", "(spans)").replace("expiry", "ends").replace('row["ends"]', 'row["expiry"]'))
 # Counts the trade date as a day too: one more day per contract.
 OFF_BY_ONE = '''
 from datetime import date
@@ -768,20 +765,20 @@ class ReceiptsMcpTests(unittest.TestCase):
             status = await harness.call("jarvis_recompute_status", {"claim_id": claim_id})
             self.assertEqual((status["state"], status["attempts"]), ("pending", []))
         ids = {"packet_id": packet["packet_id"], "checked_by": SECOND_CHECK}
-        for copy in (PRIMARY, RENAMED):
-            await harness.refused("jarvis_submit_recompute", {**ids, "claim_id": "mean_dte", "program": copy},
-                                  "primary_script_reused")
+        await harness.refused("jarvis_submit_recompute", {**ids, "claim_id": "mean_dte", "program": PRIMARY},
+                              "primary_script_reused")
         await harness.refused("jarvis_submit_recompute", {**ids, "claim_id": "mean_dte", "program": HOSTILE},
                               "program_refused")
         for claim_id in ("contract_count", "mean_dte"):
             agreed = await harness.call("jarvis_submit_recompute", {**ids, "claim_id": claim_id, "program": SECOND})
-            self.assertEqual((agreed["outcome"], agreed["state"], agreed["grade"]), ("agreed", "agreed", "confirmed"))
-            self.assertTrue(agreed["plain_words"].startswith("Proven"), agreed["plain_words"])
+            self.assertEqual((agreed["outcome"], agreed["state"], agreed["grade"]), ("agreed", "agreed", "recalculated"))
+            self.assertTrue(agreed["plain_words"].startswith("Recalculated"), agreed["plain_words"])
+            self.assertIn("No person has signed it", agreed["plain_words"])
         listed = await harness.call("jarvis_list_claims", {})
         values = {item["claim_id"]: item for item in listed["claims"]}
         for claim_id, value in PRIMARY_VALUES.items():
             self.assertEqual(values[claim_id]["value"], value)
-            self.assertEqual(values[claim_id]["grade"], "confirmed")
+            self.assertEqual(values[claim_id]["grade"], "recalculated")
             self.assertNotIn("value_hidden", values[claim_id])
             self.assertIn("receipt_sha256", values[claim_id])
             self.assertEqual(values[claim_id]["findings"], [])
@@ -823,7 +820,7 @@ class ReceiptsMcpTests(unittest.TestCase):
         await harness.refused("jarvis_record_judgment", {"claim_id": "outlook", "rationale": CLAIM}, "claim_exists")
         await harness.refused("jarvis_issue_recompute_packet", {"claim_ids": ["outlook"]}, "not_computed")
         grades = {item["claim_id"]: item["grade"] for item in (await harness.call("jarvis_list_claims", {}))["claims"]}
-        self.assertEqual(grades, {"contract_count": "confirmed", "mean_dte": "confirmed",
+        self.assertEqual(grades, {"contract_count": "recalculated", "mean_dte": "recalculated",
                                   "split_rule": "excerpt_matched", "listing_notice": "excerpt_matched",
                                   "tick_notice": "excerpt_matched", "outlook": "judgment"})
 
@@ -850,9 +847,10 @@ class ReceiptsMcpTests(unittest.TestCase):
         built = await harness.call("jarvis_build_document", {"source": page})
         output = built["output"]
         self.assertIn("## Receipts\n\n" + LEGEND + "\n", output)
-        self.assertIn("[mean_dte] computed, grade confirmed", output)
-        self.assertIn(f"[tick_notice] sourced, grade excerpt_matched: source approved by {REVIEWER}; capture sha256 ",
-                      output)
+        self.assertIn("[mean_dte] computed, grade recalculated", output)
+        self.assertIn("[tick_notice] sourced, grade excerpt_matched: The saved source was approved: recorded by the "
+                      "assistant in chat", output)
+        self.assertNotIn(f"approved by {REVIEWER}", output)
         self.assertIn("locator fixture://zephyr-quorum/parameters;", output)
         self.assertIn("holds 4 contracts", output)
         self.assertIn("is 25.5 days", output)

@@ -1,58 +1,28 @@
-"""Blind independent recompute of computed claims.
-
-Owner: the recompute implementer. No other new module writes this module's state.
+"""The second calculation of a computed claim, written from its description alone.
 
 Protocol:
-  1. ``packet`` issues a packet for some computed claims. It carries, per claim, the
-     plain-language definition, the input partitions and the tolerance, and nothing that
-     reveals the primary result: no value, no value-derived hash (``receipt_sha256``), no
-     script path or script hash, no read ids.
-  2. A second party writes its own script from the definition and submits it with
-     ``submit``. Jarvis runs it with ``receipts.run_script`` (same contract as the primary
-     script; ``request.json`` also carries ``"claim_id"``), feeding the rows of the
-     packet's partitions, and takes ``values[claim_id]``.
-  3. Jarvis compares with the primary value: numbers agree when
-     ``abs(submitted - primary) <= tolerance``; strings agree when equal; a number against
-     a string disagrees. Each submission is recorded as a numbered attempt.
-  4. A submission that is the primary program is refused and not recorded
-     (``primary_script_reused``). The check runs on the bytes that ran (``_refuse_copy``):
-     the same script sha256 is refused; otherwise both programs are reduced to their form
-     (``receipts.program_form``: ``kit/program_identity.py`` with the result label left
-     out). The primary's form is the one pinned on the claim when it was made by the same
-     ``program_identity.VERSION`` on the same Python minor version, else worked out again
-     from the script file while it still matches its pinned sha256; if that is impossible
-     the submission is refused with script_missing (the claim is already invalid). A
-     submission whose form cannot be worked out is refused with script_not_checkable,
-     never treated as different. Equal forms are refused when the larger size is above
-     ``program_identity.SMALL_PROGRAM_SIZE``. Equal small forms (one formula, where two
-     writers are expected to coincide) are accepted and recorded with
-     ``identical_form: true`` and ``form_size``, and the receipt line says so; unless the
-     submission holds lines its form drops (``receipts.has_dead_code``), which is refused.
-  4a. Before it runs, the submission must pass the script-constant rule of
-     ``kit/receipts.py`` against the definition in the packet: every number in it is
-     trivial or written in that definition. Otherwise unstated_constant, input_not_gated,
-     script_not_checkable or script_failed, with one finding per item, and nothing is
-     recorded, so a refused submission never becomes the first attempt.
-  4b. After it runs, Jarvis runs it once more with every row of every input removed. If
-     it still exits cleanly with the same value, the value does not come from the data:
-     value_not_from_data, and nothing is recorded.
-  5. The first submission stands. A later attempt is recorded but never erases a
-     disagreement: a claim is "agreed" only if its first attempt agreed and no attempt
-     disagreed; it is "disagreed" as soon as any attempt disagreed.
+  1. ``packet`` issues a packet for some computed claims: per claim the description, the
+     input partitions, the tolerance, decimals and unit, and nothing that reveals the first
+     result (no value, receipt hash, script, script hash or read id).
+  2. A second party writes its own script from the description and sends it with
+     ``submit``. Jarvis runs it with ``receipts.run_script`` (``request.json`` also carries
+     ``"claim_id"``) on the packet's partitions and takes ``values[claim_id]``.
+  3. Numbers agree when ``abs(second - first) <= tolerance``; text agrees when equal; a
+     number against text disagrees. Each submission is a numbered, append-only attempt.
+  4. Refused, and not recorded: the first calculation's exact bytes
+     (``primary_script_reused``), a first calculation whose script is gone or changed
+     (``script_missing``), and anything ``run_script`` refuses.
+  5. Recorded on the attempt, for the notes on the claim (``receipts.standing``):
+     ``same_form`` (the same ``program_identity.form`` as the first, result labels left
+     out) and ``same_without_data`` (which of the two calculations gives its value again
+     with every row removed). Jarvis keeps a copy of the script it ran under
+     ``<state>/claims/programs/`` so a person can read it.
+  6. The first submission stands: a claim is "agreed" only if its first attempt agreed and
+     no attempt disagreed; "disagreed" as soon as any attempt disagreed.
 
-``kit/receipts.py`` reads ``status`` to grade claims ("confirmed" / "disputed") and to
-block builds on any disagreement.
-
-Storage: the module creates its own tables lazily (``CREATE TABLE IF NOT EXISTS`` on the
-journal connection) or immutable JSON under ``<state>/recompute/``. Attempts are append-only.
-
-Refusal reasons (``kit.refusals.Refused.reason``; ``subject`` = claim id, or packet id for
-unknown_packet):
-  unknown_claim, not_computed, empty_packet, unknown_packet, claim_not_in_packet,
-  primary_script_reused, script_missing (also: the primary's program is gone), script_failed,
-  unstated_constant, input_not_gated,
-  script_not_checkable (the script-constant rule, step 4a), value_missing, invalid_value,
-  value_not_from_data (step 4b), invalid_option (submitted_by is not a nonempty string).
+Refusal reasons (``subject`` = claim id, or packet id for unknown_packet): unknown_claim,
+not_computed, empty_packet, unknown_packet, claim_not_in_packet, primary_script_reused,
+script_missing, script_failed, value_missing, invalid_value, invalid_option.
 """
 from hashlib import sha256 as _sha256
 import json
@@ -62,7 +32,7 @@ from pathlib import Path
 import sqlite3
 import uuid
 
-from . import exploration, receipts
+from . import exploration, program_identity, receipts
 from .refusals import Refused  # noqa: F401  (re-exported for callers)
 from .store import Journal, encode, now
 
@@ -80,9 +50,9 @@ with that directory as the working directory. request.json is
 read from the CSV). The script must exit 0 and write result.json as
     {"values": {"<claim id>": <finite JSON number or string>, ...}}
 Jarvis takes values[<claim id>]. stdout/stderr are captured for diagnostics only. No
-network access is needed or given. Every number in the script other than 0, 1 and 2,
-digits in text included, must be written in the claim's definition; read nothing but
-request.json and write nothing but result.json. The first submission for a claim stands."""
+network access is needed or given. Read nothing but request.json and write nothing but
+result.json. Any number or word the script uses that the definition does not mention is
+listed for the person who signs the claim. The first submission for a claim stands."""
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS recompute_packets (
@@ -142,43 +112,11 @@ def _agrees(submitted, primary, tolerance):
     return False
 
 
-def _refuse_copy(ran, primary, claim_id):
-    """The copy check on the verifier bytes that ran. Returns the size of the shared form
-    when the second program has the same form as the first and is small enough that two
-    writers are expected to coincide; None when the forms differ. Refuses otherwise."""
-    from . import program_identity
-    if ran["script_sha256"] == primary["script_sha256"]:
-        raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
-                      subject=claim_id)
-    mine = receipts.program_form(ran["code"], claim_id)
-    if mine is None:
-        raise Refused("script_not_checkable", "Jarvis cannot work out the form of this program (it is nested too "
-                      "deeply), so it cannot check that it is not a copy of the first.", subject=claim_id)
-    theirs = receipts.pinned_form(primary)
-    if theirs is None:
-        raise Refused("script_missing", "The first calculation's program is missing or has changed, so the "
-                      "second cannot be checked against it.", subject=claim_id)
-    if mine["sha256"] != theirs["sha256"]:
-        return None
-    size = max(mine["size"], theirs["size"])
-    if size > program_identity.SMALL_PROGRAM_SIZE:
-        raise Refused("primary_script_reused", "The second program is the first one up to changes that cannot "
-                      "affect its result.", subject=claim_id)
-    if receipts.has_dead_code(ran["code"]):
-        raise Refused("primary_script_reused", "The second program has the same form as the first plus lines "
-                      "that do nothing; send it without them.", subject=claim_id)
-    return size
-
-
-def identical_form(state, claim_id):
-    """The shared form size when the first submitted second calculation for ``claim_id`` has
-    the same form as the primary (accepted because it is small); None otherwise."""
+def first_attempt(state, claim_id):
+    """The first recorded second calculation for a claim, as stored, or None."""
     rows = _query(state, "SELECT record FROM recompute_attempts WHERE claim_id=? ORDER BY attempt LIMIT 1",
                   (claim_id,))
-    for item in rows:
-        if item.get("identical_form"):
-            return item.get("form_size")
-    return None
+    return rows[0] if rows else None
 
 
 def packet(state, claim_ids):
@@ -238,24 +176,15 @@ def get_packet(state, packet_id):
     return found[0]
 
 
-def submit(state, packet_id, claim_id, script, *, submitted_by):
-    """Run a verifier script for one claim of a packet and record the attempt.
+def submit(state, packet_id, claim_id, script, *, submitted_by, channel="command_line"):
+    """Run a second calculation for one claim of a packet and record the attempt.
 
-    Returns::
-
-        {"packet_id": str, "claim_id": str,
-         "attempt": int,                 # 1 for the first submission for this claim
-         "script_sha256": str, "value": number | str,   # the verifier's own value
-         "outcome": "agreed" | "disagreed",
-         "state": "agreed" | "disagreed"}  # status(...)["state"] after this attempt
-
-    The primary value is never returned. Raises ``Refused`` with unknown_packet,
-    claim_not_in_packet, primary_script_reused, script_missing, script_not_checkable, script_failed,
-    unstated_constant, input_not_gated, script_not_checkable (the script-constant rule,
-    checked against the packet's definition before the script runs), value_missing,
-    invalid_value, value_not_from_data (step 4b) or invalid_option; a refused submission
-    is not recorded.
+    ``submitted_by`` is a label kept as typed; ``channel`` is the surface the call came in
+    on (``receipts.who``). Returns ``{"packet_id", "claim_id", "attempt", "script_sha256",
+    "value" (the second calculation's own), "outcome", "state"}``; the first value is never
+    returned. A refused submission is not recorded.
     """
+    caller = receipts.who(channel)
     if not isinstance(submitted_by, str) or not submitted_by.strip():
         raise Refused("invalid_option", "submitted_by must be a nonempty string.",
                       subject=claim_id if isinstance(claim_id, str) else None)
@@ -267,13 +196,6 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
     primary = _computed(state, claim_id)
     if not isinstance(script, (str, os.PathLike)) or not Path(script).is_file():
         raise Refused("script_missing", "The verifier script is not a file.", subject=claim_id)
-    try:
-        code = Path(script).read_bytes()
-    except OSError:
-        raise Refused("script_missing", "The verifier script could not be read.", subject=claim_id) from None
-    if _sha256(code).hexdigest() == primary["script_sha256"]:
-        raise Refused("primary_script_reused", "A blind recompute must use an independently written script.",
-                      subject=claim_id)
     rows = {}
     for name, pinned in primary["inputs"].items():
         expected = entry["inputs"].get(name)
@@ -283,21 +205,33 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
         rows[name] = exploration.read_rows(state, pinned["read_id"])  # Refused("partition_changed") passes
     if set(rows) != set(entry["inputs"]):
         raise Refused("claim_not_in_packet", "The packet's inputs do not match the claim.", subject=claim_id)
+    first_code = receipts._intact_bytes(primary["script_path"], primary["script_sha256"])
+    if first_code is None:
+        raise Refused("script_missing", "The first calculation's program is missing or has changed, so the "
+                      "second cannot be checked against it.", subject=claim_id)
     try:
-        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id}, with_program=True,
-                                  screen=lambda ran_code: receipts.refuse_unstated_constants(
-                                      ran_code, entry["definition"], claim_id))
+        if _sha256(Path(script).read_bytes()).hexdigest() == primary["script_sha256"]:
+            raise Refused("primary_script_reused", "A second calculation must be a separately written script.")
+        ran = receipts.run_script(script, rows, extra={"claim_id": claim_id}, with_program=True)
+    except OSError:
+        raise Refused("script_missing", "The verifier script could not be read.", subject=claim_id) from None
     except Refused as error:
         raise Refused(error.reason, str(error), subject=claim_id, findings=error.findings) from None
-    same_form = _refuse_copy(ran, primary, claim_id)  # on the bytes that ran
+    if ran["script_sha256"] == primary["script_sha256"]:
+        raise Refused("primary_script_reused", "A second calculation must be a separately written script.",
+                      subject=claim_id)
     if claim_id not in ran["values"]:
         raise Refused("value_missing", f"The script produced no value named {claim_id!r}.", subject=claim_id)
     value = ran["values"][claim_id]
     if not (_is_number(value) or isinstance(value, str)):
         raise Refused("invalid_value", "The value must be a finite number or a string.", subject=claim_id)
-    receipts.refuse_value_without_data(script, rows, claim_id, value, claim_id, extra={"claim_id": claim_id},
-                                       sha256=ran["script_sha256"])
     outcome = "agreed" if _agrees(value, primary["value"], primary["tolerance"]) else "disagreed"
+    first_rows = {name: rows[name] for name in primary["inputs"]}
+    empty = [which for which, ran_script, key, result, extra in (
+        ("first", primary["script_path"], primary["value_key"], primary["value"], None),
+        ("second", script, claim_id, value, {"claim_id": claim_id}))
+        if receipts.same_without_data(ran_script, first_rows, key, result, extra=extra)]
+    kept = _keep(state, ran["code"])
     db = _writer(state)
     try:
         with db.db:
@@ -305,9 +239,11 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
             row = db.db.execute("SELECT COALESCE(MAX(attempt), 0) AS last FROM recompute_attempts WHERE claim_id=?",
                                 (claim_id,)).fetchone()
             attempt = {"attempt": row["last"] + 1, "packet_id": issued["packet_id"], "claim_id": claim_id,
-                       "script_sha256": ran["script_sha256"], "value": value, "outcome": outcome,
-                       "submitted_by": submitted_by, "at": now(),
-                       "identical_form": same_form is not None, "form_size": same_form}
+                       "script_sha256": ran["script_sha256"], "script_path": kept, "value": value,
+                       "outcome": outcome, "submitted_by": submitted_by, **caller, "at": now(),
+                       "same_form": program_identity.form(ran["code"], claim_id) == program_identity.form(
+                           first_code, primary["value_key"]),
+                       "same_without_data": empty}
             db.db.execute("INSERT INTO recompute_attempts(claim_id, attempt, record) VALUES (?, ?, ?)",
                           (claim_id, attempt["attempt"], encode(attempt)))
     finally:
@@ -317,13 +253,24 @@ def submit(state, packet_id, claim_id, script, *, submitted_by):
             "state": status(state, claim_id)["state"]}
 
 
+def _keep(state, code):
+    """A copy of the second calculation Jarvis ran, under ``<state>/claims/programs``; its path."""
+    path = (Path(state) / "claims" / "programs" / (_sha256(code).hexdigest() + ".py")).absolute()
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
+        temporary.write_bytes(code)
+        os.replace(temporary, path)
+    return str(path)
+
+
 def status(state, claim_id):
     """Return the recompute status of a claim::
 
         {"claim_id": str, "state": "pending" | "agreed" | "disagreed",
          "attempts": [{"attempt": int, "packet_id": str, "script_sha256": str,
                        "value": number | str, "outcome": "agreed" | "disagreed",
-                       "submitted_by": str, "at": str}, ...]}
+                       "submitted_by": str, "at": str, "by": str, "channel": str | None}, ...]}
 
     ``state`` is "pending" with no attempts. Works for any recorded claim id (non-computed
     claims are always pending with no attempts). Raises ``Refused("unknown_claim")``.
@@ -333,8 +280,9 @@ def status(state, claim_id):
     if record["kind"] == "computed":
         for item in _query(state, "SELECT record FROM recompute_attempts WHERE claim_id=? ORDER BY attempt",
                            (claim_id,)):
-            attempts.append({key: item[key] for key in ("attempt", "packet_id", "script_sha256", "value",
-                                                        "outcome", "submitted_by", "at")})
+            attempts.append({key: item.get(key) for key in ("attempt", "packet_id", "script_sha256", "value",
+                                                            "outcome", "submitted_by", "at")}
+                            | receipts.recorded_by(item))
     if not attempts:
         current = "pending"
     elif any(item["outcome"] == "disagreed" for item in attempts):

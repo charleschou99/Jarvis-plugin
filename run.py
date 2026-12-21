@@ -146,6 +146,7 @@ def parser():
 
 
 RECEIPT_SWITCH = "JARVIS_RECEIPTS"
+CHANNEL = "command_line"  # every receipt command records what it does as arriving here
 RECEIPT_ACTIONS = ("propose-dataset", "show-proposal", "approve-proposal", "read-partition", "freeze-exploration",
                    "propose-source", "show-source-proposal", "approve-source",
                    "record-computed", "record-sourced", "record-judgment", "list-claims", "regenerate-claim",
@@ -227,8 +228,8 @@ def add_receipt_commands(sub):
                        ("build-document", "Build a document with its receipts, or refuse")):
         cmd = sub.add_parser(name, help=text)
         cmd.add_argument("document", type=Path)
-        cmd.add_argument("--require", choices=("recorded", "regenerated", "confirmed"), default="confirmed",
-                         help="Lowest grade a computed claim may have (default confirmed)")
+        cmd.add_argument("--require", choices=("recorded", "regenerated", "recalculated", "signed"),
+                         default="recalculated", help="Lowest grade a computed claim may have (default recalculated)")
         if name == "build-document":
             cmd.add_argument("-o", "--output", type=Path, required=True)
 
@@ -252,7 +253,9 @@ def _refusal(error):
 
 
 def receipt_command(args):
-    """Run one claim-receipt command; return its exit code."""
+    """Run one claim-receipt command; return its exit code. Whatever it records is recorded
+    as arriving on the command line (``by`` and ``channel`` "command_line"), whatever name
+    the command carries."""
     from kit.refusals import Refused
     if os.environ.get(RECEIPT_SWITCH, "").strip().lower() not in ("1", "true"):
         print(f"{args.action} is off. Set {RECEIPT_SWITCH}=1 to turn on claim receipts.", file=sys.stderr)
@@ -269,7 +272,7 @@ def receipt_command(args):
             result = dataset_proposals.get_proposal(state, args.proposal_id)
         elif action == "approve-proposal":
             result = dataset_proposals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
-                                               acknowledged_flags=_pairs(args.ack, "--ack"))
+                                               acknowledged_flags=_pairs(args.ack, "--ack"), channel=CHANNEL)
         elif action == "propose-source":
             result = source_approvals.propose(state, path=args.capture, locator=args.locator,
                                               proposed_by=args.proposed_by)
@@ -277,7 +280,7 @@ def receipt_command(args):
             result = source_approvals.get_proposal(state, args.proposal_id)
         elif action == "approve-source":
             result = source_approvals.approve(state, args.proposal_id, args.hash, reviewer=args.reviewer,
-                                              acknowledged_flags=_pairs(args.ack, "--ack"))
+                                              acknowledged_flags=_pairs(args.ack, "--ack"), channel=CHANNEL)
         elif action == "read-partition":
             result = exploration.read_partition(state, args.dataset_id, args.role, purpose=args.purpose)
             rows = result.pop("rows")
@@ -291,12 +294,14 @@ def receipt_command(args):
         elif action == "freeze-exploration":
             text = args.choices
             choices = json.loads(Path(text).read_text(encoding="utf-8")) if Path(text).is_file() else json.loads(text)
-            result = exploration.freeze(state, args.dataset_id, choices=choices, frozen_by=args.frozen_by)
+            result = exploration.freeze(state, args.dataset_id, choices=choices,
+                                        frozen_by=f"command line (name given: {args.frozen_by})")
         elif action == "record-computed":
             inputs = {name: {"read_id": read} for name, read in _pairs(args.input, "--input").items()}
             result = receipts.record_computed(state, args.claim_id, script=args.script, inputs=inputs,
                                               definition=args.definition, value_key=args.value_key,
-                                              decimals=args.decimals, unit=args.unit, tolerance=args.tolerance)
+                                              decimals=args.decimals, unit=args.unit, tolerance=args.tolerance,
+                                              channel=CHANNEL)
         elif action == "record-sourced":
             result = receipts.record_sourced(state, args.claim_id, locator=args.locator, excerpt=args.excerpt,
                                              capture=args.capture)
@@ -304,15 +309,14 @@ def receipt_command(args):
             result = receipts.record_judgment(state, args.claim_id, rationale=args.rationale,
                                               depends_on=args.depends_on)
         elif action == "list-claims":
-            result = {"claims": [{"claim_id": c["claim_id"], "kind": c["kind"],
-                                  "grade": receipts.grade(state, c["claim_id"])} for c in receipts.claims(state)]}
+            result = {"claims": [receipts.standing(state, c["claim_id"]) for c in receipts.claims(state)]}
         elif action == "regenerate-claim":
             result = receipts.regenerate(state, args.claim_id)
         elif action == "recompute-packet":
             result = recompute.packet(state, args.claim_ids)
         elif action == "submit-verifier":
             result = recompute.submit(state, args.packet_id, args.claim_id, args.script,
-                                      submitted_by=args.submitted_by)
+                                      submitted_by=args.submitted_by, channel=CHANNEL)
         elif action == "recompute-status":
             result = recompute.status(state, args.claim_id)
         else:

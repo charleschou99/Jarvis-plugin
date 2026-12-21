@@ -22,7 +22,7 @@ from claim_fixtures import LIMITS_EXCERPT, ClaimTestCase, reasons, subjects
 from kit import receipts
 from kit.refusals import Refused
 
-GRADES = {"contract_count": ("computed", "confirmed"), "mean_dte": ("computed", "confirmed"),
+GRADES = {"contract_count": ("computed", "recalculated"), "mean_dte": ("computed", "recalculated"),
           "split_rule": ("sourced", "excerpt_matched"), "listing_notice": ("sourced", "excerpt_matched"),
           "tick_notice": ("sourced", "excerpt_matched"), "outlook": ("judgment", "judgment")}
 

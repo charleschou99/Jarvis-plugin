@@ -18,7 +18,7 @@ if _HERE not in sys.path:
 
 from claim_fixtures import (DATASET, DTE_DEFINITION, NOTICE_EXCERPT, PRIMARY_VALUES, ClaimTestCase, reasons,
                             subjects)
-from kit import receipts
+from kit import dataset_proposals, exploration, receipts, recompute
 from kit.refusals import Refused
 from kit.store import encode
 
@@ -182,3 +182,123 @@ class SourcedAndJudgmentReceiptTests(ClaimTestCase):
         self.assertEqual((claim["kind"], claim["depends_on"]), ("judgment", ["mean_dte"]))
         self.assertEqual(receipts.grade(self.state, "outlook"), "judgment")
         self.assertEqual(receipts.check_claim(self.state, "outlook"), [])
+
+
+def brief(found):
+    """Facts as (fact, by, channel) and note codes, for a standing."""
+    return ([(item["fact"], item["by"], item["channel"]) for item in found["facts"]],
+            [item["note"] for item in found["notes"]])
+
+
+class StandingTests(ClaimTestCase):
+    """``receipts.standing``: the one answer to how far a claim can be trusted."""
+
+    def test_a_computed_claim_climbs_to_recalculated_and_no_further(self):
+        self.record_page_claims()
+        found = receipts.standing(self.state, "mean_dte")
+        self.assertEqual((found["claim_id"], found["kind"], found["grade"], found["problems"]),
+                         ("mean_dte", "computed", "recorded", []))
+        self.assertEqual(brief(found), ([("calculated", "command_line", "command_line"),
+                                         ("data_not_approved", "jarvis", None)], []))
+        self.assertEqual(found["facts"][1]["origin"], "operator_registry")
+        self.assertTrue(receipts.regenerate(self.state, "mean_dte")["identical"])
+        self.assertEqual(receipts.standing(self.state, "mean_dte")["grade"], "regenerated")
+        self.confirm()
+        found = receipts.standing(self.state, "mean_dte")
+        self.assertEqual(found["grade"], "recalculated")
+        self.assertEqual(brief(found)[0][:3], [("calculated", "command_line", "command_line"),
+                                               ("rerun_identical", "jarvis", None),
+                                               ("second_calculation_agreed", "command_line", "command_line")])
+        self.assertEqual(found["facts"][2]["label"], "Second analyst")
+        self.assertNotIn("signed", receipts.COMPUTED_GRADES[:-1])
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), found["grade"])
+        self.assertEqual(receipts.check_claim(self.state, "mean_dte"), found["problems"])
+
+    def test_sourced_and_judgment_standing(self):
+        self.record_page_claims()
+        notice = receipts.standing(self.state, "listing_notice")
+        self.assertEqual((notice["grade"], brief(notice)),
+                         ("excerpt_matched", ([("source_approved", "command_line", "command_line")], [])))
+        self.assertEqual(notice["facts"][0]["label"], "Ada Reviewer")
+        split = receipts.standing(self.state, "split_rule")
+        self.assertEqual((split["grade"], brief(split)),
+                         ("excerpt_matched", ([("split_rule", "jarvis", None)], ["split_rule_chosen_by_author"])))
+        self.assertEqual(receipts.standing(self.state, "outlook"),
+                         {"claim_id": "outlook", "kind": "judgment", "grade": "judgment", "facts": [], "notes": [],
+                          "problems": []})
+
+    def test_problems_set_the_grade(self):
+        self.record_page_claims()
+        (self.work / "listing_notice.txt").write_text("edited", encoding="utf-8")
+        found = receipts.standing(self.state, "listing_notice")
+        self.assertEqual((found["grade"], reasons(found["problems"])), ("invalid", {"capture_changed"}))
+        (self.work / "dte_primary.py").write_text("# edited\n", encoding="utf-8")
+        found = receipts.standing(self.state, "mean_dte")
+        self.assertEqual((found["grade"], reasons(found["problems"])), ("invalid", {"script_changed"}))
+
+    def test_the_channel_decides_who_never_the_name_given(self):
+        self.assertEqual(receipts.who("chat"), {"by": "assistant", "channel": "chat"})
+        self.assertEqual(receipts.who("command_line"), {"by": "command_line", "channel": "command_line"})
+        for channel in ("review_page", "person", None, "Researcher"):
+            with self.subTest(channel=channel), self.assertRaises(Refused) as caught:
+                receipts.who(channel)
+            self.assertEqual(caught.exception.reason, "invalid_option")
+        self.ready_dataset()
+        read = self.training_read()
+        self.copy("dte_primary.py")
+        receipts.record_computed(self.state, "mean_dte", script=self.work / "dte_primary.py",
+                                 inputs={"contracts": {"read_id": read["read_id"]}}, definition=DTE_DEFINITION,
+                                 channel="chat")
+        self.assertEqual(brief(receipts.standing(self.state, "mean_dte"))[0][0], ("calculated", "assistant", "chat"))
+
+    def test_a_chat_approval_reads_as_the_assistants(self):
+        proposal = dataset_proposals.propose(self.state, dataset_id="desk-chat", kind="observations",
+                                             source="Synthetic", version="1", path=self.copy("contracts_clean.csv"))
+        approved = dataset_proposals.approve(self.state, proposal["proposal_id"], proposal["proposal_sha256"],
+                                             reviewer="Researcher", channel="chat")
+        self.assertEqual((approved["by"], approved["channel"], approved["reviewer"]), ("assistant", "chat", "Researcher"))
+        self.catalog = dataset_proposals.catalog(self.state)
+        exploration.split(self.state, "desk-chat", training_through="2031-03-06")
+        read = exploration.read_partition(self.state, "desk-chat", "training", purpose="test")
+        self.copy("dte_primary.py")
+        receipts.record_computed(self.state, "contract_count", script=self.work / "dte_primary.py",
+                                 inputs={"contracts": {"read_id": read["read_id"]}},
+                                 definition="Number of distinct contract ids in the input.")
+        fact = receipts.standing(self.state, "contract_count")["facts"][1]
+        self.assertEqual((fact["fact"], fact["by"], fact["channel"], fact["label"]),
+                         ("data_approved", "assistant", "chat", "Researcher"))
+
+    def test_records_made_before_channels_read_as_the_assistants(self):
+        claim = self.record_dte("mean_dte")
+        old = {key: value for key, value in claim.items()
+               if key not in ("receipt_sha256", "by", "channel", "program_form", "program_sha256")}
+        old["claim_id"] = "old_mean"
+        receipts._insert_claim(self.state, receipts._seal(old))
+        fact = receipts.standing(self.state, "old_mean")["facts"][0]
+        self.assertEqual(fact, {"fact": "calculated", "by": "assistant", "channel": None,
+                                "recorded_before_channels": True, "script_sha256": claim["script_sha256"]})
+
+    def test_bundled_example_data_is_a_fact_and_a_note(self):
+        exploration.split(self.state, "synthetic-ledger", training_through="2026-06-04")
+        read = exploration.read_partition(self.state, "synthetic-ledger", "training", purpose="example")
+        script = self.work / "rows.py"
+        script.write_text("import json, sys\nrows = json.load(open(sys.argv[1], encoding='utf-8'))['inputs']['ledger']\n"
+                          "json.dump({'values': {'row_count': len(rows)}}, open(sys.argv[2], 'w', encoding='utf-8'))\n",
+                          encoding="utf-8")
+        receipts.record_computed(self.state, "row_count", script=script, inputs={"ledger": {"read_id": read["read_id"]}},
+                                 definition="Number of rows in the input.")
+        found = receipts.standing(self.state, "row_count")
+        self.assertIn(("data_not_approved", "jarvis", None), brief(found)[0])
+        self.assertEqual(found["facts"][1]["origin"], "bundled_example")
+        self.assertEqual(brief(found)[1], ["bundled_example_data"])
+
+    def test_nothing_about_the_value_shows_before_the_second_calculation(self):
+        self.ready_dataset()
+        read = self.training_read()
+        self.copy("dte_primary.py")
+        receipts.record_computed(self.state, "mean_dte", script=self.work / "dte_primary.py",
+                                 inputs={"contracts": {"read_id": read["read_id"]}},
+                                 definition=DTE_DEFINITION + " It is 25.5.")
+        self.assertNotIn("25.5", json.dumps(receipts.standing(self.state, "mean_dte")))
+        self.assertEqual(recompute.status(self.state, "mean_dte")["state"], "pending")
+

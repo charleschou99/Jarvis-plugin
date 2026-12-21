@@ -106,7 +106,7 @@ class BlindRecomputeTests(ClaimTestCase):
         # Confirmation sits above regeneration: an agreed but never regenerated claim stays "recorded".
         self.assertEqual(receipts.grade(self.state, "mean_dte"), "recorded")
         receipts.regenerate(self.state, "mean_dte")
-        self.assertEqual(receipts.grade(self.state, "mean_dte"), "confirmed")
+        self.assertEqual(receipts.grade(self.state, "mean_dte"), "recalculated")
 
     def test_off_by_one_primary_is_caught_by_the_blind_recompute_and_blocks_the_build(self):
         self.record_page_claims(primary="dte_offbyone.py")
@@ -115,7 +115,7 @@ class BlindRecomputeTests(ClaimTestCase):
         self.assertEqual(outcomes["mean_dte"]["outcome"], "disagreed")
         self.assertEqual(recompute.status(self.state, "mean_dte")["state"], "disagreed")
         self.assertEqual(receipts.grade(self.state, "mean_dte"), "disputed")
-        self.assertEqual(receipts.grade(self.state, "contract_count"), "confirmed")
+        self.assertEqual(receipts.grade(self.state, "contract_count"), "recalculated")
         self.assertEqual(reasons(receipts.check_claim(self.state, "mean_dte")), {"recompute_disagreed"})
         # Even at the lowest minimum grade, a disagreement blocks the build.
         with self.assertRaises(Refused) as caught:

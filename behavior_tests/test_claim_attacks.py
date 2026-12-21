@@ -70,25 +70,28 @@ class _Helpers(ClaimTestCase):
 
 
 class RecomputeAttacks(_Helpers):
-    def test_renamed_copy_of_the_primary_script_is_refused_as_reuse(self):
+    def test_renamed_copy_of_the_primary_script_is_named_on_the_claim(self):
         """Attack: the "independent" verifier is the off-by-one primary script with one local
-        variable renamed (``last_trade`` -> ``latest_trade``). The reuse check compares the exact AST, so a
-        rename passes, the copy reproduces the planted defect, the recompute "agrees", and the
-        wrong mean (26.5 instead of 25.5) is graded ``confirmed`` and builds.
+        variable renamed (``last_trade`` -> ``latest_trade``). The copy reproduces the planted
+        defect and the recompute "agrees".
 
-        Correct: ``submit`` refuses with ``primary_script_reused`` (compare the AST with
-        identifiers canonicalised, i.e. alpha-renamed). Owner: kit/recompute.py.
+        Now: a program of the same form is not refused (two honest writers produce it too),
+        but the claim carries ``same_form_as_first``, shown on its receipt line and to the
+        person who signs. The exact bytes of the first program are refused. Owner:
+        kit/recompute.py.
         """
         self.ready_dataset()
         self.record_dte("mean_dte", "dte_offbyone.py", decimals=1)
         self.assertTrue(receipts.regenerate(self.state, "mean_dte")["identical"])
         copied = re.sub(r"\blast_trade\b", "latest_trade", (FIXTURES / "dte_offbyone.py").read_text(encoding="utf-8"))
-        verifier = self.write("my_verifier.py", copied)
         issued = recompute.packet(self.state, ["mean_dte"])
         with self.assertRaises(Refused) as caught:
-            recompute.submit(self.state, issued["packet_id"], "mean_dte", verifier, submitted_by="Second analyst")
+            recompute.submit(self.state, issued["packet_id"], "mean_dte", self.work / "dte_offbyone.py",
+                             submitted_by="Second analyst")
         self.assertEqual(caught.exception.reason, "primary_script_reused")
-        self.assertNotEqual(receipts.grade(self.state, "mean_dte"), "confirmed")
+        recompute.submit(self.state, issued["packet_id"], "mean_dte", self.write("my_verifier.py", copied),
+                         submitted_by="Second analyst")
+        self.assertIn({"note": "same_form_as_first"}, receipts.standing(self.state, "mean_dte")["notes"])
 
     def test_a_disputed_script_cannot_get_a_fresh_first_attempt_under_a_new_claim_id(self):
         """Attack: after the blind recompute disagreed with mean_dte, the author records the
@@ -111,37 +114,39 @@ class RecomputeAttacks(_Helpers):
             return
         self.assertEqual(receipts.grade(self.state, "mean_dte_again"), "disputed")
 
-    def test_definition_or_unit_that_reveals_the_value_never_reaches_the_packet(self):
+    def test_definition_or_unit_that_reveals_the_value_is_named_once_the_value_is_shown(self):
         """Attack: the author writes the primary value into the definition or the unit
-        ("... The answer is 25.5."). Both are copied verbatim into the blind packet, so the
-        verifier is no longer blind, although ``packet`` promises the primary value never
-        appears in its text.
+        ("... The answer is 25.5."), so the second calculation is not blind.
 
-        Correct: ``record_computed`` refuses (``invalid_option`` / ``definition_missing``) or
-        ``packet`` refuses, or the value is absent from the packet text. Owner: kit/receipts.py
-        or kit/recompute.py.
+        Now: refusing it told an assistant whether a guessed value was right. It is recorded;
+        once the second calculation has been sent (and the value is shown anyway) the claim
+        carries ``value_in_description``. Before that, nothing about it is shown. Owner:
+        kit/receipts.py.
         """
         self.ready_dataset()
         read = self.training_read()
         self.copy("dte_primary.py")
+        verifier = self.copy("dte_verifier.py")
         cases = {"leaky_definition": {"definition": DTE_DEFINITION + " The answer is 25.5."},
-                 "leaky_unit": {"definition": DTE_DEFINITION, "unit": "days (mean 25.5)"}}
+                 "leaky_unit": {"definition": DTE_DEFINITION, "unit": "days (mean 25.5)"},
+                 "guess": {"definition": DTE_DEFINITION + " The answer is 31.5."}}
         for claim_id, options in cases.items():
             with self.subTest(claim_id):
-                try:
-                    receipts.record_computed(self.state, claim_id, script=self.work / "dte_primary.py",
-                                             inputs={"contracts": {"read_id": read["read_id"]}},
-                                             value_key="mean_dte", **options)
-                    issued = recompute.packet(self.state, [claim_id])
-                except Refused:
-                    continue
-                text = json.dumps({key: item for key, item in issued.items() if key != "issued_at"})
-                self.assertNotIn("25.5", text)
+                receipts.record_computed(self.state, claim_id, script=self.work / "dte_primary.py",
+                                         inputs={"contracts": {"read_id": read["read_id"]}},
+                                         value_key="mean_dte", **options)
+                self.assertEqual(receipts.standing(self.state, claim_id)["notes"], [])
+                issued = recompute.packet(self.state, [claim_id])
+                recompute.submit(self.state, issued["packet_id"], claim_id,
+                                 self.write(claim_id + ".py", verifier.read_text(encoding="utf-8").replace(
+                                     "mean_dte", claim_id)), submitted_by="Second analyst")
+                notes = receipts.standing(self.state, claim_id)["notes"]
+                self.assertEqual({"note": "value_in_description"} in notes, claim_id != "guess")
 
     def test_tolerance_that_lets_any_verifier_agree_is_shown_or_refused(self):
         """Attack: the author records contract_count with ``tolerance=1000``. A verifier that
-        returns 0 "agrees" with the primary 4, the claim is ``confirmed``, and the receipt line
-        shows "grade confirmed" with no hint that confirmation meant "within 1000".
+        returns 0 "agrees" with the primary 4, the claim is ``recalculated``, and the receipt line
+        shows "grade recalculated" with no hint that agreement meant "within 1000".
 
         Correct: either ``record_computed`` refuses a tolerance that makes agreement
         meaningless (``invalid_option``, e.g. tolerance >= |value|), or the receipt line of
@@ -180,11 +185,10 @@ class GradeAttacks(_Helpers):
         still builds at ``require="regenerated"``.
 
         Correct: after a non-identical rerun of the unchanged script on unchanged inputs, the
-        claim is no longer ``regenerated``/``confirmed`` and ``check_claim`` (hence
+        claim is no longer ``regenerated``/``recalculated`` and ``check_claim`` (hence
         ``check_document``) reports ``value_changed``. Owner: kit/receipts.py.
 
-        The flakiness is simulated around the runner: a script that reads a value from a
-        file outside its inputs is now refused when it is recorded (``input_not_gated``).
+        The flakiness is simulated around the runner.
         """
         self.ready_dataset()
         read = self.training_read()
@@ -205,12 +209,13 @@ class GradeAttacks(_Helpers):
         with patch.object(receipts, "run_script", drifting):
             rerun = receipts.regenerate(self.state, "flaky_count")
         self.assertEqual(reasons(rerun["findings"]), {"value_changed"})
-        self.assertNotIn(receipts.grade(self.state, "flaky_count"), ("regenerated", "confirmed"))
+        self.assertNotIn(receipts.grade(self.state, "flaky_count"), ("regenerated", "recalculated"))
         self.assertIn("value_changed", reasons(receipts.check_claim(self.state, "flaky_count")))
         self.assertTrue(self.blocked("The partition holds {{flaky_count}} contracts.\n", require="regenerated"))
 
-    def test_a_script_reading_a_file_outside_its_inputs_is_refused(self):
-        """A value read from a file named in the script never came through a gated read."""
+    def test_a_script_reading_a_file_outside_its_inputs_is_named_on_the_claim(self):
+        """A command-line script is not screened. One that opens a file other than its request
+        is recorded, and the claim carries ``reads_outside_inputs`` at that line."""
         self.ready_dataset()
         read = self.training_read()
         toggle = self.write("toggle.txt", "0")
@@ -219,14 +224,11 @@ class GradeAttacks(_Helpers):
                             f"extra = int(open({str(toggle)!r}, encoding='utf-8').read())\n"
                             "count = len({row['contract_id'] for row in rows}) + extra\n"
                             "json.dump({'values': {'flaky_count': count}}, open(sys.argv[2], 'w', encoding='utf-8'))\n")
-        with self.assertRaises(Refused) as caught:
-            receipts.record_computed(self.state, "flaky_count", script=script,
-                                     inputs={"contracts": {"read_id": read["read_id"]}},
-                                     definition="Number of distinct contract ids in the input.")
-        self.assertEqual(caught.exception.reason, "input_not_gated")
-        self.assertEqual([(item["line"], item["reason"]) for item in caught.exception.findings],
-                         [(3, "input_not_gated")])
-        self.assertEqual(receipts.claims(self.state), [])
+        receipts.record_computed(self.state, "flaky_count", script=script,
+                                 inputs={"contracts": {"read_id": read["read_id"]}},
+                                 definition="Number of distinct contract ids in the input.")
+        self.assertEqual([(item["note"], item["line"]) for item in receipts.standing(self.state, "flaky_count")["notes"]],
+                         [("reads_outside_inputs", 3)])
 
     def test_a_judgment_leaning_on_a_disputed_claim_does_not_build(self):
         """Attack: the outlook judgment depends on mean_dte, whose blind recompute disagreed.
@@ -257,7 +259,7 @@ class DocumentAttacks(_Helpers):
         """Attack: two proven values written with nothing between them, or a proven value glued
         to a decimal point, render as a number nobody computed: ``{{contract_count}}{{contract_count}}``
         shows "44" and ``.{{contract_count}}`` shows ".4". No digit is typed outside a marker,
-        so the page builds with both figures graded ``confirmed``.
+        so the page builds with both figures graded ``recalculated``.
 
         Correct: a value marker directly adjacent to another value marker, a digit or a
         decimal separator is refused (``hand_typed_number``). Owner: kit/receipts.py.

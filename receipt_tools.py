@@ -12,7 +12,10 @@ What stays with the researcher, exactly as with a research brief (``jarvis_appro
     compared the saved copy with the real source and said yes;
   * making choices final: ``jarvis_freeze_exploration`` is called only after the researcher
     says so. It unlocks the part of the data kept aside.
-A chat approval is a workflow checkpoint, not an authenticated signature.
+A chat approval is a workflow checkpoint, not an authenticated signature. Every call here
+reaches Jarvis through the chat channel, so whatever it records is recorded as the
+assistant's (``by`` "assistant", ``channel`` "chat"), whatever name the call carries. A
+name such as ``reviewer`` is kept as a label and never shown as if Jarvis knew it.
 
 What Jarvis will run: a calculation written in chat runs only if it passes the screen in
 ``kit/calc_programs.py`` (arithmetic on rows read through Jarvis; no files, network or
@@ -50,7 +53,8 @@ INSTRUCTIONS = (
     "plain summary and every warning, and call jarvis_approve_source only after their explicit yes. Never quote "
     "a file you wrote or exported yourself. "
     "Call jarvis_freeze_exploration only after the researcher says their choices are final. "
-    "A number counts as proven only after a second, separately written calculation agrees."
+    "A number is recalculated only after Jarvis reran it and a second, separately written calculation agrees. "
+    "Whatever you record in chat is recorded as yours, not as the researcher's."
 )
 GUIDE = """\
 Claim receipts: working with a researcher who is not technical
@@ -72,21 +76,17 @@ their Jarvis folder: {folder}
 3. Reading. jarvis_read_partition with role "training" returns a reading ID and a preview
    of the rows. Each calculation names the readings it uses.
 4. Numbers. For each number, write a small program (contract below) and record it with
-   jarvis_record_computed_claim. Describe the calculation in plain words and leave the
-   result out of the description. Every number the program uses other than 0, 1 and 2
-   (a cut-off, a window, a start date, a rounding) must be written in the description
-   too, with what it is for. Jarvis refuses a program that uses a number the description
-   does not mention, or that compares the data with a word the description does not use
-   (a filter on "ZEPH" needs "ZEPH" in it), and tells you which. Add it only if the researcher
-   agrees with it or it comes from a quoted source; a number remembered from memory is not
-   a reason. The program must work from the rows: Jarvis runs it again with no rows and
-   refuses a result that does not change. A program may return a word only if it is a
-   label from the data (a ticker, a date). Give a tolerance only with decimals, at most
-   half of the last digit shown. Jarvis keeps the result hidden until the second check.
+   jarvis_record_computed_claim. Describe the calculation in plain words, and write in
+   the description every number the program uses other than 0, 1 and 2 (a cut-off, a
+   window, a start date, a rounding) and every word it filters the data on, with what it
+   is for. Jarvis does not refuse a program for these; it lists any it cannot find in the
+   description as notes, which the researcher sees before signing. A program may return a
+   word only if it is a label from the data (a ticker, a date). Give a tolerance only with
+   decimals, at most half of the last digit shown. Jarvis keeps the result hidden until
+   the second check.
 5. The second check. jarvis_issue_recompute_packet, then a second program written from
-   the description alone, sent with jarvis_submit_recompute. The second program is held
-   to the same description: it may use no number the description does not mention. A copy of
-   the first program, renamed or with lines that do nothing, is refused. If you can start a helper
+   the description alone, sent with jarvis_submit_recompute. The first program itself is
+   refused; one of the same form is accepted and noted for the researcher. If you can start a helper
    assistant, give it only the packet and let it write and send the program; never show
    it the first program. If you cannot, write it yourself from the description without
    looking back at the first program, and tell the researcher both calculations came
@@ -106,7 +106,8 @@ their Jarvis folder: {folder}
 7. Opinions. Record them with jarvis_record_judgment. On the page the sentence starts
    with "Judgment:" and holds no digits.
 8. The page. One statement per line, in plain text: no links, images, HTML or special
-   spaces. {{label}} inserts a calculated number and [[label]] cites a statement. Leave
+   spaces. A page shows every number as recalculated at best: only the researcher can
+   sign a claim, and not from chat. {{label}} inserts a calculated number and [[label]] cites a statement. Leave
    a plain space or sentence punctuation around each number, with no sign, bracket,
    emphasis or scale word such as "k" or "million" touching it; record a unit with the
    claim instead. Check with jarvis_check_document and read its plain_words back, line
@@ -135,6 +136,7 @@ Program = Annotated[str, Field(min_length=1, max_length=calc_programs.MAX_CHARS)
 # The recall grade uses the receipts vocabulary. A verified finding's stored recipe reran on
 # its stored rows and matched; no independent party has confirmed it.
 RECALL_GRADES = {"verified": "regenerated", "mismatch": "invalid", "missing": "invalid", "unreadable": "invalid"}
+CHANNEL = "chat"
 HIDDEN = "Hidden until the second, independent calculation has been sent."
 
 
@@ -222,9 +224,13 @@ def register(mcp, state_dir, read, write):
             raise refused(error) from error
 
     def blind(state, record):
-        """A claim as these tools show it: a computed value stays hidden until the second check."""
-        shown = {**record, "grade": receipts.grade(state, record["claim_id"])}
-        shown["plain_words"] = plain_words.grade(record["kind"], shown["grade"])
+        """A claim and its standing as these tools show them; a computed value stays hidden
+        until the second check."""
+        found = receipts.standing(state, record["claim_id"])
+        shown = {**record, "grade": found["grade"], "standing": found,
+                 "plain_words": " ".join([plain_words.grade(record["kind"], found["grade"])]
+                                         + [plain_words.fact(item) for item in found["facts"]]
+                                         + [plain_words.note(item) for item in found["notes"]])}
         if record["kind"] == "computed" and recompute.status(state, record["claim_id"])["state"] == "pending":
             shown.pop("receipt_sha256", None)
             shown["value"] = None
@@ -251,7 +257,7 @@ def register(mcp, state_dir, read, write):
         path = fenced(csv_path)
         proposal = call(dataset_proposals.propose, dataset_id=dataset_id, kind=kind, source=source,
                         version=version, path=path, checks=[item.model_dump() for item in checks or ()],
-                        proposed_by="MCP host")
+                        proposed_by="assistant in chat")
         proposal = with_words(proposal)
         proposal["researcher_next_step"] = (
             "Read the researcher the headline, every warning and every note in plain_words, then ask the "
@@ -269,16 +275,18 @@ def register(mcp, state_dir, read, write):
     def jarvis_approve_dataset(proposal_id: ProposalId, proposal_sha256: Hash,
                                answers: Annotated[dict[str, Text], Field(max_length=100)] | None = None,
                                reviewer: Name = "Researcher") -> dict[str, Any]:
-        """Record the researcher's approval of the displayed data file, only after they explicitly agree.
+        """Record, in chat, the researcher's approval of the displayed data file, only after they explicitly agree.
 
         Use the exact proposal ID and hash that were shown. ``answers`` maps each warning's
         flag_id to what the researcher said about it. Never infer approval from a request to
-        load, check or analyse a file. The reviewer name is a label, not an authenticated identity.
+        load, check or analyse a file. It is recorded as approved by the assistant in chat;
+        ``reviewer`` is kept only as a label.
         """
         approved = call(dataset_proposals.approve, proposal_id, proposal_sha256, reviewer=reviewer,
-                        acknowledged_flags=answers or {})
-        return {**approved, "plain_words": f"Recorded: {reviewer} approved the data file "
-                f"'{approved['dataset_id']}'. Next, decide where the working part of the data ends."}
+                        acknowledged_flags=answers or {}, channel=CHANNEL)
+        return {**approved, "plain_words": f"Recorded by the assistant in chat: approval of the data file "
+                f"'{approved['dataset_id']}', said to be the researcher's (name given: {approved['reviewer']}, which "
+                "Jarvis does not check). Next, decide where the working part of the data ends."}
 
     @mcp.tool(annotations=write)
     def jarvis_read_partition(dataset_id: DatasetId, role: Literal["training", "holdout"], purpose: Text,
@@ -301,11 +309,13 @@ def register(mcp, state_dir, read, write):
         """Make the researcher's choices final, only after they say so. This unlocks the part kept aside.
 
         ``choices`` records what was settled on the working part (method, settings, claim
-        labels). It cannot be changed afterwards.
+        labels). It cannot be changed afterwards. It is recorded as done by the assistant in
+        chat; ``frozen_by`` is kept only as a label.
         """
-        stored = call(exploration.freeze, dataset_id, choices=choices, frozen_by=frozen_by)
-        return {**stored, "plain_words": f"Recorded: the choices for '{dataset_id}' are final and cannot be "
-                "changed. The part of the data kept aside can now be read for the final test."}
+        stored = call(exploration.freeze, dataset_id, choices=choices,
+                      frozen_by=f"assistant in chat (name given: {frozen_by})")
+        return {**stored, "plain_words": f"Recorded by the assistant in chat: the choices for '{dataset_id}' are "
+                "final and cannot be changed. The part of the data kept aside can now be read for the final test."}
 
     @mcp.tool(annotations=write)
     def jarvis_record_computed_claim(
@@ -326,11 +336,14 @@ def register(mcp, state_dir, read, write):
                 made = receipts.record_computed(
                     state, claim_id, script=script,
                     inputs={name: {"read_id": read} for name, read in inputs.items()},
-                    definition=definition, value_key=value_key, decimals=decimals, unit=unit, tolerance=tolerance)
+                    definition=definition, value_key=value_key, decimals=decimals, unit=unit, tolerance=tolerance,
+                    channel=CHANNEL)
             return blind(state, made)
         shown = call(record)
-        shown["plain_words"] = ("Recorded. The result is hidden until a second, separately written calculation "
-                                "has been sent; ask for the second check next.")
+        notes = [plain_words.note(item) for item in shown["standing"]["notes"]]
+        shown["plain_words"] = " ".join(["Recorded. The result is hidden until a second, separately written "
+                                         "calculation has been sent; ask for the second check next."]
+                                        + (["Notes for the researcher:"] + notes if notes else []))
         return shown
 
     def source_words(proposal):
@@ -343,7 +356,8 @@ def register(mcp, state_dir, read, write):
         ``locator`` says where it came from: a web address or the document's reference.
         """
         path = fenced(capture_path)
-        proposal = source_words(call(source_approvals.propose, path=path, locator=locator, proposed_by="MCP host"))
+        proposal = source_words(call(source_approvals.propose, path=path, locator=locator,
+                                     proposed_by="assistant in chat"))
         proposal["researcher_next_step"] = (
             "Read the researcher the headline and every warning in plain_words, ask them to compare the copy with "
             "the real source, then ask the question. Call jarvis_approve_source only after they explicitly say yes.")
@@ -358,16 +372,18 @@ def register(mcp, state_dir, read, write):
     def jarvis_approve_source(proposal_id: ProposalId, proposal_sha256: Hash,
                               answers: Annotated[dict[str, Text], Field(max_length=20)] | None = None,
                               reviewer: Name = "Researcher") -> dict[str, Any]:
-        """Record the researcher's approval of the displayed saved source, only after they explicitly agree.
+        """Record, in chat, the researcher's approval of the displayed saved source, only after they explicitly agree.
 
         Use the exact proposal ID and hash that were shown. ``answers`` maps each warning's
-        flag_id to what the researcher said about it. The reviewer name is a label, not an
-        authenticated identity.
+        flag_id to what the researcher said about it. It is recorded as approved by the
+        assistant in chat; ``reviewer`` is kept only as a label.
         """
         approved = call(source_approvals.approve, proposal_id, proposal_sha256, reviewer=reviewer,
-                        acknowledged_flags=answers or {})
-        return {**approved, "plain_words": f"Recorded: {reviewer} approved this saved copy as a source. Its exact "
-                "words can now be quoted, naming the same place it came from."}
+                        acknowledged_flags=answers or {}, channel=CHANNEL)
+        return {**approved, "plain_words": "Recorded by the assistant in chat: approval of this saved copy as a "
+                f"source, said to be the researcher's (name given: {approved['reviewer']}, which Jarvis does not "
+                "check). Its exact words can now be quoted, naming the same place it "
+                "came from."}
 
     @mcp.tool(annotations=write)
     def jarvis_record_sourced_claim(claim_id: ClaimId, locator: Text, excerpt: Text,
@@ -385,11 +401,14 @@ def register(mcp, state_dir, read, write):
 
     @mcp.tool(annotations=read)
     def jarvis_list_claims(claim_id: ClaimId | None = None) -> dict[str, Any]:
-        """List recorded claims, or one claim, with grades, plain words and integrity findings."""
+        """List recorded claims, or one claim, with grades, standing (facts, notes, problems) and plain words."""
         def listed(state):
             chosen = [receipts.claim(state, claim_id)] if claim_id else receipts.claims(state)
-            return {"claims": [{**blind(state, record), "findings": receipts.check_claim(state, record["claim_id"])}
-                               for record in chosen]}
+            found = []
+            for record in chosen:
+                shown = blind(state, record)
+                found.append({**shown, "findings": shown["standing"]["problems"]})
+            return {"claims": found}
         return call(listed)
 
     @mcp.tool(annotations=write)
@@ -415,11 +434,12 @@ def register(mcp, state_dir, read, write):
         """Run a second, separately written calculation for one claim of a packet and record the outcome.
 
         When it agrees, Jarvis also runs the first calculation once more: a number is
-        proven only if the first calculation repeats and the second one agrees.
+        recalculated only if the first calculation repeats and the second one agrees.
         """
         def submit(state):
             with calc_programs.stored(state, program) as script:
-                outcome = recompute.submit(state, packet_id, claim_id, script, submitted_by=checked_by)
+                outcome = recompute.submit(state, packet_id, claim_id, script, submitted_by=checked_by,
+                                           channel=CHANNEL)
             if outcome["state"] == "agreed" and receipts.grade(state, claim_id) == "recorded":
                 try:
                     receipts.regenerate(state, claim_id)
@@ -429,8 +449,8 @@ def register(mcp, state_dir, read, write):
         outcome = call(submit)
         if outcome["state"] != "agreed":
             words = plain_words.refusal("recompute_disagreed")
-        elif outcome["grade"] == "confirmed":
-            words = plain_words.grade("computed", "confirmed")
+        elif outcome["grade"] == "recalculated":
+            words = plain_words.grade("computed", "recalculated")
         else:
             words = ("The second calculation agreed, but the number is not proven yet: "
                      + plain_words.grade("computed", outcome["grade"]))
@@ -452,8 +472,8 @@ def register(mcp, state_dir, read, write):
     def jarvis_build_document(source: Document) -> dict[str, Any]:
         """Build the page with its values and a Receipts section, or refuse and say which lines lack proof.
 
-        A page built from chat needs every number confirmed by a second calculation. There is
-        no lower setting here, so a page cannot be used to read a number before its second check.
+        A page built from chat needs every number recalculated. There is no lower setting
+        here, so a page cannot be used to read a number before its second check.
         """
         try:
             return receipts.build_document(state_dir(), source)

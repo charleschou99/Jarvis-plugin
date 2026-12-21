@@ -57,6 +57,23 @@ class PlainWordsTests(unittest.TestCase):
                 self.assertIsNone(JARGON.search(words), words)
         self.assertIsNone(JARGON.search(plain_words.LEGEND), plain_words.LEGEND)
 
+    def test_every_fact_and_note_code_has_words_without_jargon(self):
+        source = "".join((ROOT / name).read_text(encoding="utf-8")
+                         for name in ("kit/receipts.py", "kit/script_constants.py"))
+        facts = set(re.findall(r'"fact": "([a-z_]+)"', source))
+        notes = set(re.findall(r'"note": "([a-z_]+)"', source)) | set(re.findall(r'note\("([a-z_]+)"', source))
+        self.assertGreaterEqual(facts, {"calculated", "rerun_identical", "second_calculation_agreed", "data_approved",
+                                        "data_not_approved", "source_approved", "split_rule"})
+        self.assertEqual(sorted(facts - set(plain_words.FACTS)), [])
+        self.assertEqual(sorted(notes - set(plain_words.NOTES)), [])
+        for code in plain_words.NOTES:
+            self.assertIsNone(JARGON.search(plain_words.note({"note": code})), code)
+        for by in plain_words.BY:
+            for code in plain_words.FACTS:
+                words = plain_words.fact({"fact": code, "by": by, "label": "Ada"})
+                self.assertIsNone(JARGON.search(words), words)
+                self.assertIn("does not check", words)
+
     def test_a_refusal_leads_with_words_and_ends_with_the_reason_code(self):
         text = plain_words.refusal("holdout_not_frozen", "Freeze training choices before reading the holdout.")
         self.assertTrue(text.startswith("The part kept aside is still locked."), text)

@@ -31,7 +31,7 @@ Refusals at proposal (Jarvis has proof the bytes are not an outside source):
                             Jarvis stored there (a captured split, a stored calculation, a
                             dataset snapshot), or it is a page Jarvis built (it carries the
                             Receipts legend or a receipt line)
-  source_is_calculation     its bytes, or its program form (``receipts.program_sha256``), equal
+  source_is_calculation     its bytes, or its program form (``program_identity.form``), equal
                             the script of a recorded computed claim or of a second-check attempt
 
 Warnings at proposal (``FLAG_CHECKS``; each needs the researcher's answer at approval, never
@@ -71,7 +71,7 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from . import plain_words
+from . import plain_words, program_identity
 from .refusals import Refused  # noqa: F401  (re-exported for callers)
 from .store import digest, encode, now
 
@@ -134,7 +134,8 @@ def _calculation_hashes(state):
         if record["kind"] != "computed":
             continue
         scripts.add(record["script_sha256"])
-        program = receipts._stored_program(record)
+        code = receipts._intact_bytes(record["script_path"], record["script_sha256"])
+        program = program_identity.form(code) if code else record.get("program_sha256")
         if program:
             programs.add(program)
         for attempt in recompute.status(state, record["claim_id"])["attempts"]:
@@ -306,7 +307,7 @@ def propose(state, *, path, locator, proposed_by=None):
     except UnicodeDecodeError:
         raise Refused("source_not_text", "The saved copy is not UTF-8 text.") from None
     sha256 = _sha256(data).hexdigest()
-    program = receipts.program_sha256(data)
+    program = program_identity.form(data)
     _refuse_calculation_or_dataset(state, sha256, program, data)
     if _inside(path, state):
         raise Refused("source_written_by_jarvis", "The file is inside Jarvis's own state folder.")
@@ -335,20 +336,26 @@ def get_proposal(state, proposal_id):
     return {**proposal, "status": "approved" if approval(state, proposal_id) else "proposed"}
 
 
-def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags=None):
+def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags=None, channel="command_line"):
     """Approve the exact proposal, so its bytes can back sourced claims under its locator.
 
     ``acknowledged_flags`` maps each ``flag_id`` to the researcher's answer (nonempty).
+    ``reviewer`` is a label kept as typed; who recorded the approval is decided by
+    ``channel``, the surface the call came in on (``receipts.who``).
     Checks run in this order and the first failure is raised: unknown_source_proposal,
     hash_mismatch, invalid_reviewer, unknown_flag, unacknowledged_flag,
     source_is_calculation / input_not_gated (re-run on the stored hashes),
     source_already_approved. Returns::
 
         {"proposal_id": str, "proposal_sha256": str, "sha256": str, "locator": str,
-         "reviewer": str, "acknowledged_flags": {flag_id: answer, ...}, "approved_at": str}
+         "reviewer": str, "acknowledged_flags": {flag_id: answer, ...}, "by": str,
+         "channel": str, "approved_at": str}
 
-    Approving again with the same hash, reviewer and answers returns the stored approval.
+    Approving again with the same hash, reviewer, answers and channel returns the stored
+    approval.
     """
+    from . import receipts
+    caller = receipts.who(channel)
     proposal = get_proposal(state, proposal_id)
     if proposal_sha256 != proposal["proposal_sha256"]:
         raise Refused("hash_mismatch", "The hash does not match this proposal.", subject=proposal_id)
@@ -374,12 +381,12 @@ def approve(state, proposal_id, proposal_sha256, *, reviewer, acknowledged_flags
     existing = approval(state, proposal_id)
     if existing is not None:
         if (existing["proposal_sha256"] == proposal_sha256 and existing["reviewer"] == reviewer
-                and existing["acknowledged_flags"] == acknowledged):
+                and existing["acknowledged_flags"] == acknowledged and existing.get("channel") == channel):
             return existing
         raise Refused("source_already_approved", "This proposal is already approved.", subject=proposal_id)
     record = {"proposal_id": proposal_id, "proposal_sha256": proposal_sha256, "sha256": proposal["sha256"],
               "locator": proposal["locator"], "reviewer": reviewer, "acknowledged_flags": acknowledged,
-              "approved_at": now()}
+              **caller, "approved_at": now()}
     try:
         _write_once(_approval_file(state, proposal_id), encode(record).encode("utf-8"))
     except FileExistsError:

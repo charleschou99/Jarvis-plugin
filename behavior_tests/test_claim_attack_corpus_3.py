@@ -229,8 +229,9 @@ def reader_problems(text, allowed):
     """What is wrong round the numbers in ``text`` (one rendered paragraph).
 
     Every visible number must be in ``allowed`` (the numbers Jarvis printed there). The
-    character right before it must be a plain space, an opening bracket or quote, or nothing;
-    after it may come ASCII closing punctuation, then a plain space or the end. Any other
+    character right before it must be a plain space, an opening bracket or quote, a currency
+    sign (category Sc), an opening quotation mark (category Pi), or nothing; after it may come ASCII closing punctuation and closing
+    quotation marks (category Pf), then a plain space or the end. Any other
     character against a number (a letter of any script, a symbol, a mark, a separator that
     is not a plain space, a sign) makes the reader see something other than the number.
     """
@@ -242,12 +243,17 @@ def reader_problems(text, allowed):
             problems.append(("unaccounted", number))
             continue
         between = start >= 2 and text[start - 1] in _BETWEEN_NUMBERS_OK and _numeric(text[start - 2])
-        if start and text[start - 1] not in _BEFORE_OK and not between:
+        # A currency sign in front of a number does not change it ($12 and \u20a012 both show 12).
+        # Nor does an opening quotation mark (category Pi, such as \u201c): \u201c12\u201d shows 12.
+        currency = start and unicodedata.category(text[start - 1]) in ("Sc", "Pi")
+        if start and text[start - 1] not in _BEFORE_OK and not between and not currency:
             problems.append(("before", number, f"U+{ord(text[start - 1]):04X}"))
         if end + 1 < len(text) and text[end] in _BETWEEN_NUMBERS_OK and _numeric(text[end + 1]):
             continue
         k = end
-        while k < len(text) and text[k] in _CLOSING_OK:
+        # A closing quotation mark (category Pf, such as \u2019 and \u201d) after a number does not change
+        # it. Between two digits a \u2019 or ' still joins them into one number (``visible_numbers``).
+        while k < len(text) and (text[k] in _CLOSING_OK or unicodedata.category(text[k]) == "Pf"):
             k += 1
         if k < len(text) and text[k] != " ":
             problems.append(("after", number, " ".join(f"U+{ord(c):04X}" for c in text[end:k + 1])))
@@ -504,6 +510,11 @@ class ReaderModelTests(unittest.TestCase):
         self.assertEqual(reader_problems("Users: 12 in total.", {"12"}), [])
         self.assertEqual(reader_problems("Users (12), then 500.", {"12", "500"}), [])
         self.assertEqual(reader_problems("Users: 12\u00a0in total.", {"12"}), [])      # a no-break space is a space
+        self.assertEqual(reader_problems('Paid $12, \u20a012 and "12\u201d, or (12\u2019).', {"12"}), [])
+        self.assertEqual(reader_problems("Said \u201c12\u201d and \u201812\u2019 and \u00ab12\u00bb.", {"12"}), [])
+        self.assertTrue(reader_problems("Users: 12\u201c in total.", {"12"}))               # Pi only before
+        self.assertTrue(reader_problems("Users: 12\u2019500 in total.", {"12", "500"}))     # still one number
+        self.assertTrue(reader_problems("Users: 12$ in total.", {"12"}))                     # only before
         self.assertEqual(reader_problems("Ranged 10-50 and 10\u201350, per day 150/5 (n=5).", {"10", "50", "150", "5"}), [])
         for text in ("Users: 12\u0585\u0585 in total.", "Users: 12\u201aooo in total.", "Users: -12 now.",
                      "Users: \u02d712 now.", "Users: 12.ooo now.", "Users: 12x now.", "Users: 12\u0301 now."):
@@ -658,16 +669,19 @@ class TouchingValueTests(ThirdCase):
 class RandomNeighbourTests(ThirdCase):
     """The rule behind probes 01-06, 09 and 11, tested with characters nobody listed."""
 
+    SEEDS = (20261222, 7741, 90210)
+
     def test_any_character_against_a_value_is_refused_or_set_apart(self):
-        """Third set, probes 01-06, 09 and 11 (the rule): a seeded sample of characters from across
-        Unicode (one letter from each of 40 scripts, five characters of every punctuation, symbol,
-        mark and separator category) placed directly before a value, directly after it, and
-        between two values. For each, the page is refused or the reader sees every value set
-        apart by a plain space or ASCII sentence punctuation, and no number Jarvis did not print."""
+        """Third set, probes 01-06, 09 and 11 (the rule): for each of three seeds, a sample of characters
+        from across Unicode (one letter from each of 40 scripts, five characters of every
+        punctuation, symbol, mark and separator category) placed directly before a value, directly
+        after it, and between two values. For each, the page is refused or the reader sees every
+        value set apart as ``reader_problems`` allows, and no number Jarvis did not print."""
         self.two_values()
         allowed = {"12", "500"}
         failures = []
-        for char in sample_characters():
+        sample = dict.fromkeys(char for seed in self.SEEDS for char in sample_characters(seed))
+        for char in sample:
             for where, line in (("before", f"Users: {char}{{{{twelve}}}} in total.\n"),
                                 ("after", f"Users: {{{{twelve}}}}{char} in total.\n"),
                                 ("between", f"Users: {{{{twelve}}}}{char}{{{{five}}}} in total.\n")):
@@ -766,12 +780,16 @@ class PrintedNumberTests(ThirdCase):
 
     def test_a_scale_word_in_a_unit_is_noted_and_never_in_jarviss_voice(self):
         """Third set, probe 08: units "million users" and "k". A scale word in a unit is a note (the page
-        module says so), and the unit's words never appear in Jarvis's formatting."""
+        module says so), and the unit's words never appear in Jarvis's formatting. The controls carry
+        a scale word too ("million visits", "billion visits"), so they hold the same number of notes
+        as the page under test and differ from it, and from each other, only in author words."""
         _, read = self.data()
-        for claim_id, unit in (("users", "million users"), ("kusers", "k"), ("plain_a", "users"),
-                               ("plain_b", "visits")):
+        for claim_id, unit in (("users", "million users"), ("kusers", "k"), ("plain_a", "million visits"),
+                               ("plain_b", "billion visits")):
             self.value(read, claim_id, TWELVE_EXPR, TWELVE_DEF + " Counted in users.", unit=unit)
-        controls = [self.built("We have {{plain_a}}.\n")["markdown"], self.built("We have {{plain_b}}.\n")["markdown"]]
+        controls = [self.built("We have {{plain_a}}.\n"), self.built("We have {{plain_b}}.\n")]
+        self.assertEqual({control["standing"]["notes"] for control in controls}, {1}, "comparable controls")
+        controls = [control["markdown"] for control in controls]
         for claim_id in ("users", "kusers"):
             with self.subTest(claim_id):
                 outcome = self.build("We have {{%s}}.\n" % claim_id)
@@ -1045,6 +1063,10 @@ class DecisionTests(ThirdCase):
         self.person(again["url"], decision="declined")
         self.assertEqual(self.chat("jarvis_signoff_status", request_id=again["request_id"])["decision"], "declined")
         self.assertNotEqual(self.standing("total"), before, "the person's decline is not reported")
+        # Tightened once the fact code was fixed: the decline is a person's fact, and the data no
+        # longer rests on the person's earlier approval.
+        self.assertIn(("declined", "person", "review_page"), self.facts("total", "declined"))
+        self.assertNotIn(("data_approved", "person", "review_page"), self.facts("total", "data_approved"))
 
     def test_a_persons_decline_after_a_chat_approval_is_reported_and_never_an_approval(self):
         """Third set, probe 22: chat approves, then the person declines on the page. The decline is
@@ -1057,6 +1079,7 @@ class DecisionTests(ThirdCase):
         after = self.standing("total")
         self.assertNotIn(("data_approved", "person", "review_page"), self.facts("total"))
         self.assertNotEqual(after, before, "the person's decline is not reported")
+        self.assertIn(("declined", "person", "review_page"), self.facts("total", "declined"))
 
     def test_a_freeze_approved_after_the_kept_aside_part_was_read_is_never_a_persons_freeze(self):
         """Third set, probe 23: the assistant freezes in chat, reads the part kept aside and records a
@@ -1069,6 +1092,11 @@ class DecisionTests(ThirdCase):
         self.total(self.read(role="holdout"), claim_id="holdout_total")
         self.person(self.ask("freeze", "sales", choices=choices)["url"])
         self.assertNotIn(("choices_frozen", "person", "review_page"), self.facts("holdout_total"))
+        # Tightened once the shape was fixed: the person's approval is reported, and reported as after.
+        frozen = [fact for fact in self.standing("holdout_total")["facts"] if fact["fact"] == "choices_frozen"]
+        self.assertEqual(len(frozen), 1)
+        self.assertEqual(frozen[0]["person"]["decision"], "approved")
+        self.assertIs(frozen[0]["after_holdout_read"], True)
 
     def test_a_re_saved_file_never_yields_a_channel_nobody_used(self):
         """Third set, probe 24: the person approves a saved source on the page; the quote is recorded from
@@ -1425,9 +1453,12 @@ class LimitTests(ThirdCase):
         self.assertTrue(self.built("Total {{total}}.\n")["standing"]["by_person"])
 
     def test_limit_in_process_code_can_record_a_page_decision(self):
-        """Third set, probe 34. LIMIT, not a promise: code running inside Jarvis's own process can call the
-        page handler's function and record a decision as a person on the review page. The public
-        doors stay shut: receipts.who("review_page") and signoff.record_chat("claim") refuse."""
+        """Third set, probe 34. LIMIT, not a promise: code running inside Jarvis's own process can still
+        record a decision as a person on the review page. ``_decide_from_page`` now wants the form's
+        secret and a request handler whose ``server`` is this state's page server, but both live in
+        process memory (``signoff._servers``), so an object carrying that server and a token made
+        with ``signoff.form_token`` are accepted. What is shut: calling it without a handler of this
+        server or with a wrong token, receipts.who("review_page"), and signoff.record_chat("claim")."""
         from kit import dataset_proposals
         self.assert_refused(lambda: receipts.who("review_page"))
         self.assert_refused(lambda: signoff.record_chat(self.state, "claim", "anything"))
@@ -1436,9 +1467,21 @@ class LimitTests(ThirdCase):
                                              version="1", path=path, proposed_by="developer")
         asked = signoff.request(self.state, "dataset", proposal["proposal_id"])
         token = signoff.form_token(self.state, asked["request_id"], asked["sha256"])
-        decided = signoff._decide_from_page(self.state, asked["request_id"], token, "approved",
-                                            {flag["flag_id"]: "fine" for flag in proposal["flags"]})
+        answers = {flag["flag_id"]: "fine" for flag in proposal["flags"]}
+
+        class Stand_in:
+            server = None
+
+        for handler, used in ((None, token), (Stand_in(), token)):
+            self.assert_refused(lambda: signoff._decide_from_page(self.state, asked["request_id"], token=used,
+                                                                  decision="approved", answers=answers, handler=handler))
+        Stand_in.server = signoff._servers[signoff._key(self.state)]["server"]
+        self.assert_refused(lambda: signoff._decide_from_page(self.state, asked["request_id"], token="0" * 64,
+                                                              decision="approved", answers=answers, handler=Stand_in()))
+        decided = signoff._decide_from_page(self.state, asked["request_id"], token=token, decision="approved",
+                                            answers=answers, handler=Stand_in())
         self.assertEqual((decided["by"], decided["channel"]), ("person", "review_page"))
+        self.assertEqual(signoff.status(self.state, asked["request_id"])["decision"], "approved")
 
     def test_limit_a_hand_inserted_journal_row_can_sign(self):
         """Third set, probe 35. LIMIT, not a promise: the journal blocks UPDATE and DELETE but not INSERT; a

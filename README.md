@@ -1,8 +1,8 @@
 # Jarvis research plugin
 
-Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.6.3 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
+Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.6.4 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
 
-## Jarvis 0.6.3
+## Jarvis 0.6.4
 
 Jarvis now checks new ideas against saved research, including paused work. When it finds a duplicate, it names the profiles to compare before you decide whether to revise an idea or save a distinct one. Repeated lookups can reuse verified findings while the journal and bundled methods are unchanged. [How verification works](docs/research-memory.md#repeated-lookups)
 

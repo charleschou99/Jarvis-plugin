@@ -27,14 +27,22 @@ The review page is a page in your web browser that Jarvis itself shows, on this 
 
 The page shows exactly what you are deciding on and ends with two buttons, **Approve** and **Decline**. It is used for four decisions:
 
-- **A data file.** It shows what the assistant says the file is, any warnings Jarvis raised, rows from the file (the first three, the last three and fourteen that Jarvis picks at random, so nobody chose them), a count of every column, and a link to the whole file.
-- **A saved source.** It shows where the assistant says the copy came from, any warnings, and the whole saved copy as plain text. Anything a browser would hide, such as hidden text, comments in a web page or invisible characters, is made visible and marked.
+- **A data file.** It shows what the assistant says the file is, every warning Jarvis raised, rows from the file (the first three, the last three and fourteen that Jarvis picks at random, so nobody chose them), a count of every column, and a link to the whole file.
+- **A saved source.** It shows where the assistant says the copy came from, every warning, and the whole saved copy as plain text. Anything a browser would hide, such as hidden text, comments in a web page or invisible characters, is made visible and marked. If the saved web page carries styling or scripts, which can hide text or shrink it to nothing, the page says that Jarvis cannot tell which words a browser would show, marks the styled text, and asks you to compare with the real page in your own browser.
 - **Making your choices final.** It shows the choices and how the data was divided.
-- **Signing a number.** It shows the number, its description as the assistant wrote it, both calculations in full, the notes Jarvis made about them, and which data they read.
+- **Signing a number.** It shows the number, its description as the assistant wrote it, both calculations in full, the notes Jarvis made about them, and which data they read. The second calculation shown is the first one that was sent, because that is the one the number's receipt stands on.
 
-A decision on the review page is recorded as yours. A yes you give in the chat is recorded too, but as recorded by the assistant, because Jarvis cannot tell your yes from the assistant typing one. Only the review page can sign a number.
+**Warnings need your own answers.** For a data file or a saved source, the page asks you every warning Jarvis raised, even one the assistant already answered in the chat. The assistant's answers are shown next to the warning and marked as the assistant's words, not yours. **Approve** is refused until you have answered every warning yourself.
 
-If what the page showed changes before you decide, the page refuses your decision and says it is out of date. Ask the assistant for a new one. Declining records only that you did not approve. When you have decided, go back to the chat and tell the assistant.
+**What the page can and cannot prove.** The page says it at the top: Jarvis records that a decision came through the page, but any program on this computer, the assistant included if it can run commands or use a browser, could open the page and press a button too. Decide there only yourself.
+
+**Your decision and the chat.** A decision on the review page is recorded as yours. A yes you give in the chat is recorded too, but as recorded by the assistant, because Jarvis cannot tell your yes from the assistant typing one. Only the review page can sign a number. A yes in the chat never hides or replaces your decision on the page:
+
+- If you decline on the page, the receipt says so, even when the assistant said yes in the chat.
+- If something you approved on the page changes afterwards, the receipt says that no approval of yours carries it any more.
+- If you make your choices final on the page only after the part kept aside was read, the receipt says so.
+
+If what the page showed changes before you decide, the page refuses your decision and says it is out of date. Ask the assistant for a new one. Declining records that you did not approve. When you have decided, go back to the chat and tell the assistant.
 
 ### What you do
 
@@ -44,11 +52,11 @@ To start, say something like: "Jarvis, I want proof for every number. Use the fi
 2. **Read what Jarvis found.** The assistant reports a headline (rows and columns), any warnings, any notes and anything that blocks. A warning might say that a column holds the same value on every row, or that two names have identical rows and may be the same thing listed twice. A note needs no decision. A block means the file must be fixed first.
 3. **Decide on the data.** Ask for the review page and decide there, answering each warning in your own words. You can instead say yes in the chat. Asking the assistant to look at or analyse a file is not approval.
 4. **Say where the working part of the data ends.** Give a date or a share of users. Jarvis keeps the rest aside, locked, for one fair final test.
-5. **Ask your questions.** For every number the assistant writes a small calculation and a description of it in plain words, and Jarvis runs the calculation on your data. Jarvis keeps the result hidden until a second calculation, written from the description alone, has been sent. Jarvis also runs the first calculation again. When both agree, the number is **recalculated**. If the calculation uses a number or picks rows by a word that its description does not mention, Jarvis adds a note for you.
+5. **Ask your questions.** For every number the assistant writes a small calculation and a description of it in plain words, and Jarvis runs the calculation on your data. Jarvis does not state the result until a second calculation has been sent separately. Jarvis also runs the first calculation again. When both agree, the number is **recalculated**. Keeping the result back stops Jarvis from handing it to the second calculation. It does not stop the assistant from working the number out on its own, because the assistant can read the same data. So the receipt says only that the second calculation was sent separately, before Jarvis stated the value. If the two answers differ but fall within the margin the assistant set, the receipt prints both. If a calculation uses a number or picks rows by a word that its description does not mention, Jarvis adds a note for you.
 6. **Save a copy of any source you want quoted, and decide on it.** For a fact from a paper, a website or a notice, save the source in your Jarvis folder as text or as a web page. The assistant proposes the copy and says where it came from. Open the real source yourself and compare it with the copy, on the review page or in the chat, then decide. Only a copy that was approved can be quoted, and only with its exact words.
 7. **Expect opinions to be labelled.** They start with "Judgment:".
 8. **Sign the numbers you checked.** Ask the assistant for the review page of each number. Read the description, both calculations and the notes, and sign if you vouch for the number. The number is then **signed**. A signature stops counting if anything you were shown changes afterwards.
-9. **Ask for the page.** Jarvis checks it first and lists, line by line and in plain words, anything that stops it from being built. Text with digits that Jarvis cannot check, such as Q3 or a year in a heading, can stay if the assistant marks it as typed. The page then lists it as typed by the assistant and not checked.
+9. **Ask for the page.** Jarvis checks it first and lists, line by line and in plain words, anything that stops it from being built. Checking a draft never shows a number that Jarvis is still keeping back. Short text with digits that Jarvis cannot check, such as Q3 or a year in a heading, can stay if the assistant marks it as typed (at most 24 characters). The page then lists it in Jarvis's box as typed by the assistant and not checked.
 10. **Say when your choices are final.** Do it on the review page, or say so in the chat. Only then does the part kept aside open for the final test. This cannot be undone.
 
 ### An example
@@ -72,24 +80,33 @@ Assistant: The page has 6 statements. 1 line cannot be shown yet because the pro
            here was typed by hand. I removed "about 25 days". All 6 statements now have proof.
 ```
 
-The page Jarvis built, as a reader sees it. On screen the box is set off, Jarvis's words are in italics and the values are in bold.
+The page Jarvis built, as a reader sees it. On screen the box is set off and in italics, a line runs across the page under it, the calculated numbers are in bold, and the typed text `Q1 2031` is in code type.
 
 ```
-> Jarvis wrote this box, the numbers in bold and every word in bold or italics. The assistant wrote the rest.
+> Jarvis wrote this box, in italics. It ends at the line across the page below it. The assistant
+> wrote everything from that line to the heading Receipts. In that part, numbers in bold were
+> printed by Jarvis from its records, and so was any label from the data that is listed under
+> Receipts as a calculated value. Everything else there, a unit beside a number included, is the
+> assistant's. Jarvis wrote the Receipts section.
 >
-> No person has checked the numbers. Each was calculated twice, and both answers agreed.
+> Two calculated values are printed on this page. Two of them were calculated twice with answers
+> that agreed, and not signed by a person. No person has signed any of them.
 >
 > The claims carry one note. Each is listed under Receipts.
 >
-> Typed by the assistant and not checked: “Q1 2031”
+> Text the assistant typed, which Jarvis did not check, exactly as typed: Q1 2031
+>
+> The assistant also copied two numbers from quotes. Jarvis checked only that each is in the
+> quote printed beside its sentence, not what it is said to mean.
 >
 > Jarvis checks numbers written as digits, not what the words say.
+________________________________________________________________________________________________
 
 # Synthetic desk note, Q1 2031
 
 The training partition holds 4 contracts.
 Their mean time to expiry is 25.5 days.
-Contracts are split chronologically by trade date. [split_rule] (quote: “chronological”)
+Contracts are split chronologically by trade date. [split_rule] (quote of the rule the assistant chose for dividing the data, not a fact about the world: “chronological”)
 The exchange lists weekly contracts on both underlyings. [listing_notice] (quote: “lists weekly contracts on ZEPH and QUOR”)
 The minimum price increment is 0.05 from the 2031 listing cycle. [tick_notice] (quote: “The minimum price increment for ZEPH and QUOR weekly contracts is 0.05 from the 2031 listing cycle.”)
 Judgment: the short tenor suggests weekly rolls will dominate turnover. [outlook]
@@ -98,41 +115,44 @@ Judgment: the short tenor suggests weekly rolls will dominate turnover. [outlook
 
 How to read this section. [...]
 
-- [mean_dte] Calculated value 25.5 days, grade recalculated. The calculation was written by the assistant in chat. Jarvis ran the calculation again and got the same value. A second calculation, written by the assistant in chat, got the same value. The data was approved by the assistant in chat. The description, as the assistant wrote it: “For each distinct contract, calendar days from its last trade date in the input to its expiry date, not counting the trade date; the claim is the mean over contracts.”
+- [mean_dte] Calculated value 25.5, unit as the assistant gave it “days”, grade recalculated. The calculation was written by the assistant in chat. Jarvis ran the calculation again and got the same value. A second calculation, sent separately by the assistant in chat before Jarvis stated the value, got the same value. The data was approved by the assistant in chat. The description, as the assistant wrote it: “For each distinct contract, calendar days from its last trade date in the input to its expiry date, not counting the trade date; the claim is the mean over contracts.”
 - [split_rule] Quoted from a saved source, grade excerpt matched. Jarvis wrote this quote from the rule it recorded for dividing the data. Notes: The dividing line was chosen by whoever recorded the split; it is not a fact about the world. Where it comes from, as the assistant gave it: “jarvis:split/desk-contracts” Quote: “chronological”
 - [tick_notice] Quoted from a saved source, grade excerpt matched. The source was approved by the assistant in chat. Where it comes from, as the assistant gave it: “fixture://zephyr-quorum/parameters” Quote: “The minimum price increment for ZEPH and QUOR weekly contracts is 0.05 from the 2031 listing cycle.”
-- [outlook] An opinion, not a fact. It leans on mean_dte. Reasoning, as the assistant wrote it: “Short tenors usually roll weekly.”
+- [outlook] An opinion, not a fact. It leans on [mean_dte] (computed, grade recalculated). Reasoning, as the assistant wrote it: “Short tenors usually roll weekly.”
 ```
 
-The Receipts section has one line for every claim on the page; three are left out here, and so is the rest of the opening paragraph that explains how to read it. After the researcher signed both numbers on the review page, the second line of the box said "A person signed every calculated number on the review page. Some data, sources or final choices were approved only in chat or at the command line." Each number's line then read "grade signed" and ended its list of steps with "Signed by a person on the review page."
+The Receipts section has one line for every claim on the page; three are left out here, and so is the rest of the paragraph that explains how to read it. The two numbers copied from quotes are 0.05 and 2031 on the tick_notice line. After the researcher signed both numbers on the review page, the second paragraph of the box said "Two calculated values are printed on this page. Two of them were signed by a person on the review page. Some data, sources or final choices behind them rest on no person's approval on the review page." Each number's line then read "grade signed" and ended its list of steps with "Signed by a person on the review page."
 
 ### What the box at the top says
 
-Jarvis writes the box. The assistant cannot change it.
+Jarvis writes the box. The assistant cannot change it, cannot write italics and cannot draw the line across the page, so it cannot make its own text look like part of the box.
 
-| Line | What it tells you |
+| Paragraph | What it tells you |
 | --- | --- |
-| Who wrote what | Bold and italic text on the page comes from Jarvis. The assistant can write neither, so everything else is the assistant's. |
-| How far the numbers were checked | The weakest number on the page decides it. It says whether a person checked the numbers on the review page, and if not, whether each number was calculated twice. When every number is signed but some data, sources or final choices were approved only in the chat, it says that. |
+| Who wrote what | The box is Jarvis's and ends at the line across the page. Below it, only the numbers in bold come from Jarvis's records. Everything else up to the heading Receipts, the unit beside a number included, is the assistant's. The Receipts section is Jarvis's. |
+| How far the numbers were checked | How many calculated values the page prints, in words, and how many were signed by a person on the review page, calculated twice with answers that agreed and not signed, rerun by Jarvis with the same value only, or calculated once. It says when no person has signed any of them, and when every number is signed but some data, sources or final choices behind them rest on no person's approval on the review page. If an opinion leans on more calculated values, it says how many. |
 | Notes | How many notes the claims carry. Each is written out on its claim's line under Receipts. |
-| Typed text | Text the assistant marked as typed, such as a quarter or a year. Jarvis did not check it. |
+| Typed text | Short text the assistant marked as typed, such as a quarter or a year, printed exactly as typed in code type. Jarvis did not check it. |
+| Copied numbers | How many numbers the assistant copied from quotes. Jarvis checked only that each is in the quote printed beside its sentence. |
 | The limit | Jarvis checks numbers written as digits, not what the words say. |
 
 ### What a line under Receipts says
 
 Each line starts with the claim's label in square brackets, the same label the page shows next to the sentence. Then, in this order:
 
-- **What it is and its grade.** For a calculated number, also its value and unit as Jarvis printed it.
-- **Who did each step, and how.** "Jarvis" means Jarvis did it itself and can do it again. "The assistant in chat" means it came through the chat, where the assistant can act on its own, even when it says it is passing on your words. "Someone at the command line" means it came through Jarvis's developer commands. "A person on the review page" means someone clicked on the review page.
+- **What it is and its grade.** For a calculated number, also its value in bold, and its unit in plain type between quotation marks, marked as the unit the assistant gave. For an opinion, each claim it leans on with that claim's kind and grade.
+- **Who did each step, and how.** "Jarvis" means Jarvis did it itself and can do it again. "The assistant in chat" means it came through the chat, where the assistant can act on its own, even when it says it is passing on your words. "Someone at the command line" means it came through Jarvis's developer commands. "A person on the review page" means someone clicked on the review page. If you declined something on the page, or something you approved there has changed since, the line says so. If the second calculation got a different answer that only fell within the margin the assistant set, the line gives both answers and the margin.
 - **Notes**, if there are any (see below).
-- **The assistant's own words,** in quotation marks: the description of a calculation, where a source is said to come from and the quote, or the reasoning behind an opinion. Jarvis prints them as they were written. Jarvis has not checked that they are true.
+- **Someone else's words,** in plain type between quotation marks: the description of a calculation, where a source is said to come from and the quote, or the reasoning behind an opinion. Jarvis prints them exactly as they were recorded, character for character. Jarvis has not checked that they are true.
+
+A claim that an opinion leans on but the page does not print gets its own line too, marked "Not printed in the text; an opinion leans on it."
 
 ### Grades
 
 | Kind | Grade | Plain meaning |
 | --- | --- | --- |
 | Calculated number | signed | Recalculated, and a person signed it on the review page. |
-| Calculated number | recalculated | Jarvis ran the calculation again and got the same number, and a second, separately written calculation agreed. No person has signed it. |
+| Calculated number | recalculated | Jarvis ran the calculation again and got the same number, and a second calculation, sent separately before Jarvis stated the value, agreed. No person has signed it. |
 | Calculated number | regenerated | Calculated from the data and repeated with the same result. No second calculation yet. |
 | Calculated number | recorded | Calculated from the data once. Not yet rechecked. |
 | Calculated number | disputed | A second calculation, or a rerun of the same one, got a different answer. This stays on record. |
@@ -151,18 +171,20 @@ A note never stops a page. It points at something you should look at before you 
 - The calculation uses a number, or picks rows by a word, that its description does not mention.
 - The second calculation has the same form as the first. Two people often write the same short program, but it may also be a copy.
 - The calculation gives the same value with every row of its data removed. That is right for a true count of zero. Otherwise the value may not come from the data.
-- The description states the number's own value, so the second calculation was not written blind.
+- The description or the unit states the number's own value, so the value was stated before the second calculation was sent.
 - A word right after the value changes its size, such as "million" or "%".
+- The unit the assistant gave holds a word that changes the size of a number, such as "million".
+- On the line with a value is a word whose letters may look like digits, such as "OOO".
 - It was calculated from example data that comes with Jarvis and that nobody approved.
-- A quote from the dividing line: the line was chosen by whoever recorded it, so it is not a fact about the world.
+- A quote from the dividing line: the line was chosen by whoever recorded it, so it is not a fact about the world. A number copied from such a quote is listed in the box as typed by the assistant.
 
 ### What it cannot tell you
 
 - **Whether the words are true.** Jarvis checks numbers written as digits. A number written in words ("forty"), a sentence that misreads a number, or a quote cited next to a sentence it does not support all pass. The quote is printed next to the citation so that you can compare them.
 - **Whether a calculation does what its description says.** Jarvis runs it, reruns it and compares it with a second one. It does not understand it. The notes point at some things worth reading. On the review page you see both calculations in full.
-- **Whether the two calculations were thought out separately.** In a chat with one assistant, both come from that assistant, and the same mistake can be made twice.
+- **Whether the two calculations were thought out separately.** In a chat with one assistant, both come from that assistant, and the same mistake can be made twice. Jarvis keeps the value back until the second calculation is sent, but the assistant can work the value out from the same data.
 - **Whether a yes in the chat was yours.** It is recorded as the assistant's, and the page says so.
-- **Whether a person really clicked on the review page.** An assistant that can run commands or control a browser on your computer can imitate the click. If yours can, read "a person on the review page" as "someone, perhaps the assistant, clicked on the review page".
+- **Whether a person really clicked on the review page.** An assistant that can run commands or control a browser on your computer can imitate the click, and the review page says so. If yours can, read "a person on the review page" as "someone, perhaps the assistant, clicked on the review page".
 - **Whether a saved source is a true copy.** That is what you check before you approve it.
 - **Charts and tables.** Only the page's sentences are checked.
 
@@ -222,8 +244,9 @@ Tools that take a file path accept it only inside one folder. By default it is a
     {"fact": "rerun_identical", "by": "jarvis", "channel": null},
     {"fact": "second_calculation_agreed", "by": "assistant", "channel": "chat",
      "script_sha256": "9b4b91bac9b0ab6167a69c47aa37dbd4ab9da96fd9be0badfd19f403ee1faf4a",
-     "label": "Second check"},
+     "label": "Second check", "attempt": 1, "printed_same": true},
     {"fact": "data_approved", "by": "assistant", "channel": "chat",
+     "at": "2026-12-21T17:53:23.985331+00:00",
      "dataset_id": "desk-contracts", "label": "Researcher"}
   ],
   "notes": [],
@@ -231,7 +254,7 @@ Tools that take a file path accept it only inside one folder. By default it is a
 }
 ```
 
-After the claim was signed on the review page, the facts gained `{"fact": "signed", "by": "person", "channel": "review_page", "request_id": ..., "at": ...}` and the grade became `signed`.
+After the claim was signed on the review page, the facts gained `{"fact": "signed", "by": "person", "channel": "review_page", "at": ..., "attempt": 1, "second_script_sha256": ...}` and the grade became `signed`.
 
 - **`facts`** say what happened and who did it. `label` is a name the caller typed (`reviewer`, `submitted_by`, `checked_by`). Jarvis keeps it as typed and never prints it as if it knew who that was.
 - **`notes`** are things a person should look at. A note never refuses anything.
@@ -244,9 +267,9 @@ After the claim was signed on the review page, the facts gained `{"fact": "signe
 | computed | `invalid` | The script file or an input partition no longer matches what the receipt pinned, or the receipt itself was edited. |
 | computed | `disputed` | A second calculation disagreed, or a rerun of the unchanged script on unchanged inputs gave another value or failed. One rerun that differs is enough, and later identical reruns do not clear it. |
 | computed | `recorded` | The receipt exists and its bytes match. |
-| computed | `regenerated` | Every rerun gave the identical value. |
-| computed | `recalculated` | Regenerated, and a second calculation agreed. |
-| computed | `signed` | Recalculated, and the latest review-page decision on the claim is an approval that is still current. |
+| computed | `regenerated` | Jarvis reran it, and every rerun gave the identical value. |
+| computed | `recalculated` | Regenerated, and the second calculation the receipt stands on agreed. |
+| computed | `signed` | Recalculated, and the claim rests on a person's current approval on the review page (`signoff.decision_standing`). |
 | sourced | `invalid` | The capture is gone or its bytes changed, or a split quote holds more than the split's rule (`capture_not_split_rule`). |
 | sourced | `unapproved` | The capture is intact, but its bytes were never approved under that locator (`source_not_approved`). This is a claim recorded before source approval existed. |
 | sourced | `excerpt_matched` | The excerpt occurs in the capture as saved, on word boundaries, and the capture is an approved source or the rule of a Jarvis split. |
@@ -260,15 +283,25 @@ Grades are live: a claim drops to `invalid` the moment its script or input chang
 | --- | --- |
 | `calculated` | Who sent the first calculation. |
 | `rerun_identical` | Jarvis reran it and got the same value. Always `by` `jarvis`. |
-| `second_calculation_agreed` | Who sent the second calculation that agreed. |
+| `second_calculation_agreed` | Who sent the second calculation the receipt stands on (`recompute.standing_attempt`: the first one sent), with its `attempt` and `printed_same`. When `printed_same` is false, the two values print differently at the recorded decimals and agree only within the tolerance; the fact then carries `first_value`, `second_value`, `tolerance` and `decimals`, and the page prints both values and the tolerance. |
 | `data_approved` | One per input dataset that was approved, with `dataset_id`. |
 | `data_not_approved` | One per input dataset that nobody approved, with `origin`: `bundled_example` (example data that comes with Jarvis) or `operator_registry` (registered by whoever set up Jarvis). |
-| `choices_frozen` | One per dataset whose kept-aside part an input read, with who made the choices final. |
+| `choices_frozen` | One per dataset whose kept-aside part an input read, with who made the choices final and `after_holdout_read`. |
 | `source_approved` | Who approved the saved source. |
 | `split_rule` | Jarvis wrote the capture from a recorded split. |
-| `signed` | A person signed the claim on the review page. |
+| `declined` | A person's latest decision on the review page was a decline. With `about` (`dataset`, `source`, `freeze` or `claim`), `subject_id`, `request_id`, `at`, and `dataset_id` for data and choices. |
+| `signed` | A person signed the claim on the review page. With `at`, and the `attempt` and `second_script_sha256` of the second calculation the person was shown. |
 
-`by` is one of `jarvis` (Jarvis did it and can redo it), `assistant` (it came through a chat tool), `command_line` (it came through `run.py`) and `person` (decided on the review page). `channel` is one of `null`, `chat`, `command_line` and `review_page`. Jarvis sets both from the surface a call came in on, never from a name the caller supplies. An approval or freeze counts as `person` through `review_page` only while the latest approving decision on it came through the review page and still covers what is there now. Records made before channels were kept read as the assistant's, with `recorded_before_channels`.
+`by` is one of `jarvis` (Jarvis did it and can redo it), `assistant` (it came through a chat tool), `command_line` (it came through `run.py`) and `person` (decided on the review page). `channel` is one of `null`, `chat`, `command_line` and `review_page`. Jarvis sets both from the surface a call came in on, never from a name the caller supplies: only the review page passes the object `signoff.PAGE`, and no text a chat tool or a command passes, `"review_page"` included, can make a call a person's. Records made before channels were kept read as the assistant's, with `recorded_before_channels`.
+
+`data_approved`, `source_approved`, `choices_frozen` and `signed` take who they rest on from `signoff.decision_standing`, the one rule for combining decisions:
+
+- A chat approval never overrides or hides a person's decision. It is used only when the person's latest decision does not carry the subject.
+- A person's later decision replaces their earlier one. The latest is added to the fact as `person` (`decision`, `current`, `at`).
+- A person's decline is always reported, as the fact `declined`, and never reads as an approval.
+- A person's approval carries the subject only while it is current. For a dataset or a source it stays current while the proposal is unchanged. For final choices and a claim, what Jarvis would show now must hash to what the person was shown. When a person decided and nobody's approval carries the subject now, the fact has `by` `null` and `rests_on_nobody`.
+- For final choices, a person's approval made after the first read of the part kept aside is reported (`after_holdout_read`) and does not rest the choices on the person.
+- With no decision on record, the approval record's own channel is used (`command_line` from `run.py`).
 
 ### Notes
 
@@ -280,15 +313,16 @@ Grades are live: a claim drops to `invalid` the moment its script or input chang
 | `same_form_as_first` | The second calculation has the same form as the first once names, comments and layout are ignored (`kit/program_identity.py`). |
 | `same_form_as_disputed` | Another claim on the same data, whose program has the same form, is disputed. With `claim_id`. |
 | `same_value_without_data` | The first or second calculation gives the same value with every input row removed. With `calculation`. |
-| `value_in_description` | The definition or the unit states the claim's own value. Reported only once the value is shown, so it cannot be used to test a guess. |
+| `value_in_description` | The definition or the unit states the claim's own value, so the value was stated before the second calculation was sent. Reported only once the value is shown, so it cannot be used to test a guess. |
 | `bundled_example_data` | An input is example data that comes with Jarvis. |
 | `split_rule_chosen_by_author` | On a quote of a split's rule. |
 | `second_calculation_missing` | An agreeing second calculation is on record, but its program cannot be found, so it does not count. |
 | `scale_word_after_value` | On the page: a scale word (`million`, `%`, `bn`, `times` and others) right after a value. With `line`. |
-| `digit_lookalike_next_to_value` | On the page: a word of letters that look like 0 or 1 one space from a value. With `line`. |
+| `scale_word_in_unit` | On the page: the recorded unit holds a scale word (`million`, `thousand`, `k`, `bn` and others). A percentage or per-mille recorded as the unit is not noted. With `line`. |
+| `digit_lookalike_next_to_value` | On the page: next to a value, a word with no plain letter, or anywhere on the value's line, a word of two or more letters that all look like 0 or 1 (`lOO`). With `line`. |
 | `quote_order_differs` | On the page: a line gives quoted numbers in a different order from the excerpt. With `line`. |
 
-The first ten come from `standing`. The last three are found when a page is checked and appear in its `claims[].notes`. The count in the page's `standing["notes"]` includes both. Every note has plain words in `kit/plain_words.py`.
+The first ten come from `standing`. The last four are found when a page is checked and appear in its `claims[].notes`. The count in the page's `standing["notes"]` includes both. Every note has plain words in `kit/plain_words.py`.
 
 ### The page source format
 
@@ -305,45 +339,52 @@ The minimum price increment is 0.05 from the 2031 listing cycle. [[tick_notice]]
 Judgment: the short tenor suggests weekly rolls will dominate turnover. [[outlook]]
 ```
 
-- `{{claim_id}}` prints a computed claim's value as recorded, using its `decimals`, with its unit (`value_marker_not_computed` for a sourced claim or a judgment). If the author writes the recorded unit right after the marker, as with `{{mean_dte}} days`, the unit is printed once. A unit made only of currency signs, written right before the marker, is printed there.
+- `{{claim_id}}` prints a computed claim's value as recorded, using its `decimals`, with its unit (`value_marker_not_computed` for a sourced claim or a judgment). If the author writes the recorded unit right after the marker, as with `{{mean_dte}} days`, the unit is printed once. A unit made only of currency signs, written right before the marker, is printed there. `{{+claim_id}}` prints the value with an explicit sign (`+25.5`).
 - `[[claim_id]]` cites a claim of any kind. A cited quote is printed right after the citation, so the reader sees it.
-- `{{"text"}}` prints the text between the quotes as written, and the page lists it as typed by the assistant and not checked. Use it for Q3, COVID-19 or a year.
-- A heading is one to six `#` followed by a space. A leading `- `, `* `, `+ `, `> ` or a numbered item (`1. `, `2) `) is kept as structure when its number is 1 or one more than the item before. Every other non-blank line needs at least one marker other than `{{"text"}}` (`unreceipted_statement`). A heading needs none.
+- `{{"text"}}` declares typed text: it is printed as written, and the box lists it as typed by the assistant and not checked. Use it for Q3, COVID-19 or a year. It may be at most 24 characters (`typed_text_too_long`), because the box lists it.
+- A heading is one to six `#` followed by a space. A leading `- `, `* `, `+ `, `> ` or a numbered item (`1. `, `2) `) is kept as structure when its number is 1 or one more than the item before; a numbered item is printed as a bullet. Every other non-blank line needs at least one marker other than `{{"text"}}` (`unreceipted_statement`). A heading needs none.
 - A line that cites a judgment must start with `Judgment:` after any bullet (`judgment_unlabelled`). `**Judgment:**` counts too. Jarvis prints the label in bold.
-- **Every digit is accounted for.** Outside the Receipts section, every number a reader sees must be a value Jarvis printed, text declared with `{{"text"}}`, or a quote Jarvis printed. A number in the author's own text is accepted only when it equals, as text, a number in the excerpt of an approved quote cited on the same line. Anything else is `hand_typed_number`, headings included. A digit is any character with a numeric value after Unicode normalisation, in any script. A number is a run of digits joined by single separators (`. , ' ’ · _`) or by a single space before exactly three digits (`17 000`). A number that runs across two pieces, such as `{{a}}000`, is refused.
-- A value must read as the number Jarvis printed (`value_altered`): no sign or decimal point written right against it, and no letters that look like 0 or 1 glued to it. A sign followed by a space, brackets and words are fine.
-- Jarvis writes the only Receipts section. A line whose letters spell Receipts or Receipt, look-alike letters from other alphabets included, is `reserved_heading`.
+- **Every digit is accounted for.** Outside the Receipts section, every number a reader sees must lie inside one piece: a value Jarvis printed, typed text, a quote Jarvis printed, or author text that is the same characters as a number in the excerpt of an approved quote cited on the same line. Anything else is `hand_typed_number`, headings included. A digit is any character with a Unicode numeric value: every script's digits, superscripts, fractions, circled numbers, Roman numeral signs and CJK numerals. `kit/page.py` `numbers_seen` is the one reader of numbers. A number is a run of digits joined by a single `.`, `,`, `'` or `’` between two digits, or by one space of any width before exactly three digits (`17 000`). A leading `-`, `+`, `−` or `±` belongs to it when only the start of the text, a space or an opening bracket or quote is before it. A number across two pieces, such as `{{a}}000`, is refused. So is an emoji shortcode that names a number (`:five:`, `:100:`), since a chat window may show it as a digit.
+- **Lines a renderer would join.** Numbers are read as if such lines were one, joined by a space: a number that ends one line and three digits that start the next are one number across two pieces (`hand_typed_number`).
+- **What may touch a number** is a short list, the same for values, typed text, quotes and author numbers. Before it: the start of the line, a space, one of `( [ { " ' “ ‘ = < > ~ # /`, a currency sign, a plain letter, or one of `- : – /` with an ASCII letter or digit before that (`COVID-19`). After it: the end of the line or a space, after any run of `. , ; : ! ? ) ] } " ' ” ’ %`, a plain letter (`62k`), or one of `- : – /` with an ASCII letter or digit after that (`12-fold`). A plain letter is an ASCII letter other than `O`, `o`, `I` and `l`, which can read as digits. Anything else touching a value is `value_altered`, so `-{{a}}`, `*{{a}}*` and `{{a}}O` are refused, and touching any other number is `hand_typed_number`.
+- Jarvis writes the only Receipts section. A heading whose letters spell Receipts or Receipt, or that holds the word receipt, look-alike letters from other alphabets included, is `reserved_heading`.
 - A marker for a claim that was never recorded is `unknown_claim`.
 - The claims used must meet `require` (`grade_below_minimum`). A claim's problems, and those of anything a cited judgment depends on, are reported on the line where it is first used.
 
-Author text may hold emphasis, links, brackets, HTML or anything else. It does not refuse the page, because it is printed literally (see below).
+Author text may hold emphasis, links, brackets, HTML or anything else away from a number. It does not refuse the page, because it is printed literally (see below).
 
 ### The built page format
 
 The built page is Markdown. Its raw text starts like this:
 
 ```
-> *Jarvis wrote this box, the numbers in bold and every word in bold or italics. The assistant wrote the rest.*
+> *Jarvis wrote this box, in italics. It ends at the line across the page below it. [...]*
 >
-> *No person has checked the numbers. Each was calculated twice, and both answers agreed.*
+> *Two calculated values are printed on this page. Two of them were calculated twice with answers that agreed, and not signed by a person. No person has signed any of them.*
 >
 > *The claims carry one note. Each is listed under Receipts.*
 >
-> *Typed by the assistant and not checked&colon;* “Q1 2031”
+> *Text the assistant typed, which Jarvis did not check, exactly as typed&colon;* `Q1 2031`
+>
+> *The assistant also copied two numbers from quotes. Jarvis checked only that each is in the quote printed beside its sentence, not what it is said to mean.*
 >
 > *Jarvis checks numbers written as digits, not what the words say.*
 
+---
+
 # Synthetic desk note, Q1 2031
 
-The training partition holds **4** contracts.
-Their mean time to expiry is **25.5 days**.
-Contracts are split chronologically by trade date. &lsqb;split&lowbar;rule&rsqb; (*quote:* “chronological”)
+The training partition holds **4** contracts.\
+Their mean time to expiry is **25.5** days.\
+Contracts are split chronologically by trade date. &lsqb;split&lowbar;rule&rsqb; (*quote of the rule the assistant chose for dividing the data, not a fact about the world&colon;* “chronological”)\
 ```
 
-- **The banner** comes first, in a block quote. It states the weakest standing on the page (`standing["grade"]` and `standing["by_person"]`), how many notes there are, the typed text, and the limit. Jarvis writes no digits of its own outside the Receipts section, so the count of notes is in words.
-- **Author text is inert.** Jarvis normalises it, removes characters a reader cannot see, and writes every character that a Markdown, HTML or LaTeX renderer could treat as markup as a named character reference (`&ast;`, `&lsqb;`, `&lt;` and so on). A renderer shows the character itself. So `**{{a}}**` shows two asterisks on each side of a bold value, and a link shows as its brackets and address. Only Jarvis writes bold and italics.
-- **Values** are printed in bold, with their unit.
-- **The Receipts section** is `## *Receipts*`, then a legend in italics, then one line per claim in order of first use. A computed line gives the value and grade, one sentence per fact, the notes and the definition. A sourced line gives the grade, the facts, the notes, the locator and the excerpt. A judgment line gives what it leans on and its rationale. Author text on a receipt line is inert too and sits in quotation marks after a label that says the assistant wrote it.
+- **The box** comes first, a block quote with every line in italics, and ends at a rule (`---`). It says who wrote which part of the page; counts the calculated values in words and says how many are at each step (signed by a person, recalculated and not signed, regenerated, recorded only); gives the count of notes; lists typed text as code spans; counts the numbers copied from quotes; and states the limit. Jarvis writes no digits of its own outside the Receipts section. When no text was typed it says "The assistant marked no text as typed."
+- **Author text is inert.** Jarvis removes characters a reader cannot see and writes every character that a Markdown, HTML, LaTeX or emoji renderer could treat as markup as a named character reference (`&ast;`, `&lsqb;`, `&lt;` and so on). A renderer shows the character itself. So a link shows as its brackets and address, and the author can write neither bold, italics, a rule nor a Receipts heading.
+- **Nothing is normalised.** Values, units, quotes and descriptions are printed exactly as recorded, so a cell `10²` prints as `10²` and a quoted `1½` as `1½`. Unicode normalisation is used only to compare, never to print.
+- **Bold** is used for exactly two things: the digits of a value Jarvis calculated and the reprinted `**Judgment:**` label. A unit is printed in plain type beside the bold digits, because it is the assistant's word. A calculated text value is printed in plain type between quotation marks, because it is a label from the data.
+- **Layout.** Each source line is printed on a line of its own. A line that a renderer would join to the one before ends with a hard line break (`\`). Ordered list items are printed as bullets, so a renderer never renumbers them.
+- **The Receipts section** is `## *Receipts*`, then a legend in italics, then one line per claim in order of first use, then a line for each claim an opinion leans on that the page does not print. A computed line gives the value, the unit as the assistant gave it, the grade, one sentence per fact, the notes and the definition. A sourced line gives the grade, the facts, the notes, the locator and the excerpt. A judgment line gives each claim it leans on with its kind and grade, and the rationale. Someone else's words on a receipt line are inert too and sit in quotation marks after a label that says whose they are.
 
 `check_document` returns `{"buildable", "findings", "standing", "claims"}`. `build_document` returns `{"markdown", "standing", "findings": [], "claims"}` or raises `build_refused` with the findings. `standing` is `{"grade", "by_person", "typed", "notes"}`: the lowest grade among the computed claims shown (`None` if there are none), whether every computed claim is signed and every approval behind the page came through the review page, the typed text with its line, and the count of notes. `kit/page.py` builds the page from the source and each claim's standing. It keeps no state and reads no files.
 
@@ -357,19 +398,24 @@ signoff.request(state, kind, subject_id, *, choices=None)
 signoff.status(state, request_id)
     -> {"request_id", "kind", "subject_id", "decision": None | "approved" | "declined",
         "channel": None | "review_page", "by": None | "person", "current": bool, "url"}
+signoff.decision_standing(state, kind, subject_id, *, notes=None)
+    -> {"kind", "subject_id", "rests_on": "person" | "assistant" | None, "channel", "at", "request_id",
+        "person": None | {"decision", "at", "request_id", "current", "answers"},
+        "declined_at", "first_holdout_read_at", "person_after_holdout_read"}
 ```
 
 | Kind | Subject | What the person is shown, and what `sha256` covers |
 | --- | --- | --- |
-| `dataset` | A dataset proposal ID | What the assistant says the file is, its warnings, declared checks and notes, a summary of every column, and sample rows: the first 3, the last 3 and 14 drawn at random when the request is made. The whole file is one link away. |
-| `source` | A source proposal ID | The locator and file name, the warnings, and the whole saved copy as plain text, with comments, scripts, styles, hidden elements, attribute values and invisible characters made visible and marked. |
+| `dataset` | A dataset proposal ID | What the assistant says the file is, its warnings with any answers the assistant gave in chat, declared checks and notes, a summary of every column, and sample rows: the first 3, the last 3 and 14 drawn at random when the request is made. The whole file is one link away. |
+| `source` | A source proposal ID | The locator and file name, the warnings with any answers the assistant gave in chat, and the whole saved copy as plain text, with comments, scripts, styles, hidden elements, attribute values and invisible characters made visible and marked. Text inside an element with a style attribute, and, when the page has a style sheet, inside an element with a class or id, is marked as text a browser may not show. A saved page with a style sheet, a style attribute or a script also gets the warning `display_unknown`. |
 | `freeze` | A dataset ID, with `choices` | The choices and the split. |
-| `claim` | A computed claim ID at `recalculated` | The definition, the value and unit, the full text of both calculations, every attempt, the notes, and the data read. Refused below `recalculated` (`not_recalculated`). |
+| `claim` | A computed claim ID at `recalculated` | The definition, the value and unit, the full text of the first calculation and of the second calculation the receipt stands on (`recompute.standing_attempt`, the first one sent), every attempt, the notes, and the data read. Refused below `recalculated` (`not_recalculated`). |
 
 - **The server.** The Jarvis server process serves the page itself on 127.0.0.1, started on the first request, and opens it with the system's web browser unless `JARVIS_SIGNOFF_BROWSER` is `0`. The researcher types nothing.
-- **Who can decide.** A decision with channel `review_page` and `by` `person` is recorded only by the page's form handler, after it checks the form secret. The secret is made when the page server starts and lives only in that process's memory. No chat tool returns it and it is never written to disk. After a restart the old tab is refused (`bad_token`) and the person opens the link again. The form is also refused unless its Host is the loopback address and port, its Origin is that same address, and a `Sec-Fetch-Site` header, when sent, is same-origin. A GET never records anything.
-- **What stays true.** If what the request showed changes before the decision, the decision is refused (`stale_request`). After the decision, a review-page approval counts for standing only while what Jarvis would show now still hashes to what the person saw. A new attempt at the second calculation, a changed file or a new note all end it.
-- **Approving on the page does the work.** For `dataset`, `source` and `freeze`, approving on the page also records the approval or the freeze, so there is nothing left to do in chat.
+- **Who can decide.** A decision with channel `review_page` and `by` `person` is recorded only by the page's form handler, after it checks the form secret. The secret is made when the page server starts and lives only in that process's memory. No chat tool returns it and it is never written to disk. After a restart the old tab is refused (`bad_token`) and the person opens the link again. The form is also refused unless its Host is the loopback address and port, its Origin is that same address, and a `Sec-Fetch-Site` header, when sent, is same-origin. A GET never records anything. The page states at the top that any program on the computer, the assistant included if it can run commands or use a browser, could open it and press a button.
+- **Warnings need the person's answers.** For a dataset or a source, the form asks every warning, even one the assistant answered in chat; the assistant's answers are shown marked as the assistant's. Approve without an answer to every warning is refused (`unacknowledged_flag`). The answers are recorded with the decision.
+- **What stays true.** If what the request showed changes before the decision, the decision is refused (`stale_request`). After the decision, `decision_standing` decides who the subject rests on, by the rules under [Facts, who and channel](#facts-who-and-channel). A dataset or source approval binds to the proposal's hash, so re-saving or moving the original file does not undo it. For final choices and a claim, the approval counts only while what Jarvis would show now still hashes to what the person saw: a new attempt at the second calculation, a changed file or a new note all end it.
+- **Approving on the page does the work.** For `dataset`, `source` and `freeze`, approving on the page also records the approval or the freeze, as the person's, so there is nothing left to do in chat.
 - **Chat approvals.** `jarvis_approve_dataset`, `jarvis_approve_source` and `jarvis_freeze_exploration` keep working. Each records a decision with channel `chat` and `by` `assistant` (`signoff.record_chat`). Signing a claim from chat is refused (`signing_needs_review_page`), and no chat tool can produce `signed` or `review_page`.
 
 ### The chat tools
@@ -400,7 +446,7 @@ Each result carries `plain_words`. Errors lead with plain words and end with the
 | `jarvis_request_signoff` | Asks for a decision on the review page and returns its link, never its secret |
 | `jarvis_signoff_status` | Reads whether a decision was made on the review page, and what |
 
-The two page tools take the page text and nothing else. A page built from chat needs every number `recalculated`; the other `require` levels exist on the command line only, so a page cannot be used to read a number before its second calculation. A computed value stays hidden from these tools until the first attempt at the second calculation is recorded.
+A computed value stays hidden from these tools until the first second calculation is sent (`receipts.value_hidden`). Until then no tool returns the value or anything computed from it: a failed rerun's messages are kept back, and the two page tools check every hidden value as a fixed stand-in, so a draft check cannot show or depend on it. The page tools take the page text and nothing else and need every number `recalculated`; the other `require` levels exist on the command line only. Keeping the value back does not stop an assistant that runs its own programs on the same data from working it out, so the page only ever says the second calculation was sent separately, before Jarvis stated the value.
 
 ### Calculations sent from chat
 
@@ -483,7 +529,7 @@ python run.py --state var/receipts record-computed mean_dte --script work/dte_pr
 `contract_count` is 4 and `mean_dte` is 25.5. Options: `--value-key` (default: the claim ID), `--decimals` (display only), `--unit` and `--tolerance` (absolute, used for the second calculation; default 0). Refusals worth knowing:
 
 - Data that did not come through a read ID is `input_not_gated`. A read taken before its dataset's registration changed is `source_changed`.
-- A unit is 1 to 40 characters of Latin or Greek letters, single spaces, `/` and `-` between words, `%`, `‰`, `°` and currency signs, with no digit, no separator such as `.` or `,`, and no word made only of letters that look like 0 or 1 (`unit_not_allowed`).
+- A unit is 1 to 40 characters of Latin or Greek letters, single spaces, `/` and `-` between words, `%`, `‰`, `‱`, `°` and currency signs, with no character that has a numeric value, and a plain letter in every word that has letters, so `lOO` and `Ω` are refused (write `ohm`) (`unit_not_allowed`).
 - A tolerance other than zero needs `--decimals` and may be at most half a unit of the last decimal shown (`invalid_option`).
 - A text value must occur exactly as a cell of the input rows (`text_value_not_in_data`).
 - These exact script bytes on these partitions, after a second calculation disputed them under another claim, are `recompute_disagreed`. A program of the same form is noted instead (`same_form_as_disputed`).
@@ -509,7 +555,7 @@ python run.py --state var/receipts recompute-packet contract_count mean_dte
 python run.py --state var/receipts submit-verifier PACKET_ID contract_count work/dte_verifier.py --submitted-by "Second analyst"
 ```
 
-The output shows the second calculation's own `value`, its `outcome` (`agreed` or `disagreed`) and the claim's `state`. The first calculation's exact bytes are refused as `primary_script_reused` and not recorded. A program of the same form is accepted and noted (`same_form_as_first`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`. The first submission stands: a later one is recorded but cannot erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`).
+The output shows the second calculation's own `value`, its `outcome` (`agreed` or `disagreed`) and the claim's `state`. The first calculation's exact bytes are refused as `primary_script_reused` and not recorded. A program of the same form is accepted and noted (`same_form_as_first`). The verifier's `result.json` must use the claim ID as its key, and `request.json` also carries `claim_id`. The first one sent is the one the receipt stands on (`recompute.standing_attempt`): a later one is recorded and can put the claim in dispute, but cannot stand for it or erase a disagreement. `recompute-status CLAIM_ID` lists the attempts and the state (`pending`, `agreed` or `disagreed`).
 
 **8. Record sourced claims and a judgment.** Propose and approve each saved source first:
 
@@ -527,7 +573,7 @@ python run.py --state var/receipts record-sourced tick_notice --locator fixture:
 python run.py --state var/receipts record-judgment outlook --rationale "Short tenors usually roll weekly." --depends-on mean_dte
 ```
 
-Whitespace runs are collapsed before the excerpt is matched, and matching is case-sensitive. An excerpt may not start or end inside a word or a number of the capture, so `31` does not match inside `2031`. In a saved web page, only text a browser shows can be quoted. The locator must equal the approved one exactly: `fixture://zephyr-quorum/parameters#limits` is refused as `locator_not_approved`.
+Whitespace runs are collapsed before the excerpt is matched, and matching is case-sensitive. An excerpt may not start or end inside a word or inside a number as `numbers_seen` reads it, so `31` does not match inside `2031`, `500` not inside `1 500`, and `5` not inside `-5`. In a saved web page, only text a browser shows can be quoted. The locator must equal the approved one exactly: `fixture://zephyr-quorum/parameters#limits` is refused as `locator_not_approved`.
 
 **9. Look at the standing.** `list-claims` prints the standing of every claim as JSON.
 
@@ -560,7 +606,7 @@ A dataset and a saved source each enter through a proposal, then an approval of 
 
 **Datasets.** A declared check (`--unique-key`) that is violated blocks approval (`declared_check_violated`). A flag needs an answer (`unacknowledged_flag`): a constant column holding a number, an empty value or a missing-value marker, and two entities in a text column that share identical rows in every other column. A note needs nothing: a constant column of other text, such as one ticker. An approved dataset carries `proposal_approved` evidence, which study validation still refuses.
 
-**Sources.** Jarvis refuses a proposal when it can prove the file is not an outside source: `input_not_gated` (the bytes equal a registered dataset), `source_written_by_jarvis` (the file is in the state folder, equals a file Jarvis stored, or is a page Jarvis built), `source_is_calculation` (the bytes or the program's form equal a recorded calculation), `source_not_text`, and `unsupported_locator` (a `jarvis:` locator). Approval checks the first and third again. Warnings need an answer: `looks_like_code`, `looks_like_data_export`, `contains_calculated_value` (the file holds a value already shown; hidden values are never compared) and `locator_is_local`. The approval binds the bytes' sha256 and the locator. No copy is kept: `record-sourced` hashes the capture it is given.
+**Sources.** Jarvis refuses a proposal when it can prove the file is not an outside source: `input_not_gated` (the bytes equal a registered dataset), `source_written_by_jarvis` (the file is in the state folder, equals a file Jarvis stored, or is a page Jarvis built), `source_is_calculation` (the bytes or the program's form equal a recorded calculation), `source_not_text`, and `unsupported_locator` (a `jarvis:` locator). Approval checks the first and third again. Warnings need an answer: `looks_like_code`, `looks_like_data_export`, `contains_calculated_value` (the file holds a value already shown; hidden values are never compared) and `locator_is_local`. On the review page a styled or scripted saved page adds `display_unknown`. The approval binds the bytes' sha256 and the locator. No copy is kept: `record-sourced` hashes the capture it is given.
 
 ### Reason codes
 
@@ -573,59 +619,73 @@ Every reason has plain words in `kit/plain_words.py`, and `behavior_tests/test_c
 | Saved sources | `source_not_approved`, `locator_not_approved`, `source_not_text`, `source_written_by_jarvis`, `source_is_calculation`, `unknown_source_proposal`, `source_already_approved` |
 | Second calculation | `empty_packet`, `unknown_packet`, `claim_not_in_packet`, `primary_script_reused`, `recompute_disagreed` |
 | Problems in standing | `receipt_changed`, `script_changed`, `input_changed`, `recompute_disagreed`, `value_changed`, `script_failed`, `capture_missing`, `capture_changed`, `capture_not_split_rule`, `source_not_approved` |
-| The page | `hand_typed_number`, `unreceipted_statement`, `value_marker_not_computed`, `judgment_unlabelled`, `value_altered`, `unit_not_allowed`, `reserved_heading`, `unknown_claim`, `grade_below_minimum`, `build_refused` |
-| Sign-off | `unknown_kind`, `unknown_request`, `not_recalculated`, `material_missing`, `stale_request`, `already_decided`, `bad_token`, `invalid_decision`, `signing_needs_review_page` |
+| The page | `hand_typed_number`, `typed_text_too_long`, `unreceipted_statement`, `value_marker_not_computed`, `judgment_unlabelled`, `value_altered`, `unit_not_allowed`, `reserved_heading`, `unknown_claim`, `grade_below_minimum`, `build_refused` |
+| Sign-off | `unknown_kind`, `unknown_request`, `not_recalculated`, `material_missing`, `stale_request`, `already_decided`, `bad_token`, `invalid_decision`, `unacknowledged_flag`, `signing_needs_review_page` |
 
 ### What a receipt does not prove
 
-- **Meaning.** Jarvis accounts for every digit on the page. It does not read the words. A number in words, a Roman numeral (Unicode normalisation turns even the Roman numeral characters into letters), a sentence that says "rose" where the data fell, and a citation on a sentence it does not support all pass. A heading needs no receipt.
+- **Meaning.** Jarvis accounts for every digit on the page. It does not read the words. A number in words, a sentence that says "rose" where the data fell, and a citation on a sentence it does not support all pass. A heading needs no receipt.
 - **Correctness of a calculation.** Jarvis runs it, reruns it, compares it with a second one and lists literal numbers and filter words its definition leaves out. It does not see a number built at run time (`int(bool(rows))`), a library default (`statistics.quantiles` cuts into 4), the choice of a column, or any assumption that is not a literal. A calculation that does not do what its definition says passes when the second calculation makes the same mistake.
-- **Independence of the two calculations.** Only an exact copy of the first is refused. In a chat with a single assistant, both are written by the same assistant. The note `same_form_as_first` catches copies that differ only in names, comments and layout. A copy with a working line added or two statements swapped may not be caught. A person who signs sees both in full.
+- **Independence of the two calculations.** Only an exact copy of the first is refused. In a chat with a single assistant, both are written by the same assistant. Jarvis keeps the value back until the second calculation is sent, but an assistant that can run its own programs on the same data can work the value out first, so Jarvis never says the second calculation was written blind or by someone else. The note `same_form_as_first` catches copies that differ only in names, comments and layout. A copy with a working line added or two statements swapped may not be caught. A person who signs sees both in full.
 - **That a chat approval was the researcher's.** It is recorded and printed as the assistant's.
-- **That a review-page decision was made by a person.** The page proves the decision came through the page, not that a person read it. An assistant that can run commands or drive a browser on the same computer can fetch the page, send the form with a forged Origin, or click Approve itself. So can any other program or user on the computer.
+- **That a review-page decision was made by a person.** The page proves the decision came through the page, not that a person read it, and it says so to the person. Any program on the same computer, an assistant that can run commands included, can fetch the page, read the form secret from it and post the form with the right Origin. An assistant that drives a browser can click Approve itself. Code inside the Jarvis process can call the page's decision function.
 - **That "someone at the command line" was not the assistant.** An assistant with a shell can run `run.py`.
-- **That a saved source is a true copy.** Jarvis checks that the excerpt is in the approved bytes and shows the whole text, hidden parts included, to a person who decides on the review page. It does not fetch or check the locator.
+- **That a saved source is a true copy.** Jarvis checks that the excerpt is in the approved bytes and shows the whole text, hidden parts included, to a person who decides on the review page. It does not fetch or check the locator, and for a styled page it cannot tell which words a browser shows.
 - **That a value depending on chance is stable.** Any rerun that differs disputes the claim for good, but a calculation that happens to repeat during its reruns is graded like any other.
-- **Typed text.** `{{"text"}}` is listed on the page and not checked.
+- **Typed text.** `{{"text"}}` is listed in the box and not checked.
 - **Charts, tables and hover values,** and pages that are not Markdown.
-- **Records on disk.** Anyone with write access to the state folder can alter or add records, the review-page decisions included, as with the rest of Jarvis. An edited receipt is reported as `receipt_changed`; an added one is not.
+- **Records on disk.** Anyone with write access to the state folder can alter or add records, the review-page decisions included, as with the rest of Jarvis. An edited receipt is reported as `receipt_changed`; an added row is not.
 - **Flags and notes are heuristics.** A clean proposal or a claim without notes is not proof that anything is right.
 
 ### History
 
-Two testers, each with the code and none of the builders' notes, tried to get unproven statements onto a page built at the top grade before 0.7.0 was released.
+Independent testers, each with the code and none of the builders' notes, tried to get unproven statements onto a page built at the top grade before 0.7.0 was released.
 
 **The first test.** 28 of 37 attempts worked from the chat window, 5 were refused, and 4 honest pages were refused by mistake. The attempts used text placed next to a value, markup in units and descriptions, digits from the split record, a number built from a character code, near copies of the first calculation, and steps meant for the researcher that the assistant recorded itself.
 
 **The second test.** A round of fixes added pattern checks: rules on what may touch a value, a list of scale words, a rule that every number in a calculation must be in its description, a run with every row removed, and a comparison of program forms. Against that version, 28 of 44 attacks from the chat window still worked, and 7 of them left nothing on the page or the receipt line for a reader to notice. The new rules also refused honest work, such as a true count of zero, Q3 on the same line as a value, and a value and its unit in brackets.
 
-**Why a third round of the same kind was not attempted.** The checks compared characters and program text. They cannot know what a sentence means or whether two calculations were thought out separately, and in a chat one assistant writes everything and can call every tool, including the ones meant for the researcher. Each round of fixes moved the holes and refused more honest work.
+**Why a third round of pattern fixes was not attempted.** The checks compared characters and program text. They cannot know what a sentence means or whether two calculations were thought out separately, and in a chat one assistant writes everything and can call every tool, including the ones meant for the researcher. Each round of fixes moved the holes and refused more honest work.
 
 **What changed.** The feature now claims less and keeps it: a built page never tells the reader more than Jarvis can back up. Jarvis prints the numbers and makes the author's text inert. Every receipt says who did each step and through which channel. Checks that guessed at intent became notes. The top grade, `signed`, needs a person's decision on the review page, which no chat tool can make.
+
+**The third test.** A third independent tester, told the new claim, ran 50 attacks and 23 honest tasks against the reworked code. No sequence of chat tools produced a signature or a person's approval, and made-up numbers were labelled as the assistant's. But 27 attacks made a page say more than is true, and 12 more left a truthful label too weak; in 2 of those, nothing on the page revealed it, because characters such as `10²` were printed as `102`. 2 honest tasks were refused.
+
+**The fix round after it.** Jarvis had changed characters when printing them, so it now prints every value and quote exactly as recorded. It had refused a list of known look-alike characters next to a number, so it now allows only a short list of characters to touch a number and refuses everything else. The assistant's words could appear in Jarvis's formatting, so bold is now only for calculated digits, units and text values are in plain type and named as the assistant's or the data's, typed text is code, and the box ends at a rule. Decisions were combined by "latest wins", so a chat approval could hide a person's decline; one rule now says who a decision rests on, and a draft check no longer reveals a value Jarvis is keeping back.
 
 **What each earlier finding turns into now.**
 
 | Finding | Now |
 | --- | --- |
-| Hidden characters, entities, emphasis, comments or markup next to a value or a quoted number | Made inert: author text is printed literally and invisible characters are removed, so what the reader sees is what Jarvis checked. |
-| A sign, a decimal point or digit look-alike letters glued to a value | Refused (`value_altered`). |
-| A scale word or `%` after a value, including words outside the old list | Noted (`scale_word_after_value`) when Jarvis knows the word. Other words are outside the claim. |
+| Hidden characters, entities, emphasis, comments or markup next to a value or a quoted number | Author text is printed literally and invisible characters are removed. Only a short list of characters may touch a number; anything else is refused (`value_altered`, `hand_typed_number`). |
+| Characters changed when printed, such as `10²` printed as `102` | Printed exactly as recorded. Normalisation is used only to compare. |
+| A sign, a decimal point or digit look-alike letters glued to a value | Refused (`value_altered`). An explicit sign is written `{{+claim_id}}`. |
+| A number split over two lines that a renderer joins, or written as an emoji shortcode | Refused (`hand_typed_number`). Joined lines end in a hard break, and ordered lists print as bullets. |
+| A scale word or `%` after a value, or in the unit, including words outside the old list | Noted (`scale_word_after_value`, `scale_word_in_unit`) when Jarvis knows the word. Other words are outside the claim. |
 | A unit that reads as digits, such as a comma and Cyrillic letters | Refused (`unit_not_allowed`). |
-| A Receipts heading spelled another way, look-alike letters included | Refused (`reserved_heading`). |
-| Digits from the split record; the split's percentage quoted as a fact | Only the rule can be quoted (`capture_not_split_rule`), and the quote is noted (`split_rule_chosen_by_author`). |
+| A word of look-alike letters elsewhere on a value's line | Noted (`digit_lookalike_next_to_value`). |
+| A Receipts heading spelled another way, look-alike letters included | Refused (`reserved_heading`), as is any heading holding the word receipt. |
+| The assistant's words looking like Jarvis's: a unit or a long typed passage in bold or in the box | Bold only for calculated digits and the Judgment label. Units and text values are in plain type and named as the assistant's or the data's. Typed text is code and at most 24 characters (`typed_text_too_long`). The box ends at a rule the assistant cannot draw. |
+| Digits from the split record; the split's percentage quoted as a fact | Only the rule can be quoted (`capture_not_split_rule`), the quote is noted (`split_rule_chosen_by_author`), and a number copied from it is listed as typed. |
 | A calculated value that is a sentence | Refused (`text_value_not_in_data`). |
-| A tolerance of 1e300 | Refused (`invalid_option`). |
+| A tolerance of 1e300 | Refused (`invalid_option`). A second value that agrees only within the tolerance is printed beside the first. |
 | A number built from a character code, from `int(bool(rows))` or by a hidden multiplier | Outside the claim. The receipt says who wrote both calculations, and a person who signs reads them. Literal numbers the description leaves out are noted. |
 | A filter word or a window the description leaves out | Noted (`word_not_in_description`, `number_not_in_description`). |
 | A setting hidden in a library default | Outside the claim. |
 | A second calculation that is a near copy of the first | An exact copy is refused (`primary_script_reused`). The same form is noted (`same_form_as_first`). Other copies are outside the claim. |
+| A second calculation written after the value was worked out | Outside the claim. The receipt says only that it was sent separately, before Jarvis stated the value, and stands on the first one sent. |
 | A calculation that does not match its description | Outside the claim. Labelled as written by the assistant. |
 | A value that depends on chance, rerun until two runs agreed | A rerun that differs disputes the claim for good. Recording it again in the same form is noted (`same_form_as_disputed`). |
-| A heading or sentence that says anything; numbers written as words; a citation on an unrelated sentence | Outside the claim, and the banner says so. A cited quote is now printed next to its sentence. |
-| Learning the hidden value from the refusal of a description that states it | Closed. That refusal is gone; the note `value_in_description` appears only once the value is shown. |
+| A heading or sentence that says anything; numbers written as words; a citation on an unrelated sentence | Outside the claim, and the box says so. A cited quote is printed next to its sentence, and the box counts the numbers copied from quotes. |
+| Learning the hidden value from a refusal, a failed rerun or a draft check | Closed. The note `value_in_description` appears only once the value is shown, a failed rerun's messages are kept back, and draft checks use a fixed stand-in for a hidden value. |
 | Every step meant for the researcher recorded by the assistant | Labelled: recorded as the assistant's in chat. A person's decision needs the review page. |
+| A chat approval hiding a person's decline, or an old approval of something that has changed | A chat approval never hides a person's decision. A decline is shown (`declined`), and a changed subject rests on nobody (`rests_on_nobody`). |
+| Final choices approved by a person after the kept-aside part was read | Reported (`after_holdout_read`), and not counted as the person's. |
 | Bundled example data used without approval | Labelled (`data_not_approved`, `bundled_example_data`). |
-| Approvals given after seeing too little | The review page shows the whole source text with hidden parts made visible, and sample rows of a data file that Jarvis picks. |
+| Approvals given after seeing too little | The review page shows the whole source text with hidden and styled parts marked, sample rows of a data file that Jarvis picks, and every warning, which the person must answer. |
 | A locator with a second address added after `#` | Refused (`locator_not_approved`): the locator must match exactly. |
+| An excerpt cut from inside a number such as `1 500` or `-5` | Refused (`excerpt_not_in_capture`). |
 | Attacks from the command line and by editing Jarvis's files | Outside the claim. Command-line steps are labelled as such. |
-| Honest work refused: a count of zero, Q3 or a year, a value in brackets, emphasis, links, a description that states a number in words, programs of the same form, a quote restated in another order | No longer refused. Zero and same-form programs are noted, typed text is declared with `{{"text"}}`, and a different order is noted (`quote_order_differs`). |
+| Honest work refused: a count of zero, Q3 or a year, a value in brackets, links, a description that states a number in words, programs of the same form, a quote restated in another order | No longer refused. Zero and same-form programs are noted, typed text is declared with `{{"text"}}`, and a different order is noted (`quote_order_differs`). Emphasis is printed literally, but emphasis written right against a value is refused. |
+
+<!-- FINAL-TEST-RESULT -->

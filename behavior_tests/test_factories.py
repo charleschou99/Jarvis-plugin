@@ -350,9 +350,9 @@ class FactoryTests(unittest.TestCase):
         for rule in (None, "zero or matched control", {"kind": "matched_control", "name": "matched sample"},
                      {"kind": "other"}):
             with self.subTest(rule=rule):
-                draft = research.frame({**request, "benchmark": rule}, desk, None)
+                draft = research.frame({**request, "benchmark": rule}, desk)
                 self.assertEqual(draft["readiness"], "clarify")
-        brief = research.frame(request, desk, None)["brief"]
+        brief = research.frame(request, desk)["brief"]
         brief["benchmark"] = "Matched non-event change"
         old = {"brief": brief, "brief_sha256": digest(brief), "readiness": "review", "decision": "approve"}
         with self.assertRaisesRegex(ValueError, "explicit benchmark"):
@@ -360,70 +360,24 @@ class FactoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit benchmark"):
             research.work_order(old, desk)
 
-    def test_live_framing_requires_cold_review_and_researcher_evidence(self):
-        desk = read(ROOT / "profiles/index-options.json")
-        desk["recipe"] = read(ROOT / "recipes/index-options.json")
-        request = read(self.ex / "index-request.json")
+    def test_cold_review_refuses_a_brief_that_is_unresolved_but_marked_ready(self):
         ready = {"readiness": "ready", "checks": dict.fromkeys(research.RUBRIC, True), "questions": []}
-        selected = {"idea": {"source_text": "Weights were published on 2026-07-12."}, "as_of": "2026-07-12"}
-
-        def frame(spec, draft, review=ready):
-            trace = Mock()
-            trace.generate.side_effect = [{**draft, "open_questions": []}, review]
-            with patch("kit.research.provider"):
-                result = research.frame(spec, desk, trace, selected, live=True)
-            calls = trace.generate.call_args_list
-            self.assertEqual(calls[0].args[1], "frame")
-            if len(calls) == 2:
-                self.assertEqual(calls[1].args[1], "review")
-                self.assertEqual(set(calls[1].args[3]), {"request", "desk", "brief"})
-            return result, len(calls)
-
-        result, calls = frame(request, request)
-        self.assertEqual((result["readiness"], calls), ("review", 2))
-        no_window = {key: value for key, value in request.items() if key != "window"}
-        dated = {**request, "window": "On 2026-07-12"}
-        result, calls = frame(no_window, dated)
-        self.assertEqual((result["readiness"], calls), ("clarify", 1))
-        self.assertTrue(any("2026-07-12" in question for question in result["brief"]["open_questions"]))
-        for spec in (dated, {**no_window, "clarifications": ["Use 2026-07-12."]}):
-            result, calls = frame(spec, dated)
-            self.assertEqual((result["readiness"], calls), ("review", 2))
-        finding = {**request, "test": "Implied volatility fell by 1 point."}
-        result, calls = frame(request, finding)
-        self.assertEqual((result["readiness"], calls), ("clarify", 1))
-        result, calls = frame({**request, "benchmark": None}, request)
-        self.assertEqual((result["readiness"], calls), ("clarify", 1))
-        result, calls = frame({**request, "benchmark": {"kind": "zero"}}, request)
-        self.assertEqual((result["readiness"], calls), ("clarify", 1))
         concern = {**ready, "readiness": "clarify", "questions": ["Use zero or a matched control?"],
                    "checks": dict(ready["checks"], intent_preservation=False)}
-        result, calls = frame(request, request, concern)
-        self.assertEqual((result["readiness"], calls), ("clarify", 2))
-        self.assertEqual(result["brief"]["open_questions"], concern["questions"])
+        trace = Mock()
+        for review in (ready, concern):
+            trace.generate.return_value = review
+            self.assertEqual(research.cold_review(Mock(), trace, {}, {}, {}), review)
+        trace.generate.return_value = {**concern, "readiness": "ready"}
         with self.assertRaisesRegex(ValueError, "unresolved brief ready"):
-            frame(request, request, {**concern, "readiness": "ready"})
+            research.cold_review(Mock(), trace, {}, {}, {})
 
-    def test_null_live_brief_fields_clarify_and_other_types_still_fail(self):
+    def test_framing_refuses_a_brief_field_that_is_not_text(self):
         desk = read(ROOT / "profiles/index-options.json")
         desk["recipe"] = read(ROOT / "recipes/index-options.json")
         request = read(self.ex / "index-request.json")
-        request.pop("window")
-        trace = Mock()
-        trace.generate.return_value = {**request, "window": None, "open_questions": []}
-        with patch("kit.research.provider"):
-            result = research.frame(request, desk, trace, live=True)
-            self.assertEqual(result["readiness"], "clarify")
-            self.assertEqual(result["brief"]["window"], "")
-            self.assertEqual(result["brief"]["open_questions"], ["Specify window."])
-            self.assertEqual([call.args[1] for call in trace.generate.call_args_list], ["frame"])
-            self.assertEqual(result["brief_sha256"], digest(result["brief"]))
-            for value in (False, 0, [], {}):
-                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "must contain text"):
-                    trace.generate.return_value["window"] = value
-                    research.frame(request, desk, trace, live=True)
         with self.assertRaisesRegex(ValueError, "must contain text"):
-            research.frame({**request, "window": None}, desk, trace)
+            research.frame({**request, "window": None}, desk)
 
     def test_engineering_checks_only_selected_patch_and_preserves_new_files(self):
         repo = self.state / "repo"

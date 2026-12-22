@@ -583,7 +583,7 @@ def _write(path, value):
 def _invoke(factories, state, args, dataset_file=None, timeout=90):
     command = [sys.executable, str(Path(factories) / "run.py"), "--state", str(state), "--trace", "off", *map(str, args)]
     env = os.environ.copy()
-    for name in ("JARVIS_DATASETS_FILE", "JARVIS_API_KEY", "DEEPSEEK_API_KEY"):
+    for name in ("JARVIS_DATASETS_FILE", "JARVIS_API_KEY"):
         env.pop(name, None)
     env["PYTHONPATH"] = str(factories)
     env["PYTHONIOENCODING"] = "utf-8"

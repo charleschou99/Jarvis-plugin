@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import urllib.parse
 
-from .model import DeepSeekProvider, ModelProvider
+from .model import ModelProvider
 from .store import digest, settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +32,7 @@ def provider():
         if not key and not _is_localhost(base_url):
             raise ValueError("Live generation requires JARVIS_API_KEY for non-local endpoints.")
         return ModelProvider(key, model, url=base_url or "https://api.openai.com/v1/chat/completions")
-    if env.get("DEEPSEEK_API_KEY", "").strip():
-        return DeepSeekProvider(env["DEEPSEEK_API_KEY"], env.get("DEEPSEEK_MODEL") or "deepseek-flash")
-    raise ValueError("Live generation requires JARVIS_API_KEY and JARVIS_MODEL (or legacy DEEPSEEK_API_KEY).")
+    raise ValueError("Live generation requires JARVIS_API_KEY and JARVIS_MODEL.")
 
 
 def skill(name):

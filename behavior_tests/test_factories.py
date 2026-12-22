@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 from demo import FIXTURE_REVIEWER, demo
 from kit import approval, datasets, engineering, research, study
 from recipes.daily_range_gap import evaluate as evaluate_range_gap
-from kit.model import DeepSeekProvider, ModelProvider, ProviderError, normalize_url
+from kit.model import ModelProvider, ProviderError, normalize_url
 from kit.store import Journal, clean, digest, read
 from kit.trace_tools import credentials, matches
 from run import main
@@ -615,25 +615,16 @@ class FactoryTests(unittest.TestCase):
         self.assertEqual(captured[-1].full_url, "http://localhost:11434/v1/chat/completions")
         self.assertIsNone(captured[-1].get_header("Authorization"))
 
-        # DeepSeekProvider subclass preserves endpoint, thinking field, and DeepSeek error prefix.
-        ds = DeepSeekProvider("sk-ds", "deepseek-flash", opener=fake_opener)
-        ds.complete("lead", "sys", {"x": 1}, {"ok": "bool"})
-        self.assertEqual(captured[-1].full_url, "https://api.deepseek.com/chat/completions")
-        self.assertEqual(json.loads(captured[-1].data)["thinking"], {"type": "disabled"})
-
         def bad_opener(request, timeout):
             return io.BytesIO(b"not-json")
 
         with self.assertRaisesRegex(ProviderError, "^Model returned malformed JSON"):
             ModelProvider("sk-x", "m", opener=bad_opener).complete("lead", "s", {}, {})
-        with self.assertRaisesRegex(ProviderError, "^DeepSeek returned malformed JSON"):
-            DeepSeekProvider("sk-x", "m", opener=bad_opener).complete("lead", "s", {}, {})
 
-        # research.provider() selection rules: localhost keyless, remote requires key, model required, legacy fallback.
+        # research.provider() selection rules: localhost keyless, remote requires key, model required.
         with patch.object(os, "environ", {"JARVIS_API_BASE_URL": "http://127.0.0.1:8000/v1", "JARVIS_MODEL": "local-m"}):
             p = research.provider()
             self.assertIsInstance(p, ModelProvider)
-            self.assertNotIsInstance(p, DeepSeekProvider)
             self.assertEqual(p.url, "http://127.0.0.1:8000/v1/chat/completions")
         with patch.object(os, "environ", {"JARVIS_API_BASE_URL": "https://api.example.invalid/v1", "JARVIS_MODEL": "m"}):
             with self.assertRaisesRegex(ValueError, "JARVIS_API_KEY"):
@@ -644,20 +635,22 @@ class FactoryTests(unittest.TestCase):
         with patch.object(os, "environ", {"JARVIS_API_KEY": "sk-test", "JARVIS_MODEL": "m"}):
             p = research.provider()
             self.assertEqual(p.url, "https://api.openai.com/v1/chat/completions")
-        with patch.object(os, "environ", {"DEEPSEEK_API_KEY": "sk-legacy"}):
-            self.assertIsInstance(research.provider(), DeepSeekProvider)
         with patch.object(os, "environ", {}):
             with self.assertRaisesRegex(ValueError, "JARVIS_API_KEY"):
                 research.provider()
 
-        # clean() redacts JARVIS_API_KEY, DEEPSEEK_API_KEY, and *_API_KEY / *_PUBLIC_KEY / *_SECRET_KEY.
+        # clean() redacts JARVIS_API_KEY and any *_API_KEY / *_PUBLIC_KEY / *_SECRET_KEY.
         with patch.object(os, "environ", {
             "JARVIS_API_KEY": "secret-jarvis-1",
             "CUSTOM_API_KEY": "secret-custom-2",
-            "DEEPSEEK_API_KEY": "secret-ds-3",
         }):
-            redacted = clean({"a": "secret-jarvis-1", "b": ["secret-custom-2", "secret-ds-3"]})
-            self.assertEqual(redacted, {"a": "[REDACTED]", "b": ["[REDACTED]", "[REDACTED]"]})
+            redacted = clean({"a": "secret-jarvis-1", "b": ["secret-custom-2"]})
+            self.assertEqual(redacted, {"a": "[REDACTED]", "b": ["[REDACTED]"]})
+
+    def test_deepseek_key_alone_selects_no_provider(self):
+        with patch.object(os, "environ", {"DEEPSEEK_API_KEY": "sk-legacy"}):
+            with self.assertRaisesRegex(ValueError, "requires JARVIS_API_KEY and JARVIS_MODEL"):
+                research.provider()
 
     def test_starter_export_is_retired_and_factory_commands_remain(self):
         self.assertFalse((ROOT / "export.py").is_file())

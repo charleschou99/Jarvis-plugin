@@ -60,7 +60,7 @@ Allowlist: `jarvis_get_skill`, `jarvis_list_topics`, `jarvis_list_profiles`, `ja
 
 The synthetic learner packet omits rows after `training_through`. The on-disk snapshot still has a later session, because the production split requires both sides. That file is not part of this protocol. The adapter is not given its path.
 
-No API keys are placed in the adapter environment. `JARVIS_API_KEY` and `DEEPSEEK_API_KEY` are not forwarded.
+No API keys are placed in the adapter environment. `JARVIS_API_KEY` is not forwarded.
 
 ## What is retained
 

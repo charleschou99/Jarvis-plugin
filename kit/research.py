@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ("thesis", "assumption", "mechanism", "prediction", "test", "falsifier")
 BRIEF_FIELDS = ("question", "universe", "window", "metric", "deliverable", "test")
 RUBRIC = ("intent_preservation", "terminology", "material_information", "supported_assumptions", "readiness")
+
+
 def required_text(doc, fields):
     for name in fields:
         if not isinstance(doc.get(name), str) or not doc[name].strip():

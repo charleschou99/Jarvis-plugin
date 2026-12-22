@@ -86,7 +86,7 @@ uv run --script run.py approve FRAMING_ID --hash BRIEF_SHA256 --reviewer "Resear
 
 The returned run ID is the approval ID. The reviewer label defaults to `Researcher`. Work-order creation and Study recheck the recorded approval against the exact draft and reconstruct the order using the approved profile snapshot. A changed brief or profile requires a fresh approval. Open questions must be resolved before approval.
 
-Approval is a personal workflow checkpoint and does not authenticate reviewer identity. No signing keys or reviewer registry are required. Existing records remain readable; historical certificates are retained as evidence but no longer verified. Previously signed approvals remain usable when their draft and hash match.
+Approval is a personal workflow checkpoint and does not authenticate reviewer identity. Existing records remain readable; historical certificates are retained as evidence but are not checked. Previously signed approvals remain usable when their draft and hash match.
 
 ## Resolve study snapshots
 

@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.7.1
+
+A small release: one fix and less code. Tools, saved journals and saved profiles are unchanged. Versions 0.6.4 and 0.7.0 were prepared but never released.
 
 - A study recorded as failed no longer stops repeated lookups from reusing verified results. In 0.6.3 one failed study in a journal made every journal-wide recall, search and daily briefing verify all studies again.
+- **Removed:** the DeepSeek fallback for live discovery. A `DEEPSEEK_API_KEY` alone no longer selects a model provider. Set `JARVIS_API_KEY` and `JARVIS_MODEL`, and `JARVIS_API_BASE_URL` for any OpenAI-compatible endpoint. Everything except live discovery works without a provider, as before.
+- Removed a live brief-drafting path that no tool or command could reach, with its checks. Briefs are framed as before.
+- Removed the upgrade notes for reviewers coming from versions before 0.3.
+- The benchmark hides every `*_API_KEY` variable from the programs it starts, not only the ones Jarvis uses.
 
 ## 0.6.3
 

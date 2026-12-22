@@ -1,8 +1,8 @@
 # Jarvis research plugin
 
-Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.6.3 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
+Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.7.1 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
 
-## Jarvis 0.6.3
+## Jarvis 0.7.1
 
 Jarvis now checks new ideas against saved research, including paused work. When it finds a duplicate, it names the profiles to compare before you decide whether to revise an idea or save a distinct one. Repeated lookups can reuse verified findings while the journal and bundled methods are unchanged. [How verification works](docs/research-memory.md#repeated-lookups)
 
@@ -85,7 +85,7 @@ uv run --script server.py approve DRAFT_ID --hash BRIEF_SHA256 --reviewer "Resea
 
 The returned `approval_id` can be used to create a work order. The reviewer label defaults to `Researcher` when omitted. Approval is a workflow checkpoint; it does not authenticate the reviewer or prevent someone with write access to the app or journal from changing records.
 
-Existing journals and review history are retained. Previously signed approvals can be used as ordinary approval records when their draft and hash still match; their old certificates remain in the history. Reviewer key files, passwords, registries, and bridge configuration are no longer used. Stop any old review bridge or reviewer UI and restart the client to load the new tools.
+Existing journals and review history are retained. Previously signed approvals can be used as ordinary approval records when their draft and hash still match; their old certificates remain in the history and are not checked.
 
 ## Set the Windows launch environment
 
@@ -131,7 +131,7 @@ Recipes, profiles, examples, and the standalone `run.py` commands live in this r
 
 ChatGPT, Claude and Cursor can each run their own installed copy against one state directory. A topic, profile, brief or approval saved from one client can be continued in another, whether the copy came from a Git checkout or the Claude Desktop bundle. Keep the copies on the same Jarvis version, since a profile is bound to the analysis method code that was installed when it was saved.
 
-Only live discovery needs a model provider. Supply `JARVIS_MODEL` and `JARVIS_API_KEY` through the server process environment or a protected `.env` at the repository root. Process variables take precedence. Set `JARVIS_API_BASE_URL` for an OpenAI-compatible endpoint. A loopback endpoint can run without a key. Jarvis sends the supplied packet to that provider and records the resulting research run. The other tools work locally with tracing disabled. Returned tool results are visible to the chat client that requested them.
+Only live discovery and the developer command `run.py framing --live` need a model provider. Supply `JARVIS_MODEL` and `JARVIS_API_KEY` through the server process environment or a protected `.env` at the repository root. Process variables take precedence. Set `JARVIS_API_BASE_URL` for an OpenAI-compatible endpoint. A loopback endpoint can run without a key. Jarvis sends the supplied packet to that provider and records the resulting research run. The other tools work locally with tracing disabled. Returned tool results are visible to the chat client that requested them.
 
 ### Register study snapshots
 

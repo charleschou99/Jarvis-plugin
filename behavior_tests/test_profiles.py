@@ -393,7 +393,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_legacy_approval_and_topic_configuration_remain_readable(self):
         context = profiles.legacy_context(ROOT / "profiles/equity-events.json")
-        legacy = research.frame(self.request, context, None)
+        legacy = research.frame(self.request, context)
         approved = research.approve(legacy, legacy["brief_sha256"], "Synthetic reviewer")
         journal = Journal(self.state)
         self.addCleanup(journal.db.close)

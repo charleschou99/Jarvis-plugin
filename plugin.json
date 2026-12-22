@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "jarvis",
-  "version": "0.6.3",
+  "version": "0.7.1",
   "description": "Use Jarvis research across topics from a local ChatGPT thread.",
   "extensions": {
     "com.openai": {

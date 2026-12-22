@@ -33,8 +33,4 @@ Restart the chat client after changing its launch environment. For a draft alrea
 
 A verified recipe opens its configuration, implementation and diff on the same review app. Each link is tied to the stored verification run and its hash. After accepting a recipe, review and explicitly approve the new brief that binds it.
 
-Approval records and earlier feedback stay in the journal and review queue. This is a personal workflow checkpoint, not an authenticated reviewer identity. The app uses loopback access and browser form checks; it does not require keys, passwords, a bridge process, or a separate device.
-
-## Existing installations
-
-Keep the current journal and review queue. Stop the old bridge and reviewer UI, then use `review-ui` with the same `JARVIS_STATE_DIR`. Old reviewer keys, registry settings, and reviewer config files are unused; this update does not delete them. Previously signed approvals retain their history and are checked against the exact stored draft as ordinary approval records.
+Approval records and earlier feedback stay in the journal and review queue. This is a personal workflow checkpoint, not an authenticated reviewer identity. The app uses loopback access and browser form checks. A previously signed approval remains usable when its draft and hash match; its certificate is not checked.

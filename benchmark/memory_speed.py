@@ -73,6 +73,7 @@ def measure(state, n, warm_runs, profile):
 
 
 def main():
+    from benchmark.environment import without_api_keys
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--ns", type=int, nargs="+", default=[10, 50, 200])
     parser.add_argument("--warm-runs", type=int, default=5)
@@ -89,7 +90,7 @@ def main():
         cmd = [sys.executable, "-B", "-m", "benchmark.memory_speed", "--child", str(n), "--warm-runs", str(args.warm_runs)]
         if args.profile:
             cmd += ["--profile", args.profile]
-        done = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+        done = subprocess.run(cmd, cwd=ROOT, env=without_api_keys(), stdout=subprocess.PIPE, text=True, check=True)
         data = json.loads(done.stdout.strip().splitlines()[-1])
         results[n] = data
         for name in PATHS:

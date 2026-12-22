@@ -1,23 +1,15 @@
 from datetime import date
 import os
 from pathlib import Path
-import re
 import urllib.parse
 
-from .model import DeepSeekProvider, ModelProvider
+from .model import ModelProvider
 from .store import digest, settings
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ("thesis", "assumption", "mechanism", "prediction", "test", "falsifier")
 BRIEF_FIELDS = ("question", "universe", "window", "metric", "deliverable", "test")
 RUBRIC = ("intent_preservation", "terminology", "material_information", "supported_assumptions", "readiness")
-ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-FINDING = re.compile(
-    r"\b(?:was|were|is|are)\s+(?:(?:mainly|mostly|largely|primarily)\s+)?"
-    r"(?:due to|driven by|caused by|explained by|attributable to)\b"
-    r"|\bthe\s+(?:(?:main|primary)\s+)?(?:driver|cause)\s+(?:was|is)\b"
-    r"|\b(?:rose|fell|spiked|jumped|dropped|surged|climbed)\s+(?:to|by)\s+\d", re.I
-)
 
 
 def required_text(doc, fields):
@@ -42,9 +34,7 @@ def provider():
         if not key and not _is_localhost(base_url):
             raise ValueError("Live generation requires JARVIS_API_KEY for non-local endpoints.")
         return ModelProvider(key, model, url=base_url or "https://api.openai.com/v1/chat/completions")
-    if env.get("DEEPSEEK_API_KEY", "").strip():
-        return DeepSeekProvider(env["DEEPSEEK_API_KEY"], env.get("DEEPSEEK_MODEL") or "deepseek-flash")
-    raise ValueError("Live generation requires JARVIS_API_KEY and JARVIS_MODEL (or legacy DEEPSEEK_API_KEY).")
+    raise ValueError("Live generation requires JARVIS_API_KEY and JARVIS_MODEL.")
 
 
 def skill(name):
@@ -135,23 +125,6 @@ def questions(value):
     return value
 
 
-def brief_problems(brief, researcher_text):
-    stated_dates = set(ISO_DATE.findall(researcher_text))
-    problems = []
-    for key in BRIEF_FIELDS:
-        for value in dict.fromkeys(ISO_DATE.findall(brief[key])):
-            try:
-                date.fromisoformat(value)
-            except ValueError:
-                problems.append(f"Provide a valid calendar date in {key} in place of {value}.")
-            else:
-                if value not in stated_dates:
-                    problems.append(f"Confirm the date {value} in {key} in the research request.")
-        if FINDING.search(brief[key]) and brief[key].strip() not in researcher_text.splitlines():
-            problems.append(f"Restate {key} without asserting a finding. What should the study test?")
-    return problems
-
-
 def cold_review(model, trace, spec, desk, brief):
     system = (
         "Act as an independent reviewer of a research brief. Use the researcher request as authority. "
@@ -178,28 +151,15 @@ def cold_review(model, trace, spec, desk, brief):
     return review
 
 
-def frame(spec, desk, trace, selected=None, live=False, *, legacy=False):
+def frame(spec, desk, selected=None, *, legacy=False):
     required_text(spec, ("question",))
     clarifications = spec.get("clarifications", [])
     if not isinstance(clarifications, list) or any(not isinstance(item, str) or not item.strip()
                                                    for item in clarifications):
         raise ValueError("Clarifications must be a list of nonempty researcher statements.")
     rule = spec.get("benchmark")
-    if live:
-        model = provider()
-        shape = {key: "text" for key in BRIEF_FIELDS}
-        shape["benchmark"] = "copy the request's benchmark object exactly if it agrees with the request, or null"
-        shape["open_questions"] = ["unresolved choices, or an empty list"]
-        fields = trace.generate(model, "frame", skill("research-framing"),
-                                {"desk": desk, "request": spec, "selected": selected}, shape)
-    else:
-        fields = dict(spec)
     unresolved = list(questions(spec.get("open_questions", [])))
-    if live:
-        unresolved.extend(questions(fields.get("open_questions")))
-    brief = {key: fields.get(key, "") for key in BRIEF_FIELDS}
-    if live:
-        brief = {key: "" if value is None else value for key, value in brief.items()}
+    brief = {key: spec.get(key, "") for key in BRIEF_FIELDS}
     if any(not isinstance(item, str) for item in brief.values()):
         raise ValueError("Brief fields must contain text.")
     method = spec.get("analysis_method") or desk.get("recipe") or {}
@@ -211,22 +171,10 @@ def frame(spec, desk, trace, selected=None, live=False, *, legacy=False):
     elif not valid_benchmark(rule):
         unresolved.append("Choose a structured benchmark rule in the research request.")
         rule = None
-    elif fields.get("benchmark") != rule:
-        unresolved.append("Resolve the difference between the requested and drafted benchmark.")
-    if live:
-        window = spec.get("window")
-        if isinstance(window, str) and window.strip() and brief["window"].strip() != window.strip():
-            unresolved.append("Resolve the difference between the requested and drafted window.")
-        researcher_text = "\n".join([spec["question"], window if isinstance(window, str) else "", *clarifications])
-        unresolved.extend(brief_problems(brief, researcher_text))
     brief["benchmark"] = rule
     brief.update(original_question=spec["question"], desk=desk["desk"], desk_sha256=digest(desk),
                  open_questions=unresolved, selected=selected)
-    result = {"brief": brief}
-    if live and not unresolved:
-        result["cold_review"] = cold_review(model, trace, spec, desk, brief)
-        unresolved.extend(result["cold_review"]["questions"])
-    return {**result, "brief_sha256": digest(brief), "readiness": "clarify" if unresolved else "review"}
+    return {"brief": brief, "brief_sha256": digest(brief), "readiness": "clarify" if unresolved else "review"}
 
 
 def approve(draft, expected, reviewer, profile=None):

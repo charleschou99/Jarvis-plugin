@@ -6,7 +6,6 @@ Expected numbers come from ``benchmark.gold``. This module does not import
 import csv
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +13,7 @@ import sys
 import time
 
 from . import TEST_REVIEWER, gold
+from .environment import without_api_keys
 from .grade import grade_engine_numbers
 from kit.store import digest
 
@@ -58,7 +58,7 @@ def implementation_sha(factories):
 
 def _invoke(factories, state, args, env=None):
     command = [sys.executable, str(Path(factories) / "run.py"), "--state", str(state), "--trace", "off", *map(str, args)]
-    child = os.environ.copy()
+    child = without_api_keys()
     child["PYTHONPATH"] = str(factories)
     child.pop("JARVIS_DATASETS_FILE", None)
     if env:

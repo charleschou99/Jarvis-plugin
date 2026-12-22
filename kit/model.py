@@ -26,25 +26,16 @@ def normalize_url(url):
 
 
 class ModelProvider:
-    label = "LIVE Model"
-    url = "https://api.openai.com/v1/chat/completions"
-    provider_name = "Model"
-
-    def __init__(self, key, model, url="https://api.openai.com/v1/chat/completions",
-                 label="LIVE Model", extra_body=None, opener=None):
+    def __init__(self, key, model, url="https://api.openai.com/v1/chat/completions", opener=None):
         self._key = (key or "").strip()
         self.model = model
         self.url = normalize_url(url)
-        self.label = label
-        self._extra_body = dict(extra_body) if extra_body else None
         self._opener = opener or urllib.request.urlopen
 
     def complete(self, stage, system, payload, schema):
         self.last_usage = {}
         body = {"model": self.model, "messages": messages(system, payload, schema), "stream": False,
                 "max_tokens": 6000, "response_format": {"type": "json_object"}}
-        if self._extra_body:
-            body.update(self._extra_body)
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = "Bearer " + self._key
@@ -59,32 +50,16 @@ class ModelProvider:
                                    (('prompt_tokens', 'input'), ('completion_tokens', 'output'), ('total_tokens', 'total'))
                                    if isinstance(usage.get(source), int) and usage[source] >= 0}
             if choice["finish_reason"] != "stop":
-                raise ProviderError(f"{self.provider_name} {stage} response incomplete ({choice['finish_reason']}); no automatic retry.")
+                raise ProviderError(f"Model {stage} response incomplete ({choice['finish_reason']}); no automatic retry.")
             output = json.loads(choice["message"]["content"])
         except ProviderError:
             raise
         except urllib.error.HTTPError as exc:
-            raise ProviderError(f"{self.provider_name} HTTP {exc.code} during {stage}; no automatic retry.") from None
+            raise ProviderError(f"Model HTTP {exc.code} during {stage}; no automatic retry.") from None
         except OSError:
-            raise ProviderError(f"{self.provider_name} connection failed during {stage}; no mock fallback.") from None
+            raise ProviderError(f"Model connection failed during {stage}; no mock fallback.") from None
         except (ValueError, KeyError, IndexError, TypeError):
-            raise ProviderError(f"{self.provider_name} returned malformed JSON during {stage}.") from None
+            raise ProviderError(f"Model returned malformed JSON during {stage}.") from None
         if not isinstance(output, dict):
-            raise ProviderError(f"{self.provider_name} {stage} output is not a JSON object.")
+            raise ProviderError(f"Model {stage} output is not a JSON object.")
         return clean(output)
-
-
-class DeepSeekProvider(ModelProvider):
-    label = "LIVE DeepSeek"
-    url = "https://api.deepseek.com/chat/completions"
-    provider_name = "DeepSeek"
-
-    def __init__(self, key, model, opener=None):
-        super().__init__(
-            key,
-            model,
-            url=self.url,
-            label=self.label,
-            extra_body={"thinking": {"type": "disabled"}},
-            opener=opener,
-        )

@@ -508,7 +508,7 @@ def frame(profile, *, legacy=False):
     spec = profile["research"]
     # Reuse the established brief completeness checks, then bind the idea's profile revision.
     context = {"desk": profile["topic_snapshot"]["name"]}
-    draft = research.frame(spec, context, None, profile["discovery"], legacy=legacy)
+    draft = research.frame(spec, context, profile["discovery"], legacy=legacy)
     brief = draft["brief"]
     if spec.get("benchmark_description", "").strip() and spec["benchmark"] is None:
         brief["benchmark"] = {"kind": "custom", "description": spec["benchmark_description"]}

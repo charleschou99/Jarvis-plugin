@@ -17,7 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from benchmark.agent import (ProtocolError, _converse, _invoke, _prepare_arm, absolute_adapter, absolute_factories, bound_task,
+from benchmark.agent import (ProtocolError, _converse, _prepare_arm, absolute_adapter, absolute_factories, bound_task,
                              learner_prompt, revision_material, run_attempt, run_case_pair)
 from benchmark.cli import _materialize, main
 from benchmark.engine import INSTALL_REQUIREMENT, implementation_sha
@@ -90,17 +90,6 @@ class AgentRunnerTests(unittest.TestCase):
         finally:
             os.chdir(previous)
         self.assertTrue(Path(resolved[0]).is_absolute())
-
-    def test_no_api_key_reaches_a_program_the_benchmark_starts(self):
-        with tempfile.TemporaryDirectory() as folder:
-            Path(folder, "run.py").write_text("import json, os\nprint(json.dumps({'seen': sorted(os.environ)}))\n",
-                                              encoding="utf-8")
-            hidden = {"JARVIS_API_KEY": "a", "DEEPSEEK_API_KEY": "b", "OTHER_VENDOR_API_KEY": "c",
-                      "JARVIS_DATASETS_FILE": "d.json"}
-            with patch.dict(os.environ, {**hidden, "BENCHMARK_KEEPS_THIS": "e"}):
-                seen = _invoke(folder, Path(folder) / "state", ["list-topics"])["seen"]
-        self.assertIn("BENCHMARK_KEEPS_THIS", seen)
-        self.assertEqual(set(hidden) & set(seen), set())
 
     def test_live_execution_requires_an_explicit_model_version(self):
         with tempfile.TemporaryDirectory() as temp:

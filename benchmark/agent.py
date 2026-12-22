@@ -22,6 +22,7 @@ import time
 from . import CASE_PACK_VERSION, TEST_REVIEWER, grade
 from .cases import CANARY, key, packet, public_case_ids
 from .engine import COLUMNS, index_request, install_index_recipe
+from .environment import without_api_keys
 from kit.store import Journal, digest
 
 
@@ -582,10 +583,8 @@ def _write(path, value):
 
 def _invoke(factories, state, args, dataset_file=None, timeout=90):
     command = [sys.executable, str(Path(factories) / "run.py"), "--state", str(state), "--trace", "off", *map(str, args)]
-    env = os.environ.copy()
-    for name in list(env):
-        if name == "JARVIS_DATASETS_FILE" or name.upper().endswith("_API_KEY"):
-            del env[name]
+    env = without_api_keys()
+    env.pop("JARVIS_DATASETS_FILE", None)
     env["PYTHONPATH"] = str(factories)
     env["PYTHONIOENCODING"] = "utf-8"
     if dataset_file:

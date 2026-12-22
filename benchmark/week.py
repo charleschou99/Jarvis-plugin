@@ -11,6 +11,7 @@ from time import perf_counter
 
 from kit.store import digest
 
+from .environment import without_api_keys
 from .paths import REPO
 from .week_baseline import BASELINE, capture
 from .week_cases import days
@@ -34,6 +35,7 @@ def _morning(state, day):
     proc = subprocess.run(
         command,
         cwd=REPO,
+        env=without_api_keys(),
         input=json.dumps(day),
         capture_output=True,
         text=True,

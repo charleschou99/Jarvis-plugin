@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -10,11 +10,11 @@
   },
   "operation": null,
   "job": {
-    "job_id": "e880d7e7ce7e4f01852fcb61fefdcc21",
+    "job_id": "a1271061c8ba4e2797610f889c0290b1",
     "objective": "Started before the data changed.",
     "status": "outdated",
-    "created_at": "2026-12-25T02:20:03+00:00",
-    "updated_at": "2026-12-25T02:20:03+00:00",
+    "created_at": "2026-12-25T03:06:17+00:00",
+    "updated_at": "2026-12-25T03:06:17+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -52,7 +52,7 @@
     "uncounted_proposals": [],
     "controls": [],
     "evidence": {
-      "record_sha256": "53323015586c0f1c1d94bccfa17f253afee859e702774a6fd5e62d575c21dc57",
+      "record_sha256": "b099dda43a0678fb73fd26e977fbaf5196d0a2f133e79c2d8a3ff0e15b44683d",
       "lines": 1,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

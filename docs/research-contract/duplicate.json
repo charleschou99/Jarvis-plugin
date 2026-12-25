@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -14,11 +14,11 @@
     "replayed": false
   },
   "job": {
-    "job_id": "b0ff9ebd6c9548079d96595e7cfc0ca9",
+    "job_id": "d7c3035767d442c0b4d57f97e945257f",
     "objective": "Does short-term momentum survive costs?",
     "status": "open",
-    "created_at": "2026-12-25T02:20:03+00:00",
-    "updated_at": "2026-12-25T02:20:03+00:00",
+    "created_at": "2026-12-25T03:06:17+00:00",
+    "updated_at": "2026-12-25T03:06:17+00:00",
     "synthetic": true,
     "started_by": {
       "client": "claude",
@@ -55,8 +55,8 @@
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/1",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/1",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Buyers arrive late. Wrong if the mean is not above 0.",
         "formula": "(($close/Ref($close,5))-1)",
         "status": "ok",
@@ -101,8 +101,8 @@
       },
       {
         "number": 2,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/2",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/2",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "A slower average of the same idea.",
         "formula": "(($close/Mean($close,20))-1)",
         "status": "ok",
@@ -149,7 +149,7 @@
     "uncounted_proposals": [
       {
         "kind": "refused",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Tomorrow's price.",
         "text": "Ref($close,-1)",
         "reason": "the window of Ref must be a plain whole number from 1 to 120. Anything else, such as -1, could look ahead at later days",
@@ -162,12 +162,12 @@
       },
       {
         "kind": "duplicate",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "The same idea with another name.",
         "text": "$close / Ref($close, 5) - 1",
         "reason": "This formula already has a result.",
         "same_as": {
-          "job_id": "b0ff9ebd6c9548079d96595e7cfc0ca9",
+          "job_id": "d7c3035767d442c0b4d57f97e945257f",
           "number": 1
         },
         "by": {
@@ -179,7 +179,7 @@
     ],
     "controls": [],
     "evidence": {
-      "record_sha256": "cb1eb9ac067a6089ea148203849361879e1f24c5fcc1724b2c1809014f8b43b2",
+      "record_sha256": "7d1fd9eebf5fea539c283415f611d3eb41573b95e30972c4948a4bf08aa1b822",
       "lines": 7,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

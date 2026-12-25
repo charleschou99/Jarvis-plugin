@@ -17,7 +17,7 @@
   "graph": null,
   "chains": null,
   "item": {
-    "item_id": "memory:e0977b2a9d1e52472c424dc4194c96f1",
+    "item_id": "memory:9a098e0079397cfb6b443a9837f46c24",
     "kind": "question",
     "key": "calm",
     "value": "Does calm pay?",
@@ -26,10 +26,10 @@
     "end": null,
     "status": "active",
     "said_by": "person",
-    "created_at": "2026-12-25T02:20:02.755398+00:00",
-    "updated_at": "2026-12-25T02:20:02.755398+00:00",
+    "created_at": "2026-12-25T03:06:16.546659+00:00",
+    "updated_at": "2026-12-25T03:06:16.546659+00:00",
     "about": [
-      "study:57cef72f85584a299f51a92d06dafd97"
+      "study:42a1dab4789c463bad83990fd2fbd369"
     ],
     "confirmed_by_person": false,
     "confirmed_at_host": false,
@@ -39,7 +39,7 @@
     },
     "source": null,
     "earlier": 0,
-    "version": "88675bcaea9ac320356705da9cb203b7930f8d72b8f4500afc1cad4ca38a543f"
+    "version": "dd532902594a3397864f67f8971d4d36a18ef570406218b164a26cbf5c44ed85"
   },
   "items": null,
   "settings": null,

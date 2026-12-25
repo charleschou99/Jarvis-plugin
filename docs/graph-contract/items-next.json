@@ -15,17 +15,17 @@
   "item": null,
   "items": [
     {
-      "item_id": "memory:5e9bb74c5aa819284fc1a8bde8677986",
+      "item_id": "memory:ebf77b59c129eb101070d3e89d0b3774",
       "kind": "link",
       "key": "",
       "value": "Both are about events.",
       "relation": "related_to",
       "start": "idea:6ab69a21e3eb57a1b503cee11d60d5ae",
-      "end": "idea:9e355d4c177d593f9f8b6f612cefe563",
+      "end": "idea:80d852ea7e125f04ae61d7399372e6be",
       "status": "suggested",
       "said_by": "model",
-      "created_at": "2026-12-25T02:20:02.173562+00:00",
-      "updated_at": "2026-12-25T02:20:02.173562+00:00",
+      "created_at": "2026-12-25T03:06:15.961892+00:00",
+      "updated_at": "2026-12-25T03:06:15.961892+00:00",
       "about": [],
       "confirmed_by_person": false,
       "confirmed_at_host": false,
@@ -35,7 +35,7 @@
       },
       "source": null,
       "earlier": 0,
-      "version": "ea595a3fd3127dbb48499c33a06048d6611c06ca76b60e27d1a423f89b148cfb"
+      "version": "28cbcde48c584cf67ee83fda77821581670ac27b1864917894ecbda64a43bd14"
     }
   ],
   "settings": null,

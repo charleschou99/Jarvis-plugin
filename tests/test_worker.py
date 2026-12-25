@@ -459,10 +459,13 @@ print([refused(call) for call in (
     lambda: socket.create_connection(("127.0.0.1", {self.port} - 1), 1), lambda: socket.create_connection(("192.0.2.1", {self.port}), 1), lambda: socket.getaddrinfo("example.com", 80),
     lambda: socket.gethostbyname("example.com"), lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("192.0.2.1", 53)),
     lambda: subprocess.run(["git", "--version"]), lambda: subprocess.run([sys.executable + "x"]), lambda: os.system("exit 0"),
-    lambda: subprocess.run([sys.executable, "-c", "pass"]), lambda: subprocess.run([sys.executable, "-m", "lab.evaluate", "x"], executable=os.environ.get("COMSPEC", "/bin/sh")))])
+    lambda: subprocess.run([sys.executable, "-c", "pass"]), lambda: subprocess.run([sys.executable, "-m", "lab.evaluate", "x"], executable=os.environ.get("COMSPEC", "/bin/sh")),
+    # Linux from Python 3.14 on. The event alone shows it on every system.
+    lambda: sys.audit("os.posix_spawn", sys.executable, [sys.executable, "-c", "pass"], {{}}), lambda: sys.audit("os.posix_spawn", "/bin/sh", [sys.executable, "-m", "lab.evaluate", "x"], {{}}),
+    lambda: sys.audit("os.posix_spawn", os.fsencode(sys.executable), [sys.executable, "-m", "lab.evaluate", "x"], {{}}))])
 """
         done = subprocess.run([sys.executable, "-B", "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.stdout.splitlines()[-1:], [str([False] * 3 + [True] * 10)], done.stdout + done.stderr)
+        self.assertEqual(done.stdout.splitlines()[-1:], [str([False] * 3 + [True] * 12 + [False])], done.stdout + done.stderr)
 
 
 @unittest.skipUnless(RD_AGENT and QLIB, "Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.")

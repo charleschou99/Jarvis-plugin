@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -10,11 +10,11 @@
   },
   "operation": null,
   "job": {
-    "job_id": "cd1f288c234442d2901aaa4ccc8043cd",
+    "job_id": "e3716fb4d34b4c0dbb0dfee97125bd7d",
     "objective": "Search for slow trends while I am away.",
     "status": "finished",
-    "created_at": "2026-12-25T02:20:03+00:00",
-    "updated_at": "2026-12-25T02:20:04+00:00",
+    "created_at": "2026-12-25T03:06:17+00:00",
+    "updated_at": "2026-12-25T03:06:18+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -83,13 +83,13 @@
           "version": "scripted-model"
         }
       ],
-      "last_event_at": "2026-12-25T02:20:05+00:00"
+      "last_event_at": "2026-12-25T03:06:19+00:00"
     },
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "cd1f288c234442d2901aaa4ccc8043cd/1",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/1",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Scripted idea 1. Wrong if the mean is not above 0.",
         "formula": "(($close/Ref($close,30))-1)",
         "status": "ok",
@@ -134,8 +134,8 @@
       },
       {
         "number": 2,
-        "evidence_id": "cd1f288c234442d2901aaa4ccc8043cd/2",
-        "proposed_at": "2026-12-25T02:20:04+00:00",
+        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/2",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Scripted idea 2. Wrong if the mean is not above 0.",
         "formula": "(($close/Mean($close,40))-1)",
         "status": "ok",
@@ -184,7 +184,7 @@
       {
         "action": "pause",
         "reason": "I need the computer.",
-        "at": "2026-12-25T02:20:04+00:00",
+        "at": "2026-12-25T03:06:17+00:00",
         "by": {
           "client": "chatgpt",
           "model": "scripted-model",
@@ -194,7 +194,7 @@
       {
         "action": "resume",
         "reason": "",
-        "at": "2026-12-25T02:20:05+00:00",
+        "at": "2026-12-25T03:06:18+00:00",
         "by": {
           "client": "chatgpt",
           "model": "scripted-model",
@@ -203,7 +203,7 @@
       }
     ],
     "evidence": {
-      "record_sha256": "1e4b9ca26828883a4bb628f88c993beab1d9894e2c1023864a474e296d67e6c1",
+      "record_sha256": "105024736308ed72fcfd4eeeb6b4cfd4e2e544e7c39edac0854f89d5aa05599f",
       "lines": 5,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"
@@ -213,7 +213,7 @@
   "jobs": null,
   "totals": null,
   "report": {
-    "job_id": "cd1f288c234442d2901aaa4ccc8043cd",
+    "job_id": "e3716fb4d34b4c0dbb0dfee97125bd7d",
     "earlier_version": false,
     "synthetic": true,
     "status": "finished",
@@ -277,7 +277,7 @@
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "cd1f288c234442d2901aaa4ccc8043cd/1",
+        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/1",
         "status": "ok",
         "formula": "(($close/Ref($close,30))-1)",
         "hypothesis": "Scripted idea 1. Wrong if the mean is not above 0.",
@@ -332,7 +332,7 @@
       },
       {
         "number": 2,
-        "evidence_id": "cd1f288c234442d2901aaa4ccc8043cd/2",
+        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/2",
         "status": "ok",
         "formula": "(($close/Mean($close,40))-1)",
         "hypothesis": "Scripted idea 2. Wrong if the mean is not above 0.",
@@ -424,18 +424,18 @@
     ],
     "next_step": "Keep this as a normal result. Try again only with a new reason: every further try on these prices raises the bar for all.",
     "record": {
-      "record_sha256": "1e4b9ca26828883a4bb628f88c993beab1d9894e2c1023864a474e296d67e6c1",
+      "record_sha256": "105024736308ed72fcfd4eeeb6b4cfd4e2e544e7c39edac0854f89d5aa05599f",
       "lines": 5,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"
       },
-      "activity_sha256": "7a3636800d35a201278962e88ee20cf4586b4bad4c4a12ea3ece8fe5996528ca",
+      "activity_sha256": "3a7e7fc7e51ad5788bd497f25fabdb6b35f2a8556e21989bef199bb406c4ebd7",
       "build": {
         "version": "0.8.0",
-        "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+        "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
       }
     },
-    "text": "# Research report\n\n**No candidate qualifies.** The best one, experiment 1, falls short. The t-statistic after market exposure (a beta for each year and the day before) is 0.41, below the 3.22 needed after 10 tries. The Sharpe ratio is not above the benchmark's. Decided by a fixed rule, not by a model.\n\nThe data is synthetic. No number here says anything about a real market.\n\n## Objective\n\n> “Search for slow trends while I am away.”\n\n## Plan and limits, recorded before the work\n\n- Data: “Synthetic daily prices of crypto coins”\n- Later days: “Never used or shown in a research job. The last positions are sold at the open of 2023-12-31”\n- Portfolio: “Each day the 6 coins with the highest values, equal weights”\n- Benchmark: “All eligible coins with a price, equal weights, the same for every formula”\n- Research days: “2020-01-01 to 2023-12-29”\n- Cost: 0.10% of the traded value\n- Limits: 3 attempts, 20 refused or repeated proposals, 30 working minutes, 40 model calls. There is no money limit, because this version cannot reach a paid provider.\n\n## What was used\n\n- 2 of 3 attempts: 2 ok.\n- 0 refused proposals, 0 repeats of an earlier formula.\n- 2 model calls, 0.0 working minutes.\n- The search ended: “The time limit of 30 minutes was reached.”\n\n## Experiments\n\n| No. | Formula | Status | Net excess, pp a day | t | Beta | Lowest t after beta | Sharpe | Worst drawdown | Years above 0 | Traded a day |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | `(($close/Ref($close,30))-1)` | ok | 0.0137 | 0.52 | 1.08 | 0.41 | 0.31 / 0.42 | -44% / -37% | 3 of 4 | 62% / 3% |\n| 2 | `(($close/Mean($close,40))-1)` | ok | -0.0412 | -1.65 | 1.08 | -1.28 | 0.31 / 0.42 | -44% / -37% | 1 of 4 | 62% / 3% |\n\nBest first by the lowest t after beta, where it is there. Pairs are strategy / benchmark. Net excess is the mean daily return above the benchmark after costs, in percentage points. Beta is how strongly the strategy moves with the benchmark, and the lowest t after beta tests what remains without that part, with one beta for all years, and with one for each year and one for the day before. Sharpe is a year of 365 days without a risk-free rate. A coin that stops trading is sold at its last close, which can be too favourable. Traded a day is bought plus sold, as a share of the account.\n\n## Uncertainty\n\n- 10 tries counted: 3 planned in this job and 7 made in 5 other jobs on the same prices. A candidate needs a t-statistic of at least 3.22, after its beta to the benchmark is taken out.\n- Tries in other workspaces, in deleted jobs or outside Jarvis are not known here. Slightly changed prices also start a new count.\n- Without any skill, the best of 10 independent tries would still reach a t-statistic of about 1.5.\n- Experiment 1: luck alone easily gives such a t-statistic. Its mean is likely between -0.0507 and 0.0781 pp a day (95%, before the correction for tries).\n- The t-statistics allow for returns that depend on the 10 days before them. The rule adds an allowance for a standard error that is a quarter larger. Correlated tries get no discount.\n- The 5% holds for one search. Over many searches the chance of at least one false candidate is higher, so judge a candidate by all the searches made, not only by this one.\n\n## Not tested\n\n- Real prices. The data is invented, so no result says anything about a market.\n- Days after the research period. No later data was used or shown.\n- Other portfolio sizes, other costs, price impact, or whether the trades could be made.\n- Exposure to anything but the benchmark, such as small or volatile coins, a beta that changes within a year, or prices that react more than a day late.\n\n## Reasons given with the proposals\n\nQuoted from the model or person that proposed them. They had no part in the conclusion.\n\n> 1: “Scripted idea 1. Wrong if the mean is not above 0.”  \n> 2: “Scripted idea 2. Wrong if the mean is not above 0.”  \n\n## Next step\n\nKeep this as a normal result. Try again only with a new reason: every further try on these prices raises the bar for all.\n\n## Record\n\n- Job cd1f288c234442d2901aaa4ccc8043cd, 5 lines, SHA-256 1e4b9ca26828883a4bb628f88c993beab1d9894e2c1023864a474e296d67e6c1\n- Activity record, SHA-256 7a3636800d35a201278962e88ee20cf4586b4bad4c4a12ea3ece8fe5996528ca\n- Jarvis 0.8.0, source SHA-256 a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980\n"
+    "text": "# Research report\n\n**No candidate qualifies.** The best one, experiment 1, falls short. The t-statistic after market exposure (a beta for each year and the day before) is 0.41, below the 3.22 needed after 10 tries. The Sharpe ratio is not above the benchmark's. Decided by a fixed rule, not by a model.\n\nThe data is synthetic. No number here says anything about a real market.\n\n## Objective\n\n> “Search for slow trends while I am away.”\n\n## Plan and limits, recorded before the work\n\n- Data: “Synthetic daily prices of crypto coins”\n- Later days: “Never used or shown in a research job. The last positions are sold at the open of 2023-12-31”\n- Portfolio: “Each day the 6 coins with the highest values, equal weights”\n- Benchmark: “All eligible coins with a price, equal weights, the same for every formula”\n- Research days: “2020-01-01 to 2023-12-29”\n- Cost: 0.10% of the traded value\n- Limits: 3 attempts, 20 refused or repeated proposals, 30 working minutes, 40 model calls. There is no money limit, because this version cannot reach a paid provider.\n\n## What was used\n\n- 2 of 3 attempts: 2 ok.\n- 0 refused proposals, 0 repeats of an earlier formula.\n- 2 model calls, 0.0 working minutes.\n- The search ended: “The time limit of 30 minutes was reached.”\n\n## Experiments\n\n| No. | Formula | Status | Net excess, pp a day | t | Beta | Lowest t after beta | Sharpe | Worst drawdown | Years above 0 | Traded a day |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | `(($close/Ref($close,30))-1)` | ok | 0.0137 | 0.52 | 1.08 | 0.41 | 0.31 / 0.42 | -44% / -37% | 3 of 4 | 62% / 3% |\n| 2 | `(($close/Mean($close,40))-1)` | ok | -0.0412 | -1.65 | 1.08 | -1.28 | 0.31 / 0.42 | -44% / -37% | 1 of 4 | 62% / 3% |\n\nBest first by the lowest t after beta, where it is there. Pairs are strategy / benchmark. Net excess is the mean daily return above the benchmark after costs, in percentage points. Beta is how strongly the strategy moves with the benchmark, and the lowest t after beta tests what remains without that part, with one beta for all years, and with one for each year and one for the day before. Sharpe is a year of 365 days without a risk-free rate. A coin that stops trading is sold at its last close, which can be too favourable. Traded a day is bought plus sold, as a share of the account.\n\n## Uncertainty\n\n- 10 tries counted: 3 planned in this job and 7 made in 5 other jobs on the same prices. A candidate needs a t-statistic of at least 3.22, after its beta to the benchmark is taken out.\n- Tries in other workspaces, in deleted jobs or outside Jarvis are not known here. Slightly changed prices also start a new count.\n- Without any skill, the best of 10 independent tries would still reach a t-statistic of about 1.5.\n- Experiment 1: luck alone easily gives such a t-statistic. Its mean is likely between -0.0507 and 0.0781 pp a day (95%, before the correction for tries).\n- The t-statistics allow for returns that depend on the 10 days before them. The rule adds an allowance for a standard error that is a quarter larger. Correlated tries get no discount.\n- The 5% holds for one search. Over many searches the chance of at least one false candidate is higher, so judge a candidate by all the searches made, not only by this one.\n\n## Not tested\n\n- Real prices. The data is invented, so no result says anything about a market.\n- Days after the research period. No later data was used or shown.\n- Other portfolio sizes, other costs, price impact, or whether the trades could be made.\n- Exposure to anything but the benchmark, such as small or volatile coins, a beta that changes within a year, or prices that react more than a day late.\n\n## Reasons given with the proposals\n\nQuoted from the model or person that proposed them. They had no part in the conclusion.\n\n> 1: “Scripted idea 1. Wrong if the mean is not above 0.”  \n> 2: “Scripted idea 2. Wrong if the mean is not above 0.”  \n\n## Next step\n\nKeep this as a normal result. Try again only with a new reason: every further try on these prices raises the bar for all.\n\n## Record\n\n- Job e3716fb4d34b4c0dbb0dfee97125bd7d, 5 lines, SHA-256 105024736308ed72fcfd4eeeb6b4cfd4e2e544e7c39edac0854f89d5aa05599f\n- Activity record, SHA-256 3a7e7fc7e51ad5788bd497f25fabdb6b35f2a8556e21989bef199bb406c4ebd7\n- Jarvis 0.8.0, source SHA-256 9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e\n"
   },
   "comparison": null,
   "error": null,

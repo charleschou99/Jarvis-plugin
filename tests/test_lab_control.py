@@ -481,9 +481,10 @@ class Stopping(ControlCase):
                 return sum(b'"kind":"attempt"' in line for line in path.read_bytes().splitlines())
             other.stdin.write(json.dumps([str(folder), job, rng.uniform(0, 0.004)]) + "\n")
             other.stdin.flush()
-            while not count():
-                time.sleep(0.001)
-            time.sleep(rng.uniform(0, 0.15))
+            before = rng.randint(1, 7)  # Counted, not timed, because computers differ in how fast ten attempts are used up.
+            while count() < before:
+                time.sleep(0.0005)
+            time.sleep(rng.uniform(0, 0.003))
             found = service.control(folder, "s", job, "stop", evaluator=Stub(folder))
             then = count()
             said = json.loads(other.stdout.readline())

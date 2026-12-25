@@ -235,7 +235,7 @@ class Findings(unittest.TestCase):
         (half / "records" / "graph.json").write_bytes((half / "records" / "graph.json").read_bytes()[:-500])
         head = self.mind("scan", folder="head")
         (head / "records" / "head.json").write_text("[" * 5000, encoding="utf-8")
-        places = [gone, empty, big, half, head, "relative/mind", "\\\\server\\share\\mind", "Q:/mind"]
+        places = [gone, empty, big, half, head, "relative/mind", *(("\\\\server\\share\\mind", "Q:/mind") if os.name == "nt" else ("/no/mind", "~/mind"))]  # A colon separates folders elsewhere.
         if os.name == "nt":
             real, link = self.mind("scan", folder="real"), self.home / "link"
             subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)

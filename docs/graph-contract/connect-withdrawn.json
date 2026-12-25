@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "study:c5928dd6e10d4e3f847e2da4b6b42758",
+        "id": "study:a8fbe378dee84445842cedc85e585d59",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T02:20:01.530829+00:00",
+        "at": "2026-12-25T03:06:15.332797+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -28,7 +28,7 @@
         "state": "withdrawn",
         "evidence": "recorded",
         "supports_conclusions": false,
-        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run c5928dd6e10d4e3f847e2da4b6b42758 is withdrawn (item 6afb020aa437477d92bc2b982ac1ab24).",
+        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run a8fbe378dee84445842cedc85e585d59 is withdrawn (item fda8beeebd644150bd1689a8a1d3fa86).",
         "numbers": [
           {
             "name": "sample_size",
@@ -44,7 +44,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "c5928dd6e10d4e3f847e2da4b6b42758"
+            "run_id": "a8fbe378dee84445842cedc85e585d59"
           }
         },
         "by": {
@@ -62,7 +62,7 @@
         "kind": "dataset",
         "label": "packet-v2-early",
         "text": "Synthetic test panel v2, version 2, synthetic. Training through 2024-03-01.",
-        "at": "2026-12-25T02:20:01.519828+00:00",
+        "at": "2026-12-25T03:06:15.322003+00:00",
         "market": null,
         "state": "current",
         "evidence": "none",
@@ -81,17 +81,17 @@
     ],
     "edges": [
       {
-        "id": "edge:533c8eac9b713d5eac2f07fd2865363d",
-        "start": "study:c5928dd6e10d4e3f847e2da4b6b42758",
+        "id": "edge:bf01c58f5bce772998fa5abdd38a7302",
+        "start": "study:a8fbe378dee84445842cedc85e585d59",
         "end": "dataset:packet-v2-early",
         "relation": "uses_data",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.530829+00:00",
+        "at": "2026-12-25T03:06:15.332797+00:00",
         "state": "withdrawn",
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "c5928dd6e10d4e3f847e2da4b6b42758"
+            "run_id": "a8fbe378dee84445842cedc85e585d59"
           }
         },
         "by": null,
@@ -105,11 +105,11 @@
   "chains": [
     {
       "nodes": [
-        "study:c5928dd6e10d4e3f847e2da4b6b42758",
+        "study:a8fbe378dee84445842cedc85e585d59",
         "dataset:packet-v2-early"
       ],
       "edges": [
-        "edge:533c8eac9b713d5eac2f07fd2865363d"
+        "edge:bf01c58f5bce772998fa5abdd38a7302"
       ],
       "records_only": true,
       "warnings": [

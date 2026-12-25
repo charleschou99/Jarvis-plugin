@@ -17,7 +17,7 @@
   "graph": null,
   "chains": null,
   "item": {
-    "item_id": "memory:f3b153faabd60b003310d6f06b3a87b5",
+    "item_id": "memory:ec24b5f4bd01997971823174211ec1d9",
     "kind": "question",
     "key": "costs",
     "value": "What if costs are three times as high?",
@@ -26,10 +26,10 @@
     "end": null,
     "status": "active",
     "said_by": "person",
-    "created_at": "2026-12-25T02:20:01.923748+00:00",
-    "updated_at": "2026-12-25T02:20:02.039995+00:00",
+    "created_at": "2026-12-25T03:06:15.719297+00:00",
+    "updated_at": "2026-12-25T03:06:15.829988+00:00",
     "about": [
-      "study:57cef72f85584a299f51a92d06dafd97"
+      "study:42a1dab4789c463bad83990fd2fbd369"
     ],
     "confirmed_by_person": false,
     "confirmed_at_host": false,
@@ -39,7 +39,7 @@
     },
     "source": null,
     "earlier": 1,
-    "version": "3d55c1f25683d2c6c26f67cbbe92fd51858ccab0f4fdb04bb0faaa2b86cda80f"
+    "version": "3819f0c375ab8c97d0da58f90fee06b7ee93beb30604153b89932003be620691"
   },
   "items": null,
   "settings": null,

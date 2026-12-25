@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "study:579fa8ee037849a38ad3a79c34526ca1",
+        "id": "study:a962a18efe8a441d81fa28a0b9009b92",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T02:20:01.483831+00:00",
+        "at": "2026-12-25T03:06:15.286440+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -44,7 +44,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "579fa8ee037849a38ad3a79c34526ca1"
+            "run_id": "a962a18efe8a441d81fa28a0b9009b92"
           }
         },
         "by": {
@@ -58,11 +58,11 @@
         "blind_check": null
       },
       {
-        "id": "decision:bda9ab8053884b689f8be7027ea407d7",
+        "id": "decision:d78a5e41005d423f8774108961786692",
         "kind": "decision",
         "label": "Approved: How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "The brief was approved: How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
-        "at": "2026-12-25T02:20:01.313525+00:00",
+        "at": "2026-12-25T03:06:15.117773+00:00",
         "market": null,
         "state": "current",
         "evidence": "none",
@@ -72,7 +72,7 @@
         "source": {
           "tool": "jarvis_get_run",
           "arguments": {
-            "run_id": "bda9ab8053884b689f8be7027ea407d7"
+            "run_id": "d78a5e41005d423f8774108961786692"
           }
         },
         "by": {
@@ -86,11 +86,11 @@
         "blind_check": null
       },
       {
-        "id": "study:c5928dd6e10d4e3f847e2da4b6b42758",
+        "id": "study:a8fbe378dee84445842cedc85e585d59",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T02:20:01.530829+00:00",
+        "at": "2026-12-25T03:06:15.332797+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -101,7 +101,7 @@
         "state": "withdrawn",
         "evidence": "recorded",
         "supports_conclusions": false,
-        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run c5928dd6e10d4e3f847e2da4b6b42758 is withdrawn (item 6afb020aa437477d92bc2b982ac1ab24).",
+        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run a8fbe378dee84445842cedc85e585d59 is withdrawn (item fda8beeebd644150bd1689a8a1d3fa86).",
         "numbers": [
           {
             "name": "sample_size",
@@ -117,7 +117,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "c5928dd6e10d4e3f847e2da4b6b42758"
+            "run_id": "a8fbe378dee84445842cedc85e585d59"
           }
         },
         "by": {
@@ -133,34 +133,34 @@
     ],
     "edges": [
       {
-        "id": "edge:9cf97ab53ee9a3bd3b97c6db7d118398",
-        "start": "study:579fa8ee037849a38ad3a79c34526ca1",
-        "end": "decision:bda9ab8053884b689f8be7027ea407d7",
+        "id": "edge:48f2efc513100a1f38c288e0a9e14d5b",
+        "start": "study:a962a18efe8a441d81fa28a0b9009b92",
+        "end": "decision:d78a5e41005d423f8774108961786692",
         "relation": "decided_by",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.483831+00:00",
+        "at": "2026-12-25T03:06:15.286440+00:00",
         "state": "current",
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "579fa8ee037849a38ad3a79c34526ca1"
+            "run_id": "a962a18efe8a441d81fa28a0b9009b92"
           }
         },
         "by": null,
         "detail": "The brief that this study ran under."
       },
       {
-        "id": "edge:aecb61057197ef102e49dc219f2c50ea",
-        "start": "study:c5928dd6e10d4e3f847e2da4b6b42758",
-        "end": "decision:bda9ab8053884b689f8be7027ea407d7",
+        "id": "edge:71b391b907544c6109914f5f7158dea5",
+        "start": "study:a8fbe378dee84445842cedc85e585d59",
+        "end": "decision:d78a5e41005d423f8774108961786692",
         "relation": "decided_by",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.530829+00:00",
+        "at": "2026-12-25T03:06:15.332797+00:00",
         "state": "withdrawn",
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "c5928dd6e10d4e3f847e2da4b6b42758"
+            "run_id": "a8fbe378dee84445842cedc85e585d59"
           }
         },
         "by": null,
@@ -174,13 +174,13 @@
   "chains": [
     {
       "nodes": [
-        "study:579fa8ee037849a38ad3a79c34526ca1",
-        "decision:bda9ab8053884b689f8be7027ea407d7",
-        "study:c5928dd6e10d4e3f847e2da4b6b42758"
+        "study:a962a18efe8a441d81fa28a0b9009b92",
+        "decision:d78a5e41005d423f8774108961786692",
+        "study:a8fbe378dee84445842cedc85e585d59"
       ],
       "edges": [
-        "edge:9cf97ab53ee9a3bd3b97c6db7d118398",
-        "edge:aecb61057197ef102e49dc219f2c50ea"
+        "edge:48f2efc513100a1f38c288e0a9e14d5b",
+        "edge:71b391b907544c6109914f5f7158dea5"
       ],
       "records_only": true,
       "warnings": [

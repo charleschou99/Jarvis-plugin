@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -10,11 +10,11 @@
   },
   "operation": null,
   "job": {
-    "job_id": "416d26a427cc4272bcbd820cf6439400",
+    "job_id": "bbc574ca3026473692f607c602aa35f3",
     "objective": "Search for reversals.",
     "status": "failed",
-    "created_at": "2026-12-25T02:20:06+00:00",
-    "updated_at": "2026-12-25T02:20:06+00:00",
+    "created_at": "2026-12-25T03:06:20+00:00",
+    "updated_at": "2026-12-25T03:06:20+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -83,13 +83,13 @@
           "version": "scripted-model"
         }
       ],
-      "last_event_at": "2026-12-25T02:20:06+00:00"
+      "last_event_at": "2026-12-25T03:06:20+00:00"
     },
     "experiments": [],
     "uncounted_proposals": [],
     "controls": [],
     "evidence": {
-      "record_sha256": "59dead1ebdfa4edd6b1a7538c0d0bd82370aa7fc77787c0769a6ae8447959bd0",
+      "record_sha256": "165dbb9f20c53861de3f254aa5be15bc82ea9fcc8be47b301bb9be1f792f7f78",
       "lines": 1,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

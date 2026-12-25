@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",

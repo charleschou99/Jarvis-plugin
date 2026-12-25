@@ -17,7 +17,7 @@
         "kind": "idea",
         "label": "Do opening gaps of large companies close on the same day?",
         "text": "Hypothesis: Gaps after no news close more often.\nTopic Equity events, revision 1.",
-        "at": "2026-12-25T02:20:01.676271+00:00",
+        "at": "2026-12-25T03:06:15.477263+00:00",
         "market": [
           "equities"
         ],
@@ -47,7 +47,7 @@
         "kind": "market",
         "label": "equities",
         "text": "",
-        "at": "2026-12-25T02:20:01.676271+00:00",
+        "at": "2026-12-25T03:06:15.477263+00:00",
         "market": [
           "equities"
         ],
@@ -80,7 +80,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "57cef72f85584a299f51a92d06dafd97"
+            "run_id": "42a1dab4789c463bad83990fd2fbd369"
           }
         },
         "by": null,
@@ -89,11 +89,11 @@
         "blind_check": null
       },
       {
-        "id": "idea:9e355d4c177d593f9f8b6f612cefe563",
+        "id": "idea:80d852ea7e125f04ae61d7399372e6be",
         "kind": "idea",
         "label": "How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Hypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nUniverse: Orion Index options with point-in-time membership\nMeasure: one-month ATM implied volatility\nTopic US index options, revision 1.",
-        "at": "2026-12-25T02:20:01.269255+00:00",
+        "at": "2026-12-25T03:06:15.073751+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -109,7 +109,7 @@
         "source": {
           "tool": "jarvis_get_profile",
           "arguments": {
-            "profile_id": "9e355d4c177d593f9f8b6f612cefe563"
+            "profile_id": "80d852ea7e125f04ae61d7399372e6be"
           }
         },
         "by": {
@@ -130,7 +130,7 @@
         "end": "market:equities",
         "relation": "in_market",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.676271+00:00",
+        "at": "2026-12-25T03:06:15.477263+00:00",
         "state": "current",
         "source": {
           "tool": "jarvis_get_profile",
@@ -147,7 +147,7 @@
         "end": "method:paired_event_change",
         "relation": "uses_method",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.676271+00:00",
+        "at": "2026-12-25T03:06:15.477263+00:00",
         "state": "current",
         "source": {
           "tool": "jarvis_get_profile",
@@ -159,12 +159,12 @@
         "detail": "The method that the idea names now."
       },
       {
-        "id": "memory:13f2bfba10ad52f795cda59370b364f2",
+        "id": "memory:69825eef399b09faec20bbf99b535642",
         "start": "idea:6ab69a21e3eb57a1b503cee11d60d5ae",
-        "end": "memory:69e8bf117f8d27231dce9de26da0a4ba",
+        "end": "memory:100b5208cbea25a7207fce83088c1b3a",
         "relation": "follow_up_of",
         "basis": "person",
-        "at": "2026-12-25T02:20:02.227366+00:00",
+        "at": "2026-12-25T03:06:16.014911+00:00",
         "state": "active",
         "source": {
           "tool": "jarvis_list_memory",
@@ -179,46 +179,46 @@
         "detail": "Its end is gone or cannot be read now."
       },
       {
-        "id": "edge:161c0eef4cf67bccf44d8c0ddb4b197a",
-        "start": "idea:9e355d4c177d593f9f8b6f612cefe563",
-        "end": "market:equities",
-        "relation": "in_market",
-        "basis": "record",
-        "at": "2026-12-25T02:20:01.269255+00:00",
-        "state": "current",
-        "source": {
-          "tool": "jarvis_get_profile",
-          "arguments": {
-            "profile_id": "9e355d4c177d593f9f8b6f612cefe563"
-          }
-        },
-        "by": null,
-        "detail": null
-      },
-      {
-        "id": "edge:556d9f5483d988c0763aaf06723c577e",
-        "start": "idea:9e355d4c177d593f9f8b6f612cefe563",
+        "id": "edge:3718472972588a3880b57d0b2c291c6d",
+        "start": "idea:80d852ea7e125f04ae61d7399372e6be",
         "end": "method:paired_event_change",
         "relation": "uses_method",
         "basis": "record",
-        "at": "2026-12-25T02:20:01.269255+00:00",
+        "at": "2026-12-25T03:06:15.073751+00:00",
         "state": "current",
         "source": {
           "tool": "jarvis_get_profile",
           "arguments": {
-            "profile_id": "9e355d4c177d593f9f8b6f612cefe563"
+            "profile_id": "80d852ea7e125f04ae61d7399372e6be"
           }
         },
         "by": null,
         "detail": "The method that the idea names now."
       },
       {
-        "id": "memory:5e9bb74c5aa819284fc1a8bde8677986",
+        "id": "edge:41e3373e39aef7f8bff13924304404a6",
+        "start": "idea:80d852ea7e125f04ae61d7399372e6be",
+        "end": "market:equities",
+        "relation": "in_market",
+        "basis": "record",
+        "at": "2026-12-25T03:06:15.073751+00:00",
+        "state": "current",
+        "source": {
+          "tool": "jarvis_get_profile",
+          "arguments": {
+            "profile_id": "80d852ea7e125f04ae61d7399372e6be"
+          }
+        },
+        "by": null,
+        "detail": null
+      },
+      {
+        "id": "memory:ebf77b59c129eb101070d3e89d0b3774",
         "start": "idea:6ab69a21e3eb57a1b503cee11d60d5ae",
-        "end": "idea:9e355d4c177d593f9f8b6f612cefe563",
+        "end": "idea:80d852ea7e125f04ae61d7399372e6be",
         "relation": "related_to",
         "basis": "model",
-        "at": "2026-12-25T02:20:02.173562+00:00",
+        "at": "2026-12-25T03:06:15.961892+00:00",
         "state": "suggested",
         "source": {
           "tool": "jarvis_list_memory",

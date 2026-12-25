@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -14,11 +14,11 @@
     "replayed": false
   },
   "job": {
-    "job_id": "cd1f288c234442d2901aaa4ccc8043cd",
+    "job_id": "e3716fb4d34b4c0dbb0dfee97125bd7d",
     "objective": "Search for slow trends while I am away.",
     "status": "waiting",
-    "created_at": "2026-12-25T02:20:03+00:00",
-    "updated_at": "2026-12-25T02:20:03+00:00",
+    "created_at": "2026-12-25T03:06:17+00:00",
+    "updated_at": "2026-12-25T03:06:17+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -74,7 +74,7 @@
     "uncounted_proposals": [],
     "controls": [],
     "evidence": {
-      "record_sha256": "686d06f78bd3ecf254449fded44cc75df536fa17a50f03c6bf35cae99080ee29",
+      "record_sha256": "e8f1c0c0557f666263fe57240ad249a911cd65c77192e7b928d27bed5b9d91a2",
       "lines": 1,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

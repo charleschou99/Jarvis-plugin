@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "study:bc8cdf4eb52940fb93b5f0222d42ae09",
+        "id": "study:953bd3eb6bf84fda84651595facd0116",
         "kind": "study",
         "label": "Holdout study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.\nA holdout result exists. Its numbers were not compared with other studies. No number is shown here. jarvis_recall opens the record. Whoever has seen a holdout result and then changes the idea has used that holdout…",
-        "at": "2026-12-25T02:20:01.614326+00:00",
+        "at": "2026-12-25T03:06:15.415427+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -33,7 +33,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "bc8cdf4eb52940fb93b5f0222d42ae09"
+            "run_id": "953bd3eb6bf84fda84651595facd0116"
           }
         },
         "by": {

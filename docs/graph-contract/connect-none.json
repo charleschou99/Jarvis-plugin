@@ -17,7 +17,7 @@
         "kind": "idea",
         "label": "Do opening gaps of large companies close on the same day?",
         "text": "Hypothesis: Gaps after no news close more often.\nTopic Equity events, revision 1.",
-        "at": "2026-12-25T02:20:01.676271+00:00",
+        "at": "2026-12-25T03:06:15.477263+00:00",
         "market": [
           "equities"
         ],
@@ -43,11 +43,11 @@
         "blind_check": null
       },
       {
-        "id": "experiment:dc35b89012634485807e13578447058b/1",
+        "id": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
         "kind": "experiment",
         "label": "(($close/Ref($close,5))-1)",
         "text": "Buyers arrive late. Wrong if the mean is not above 0.\nIt has a result.",
-        "at": "2026-12-25T02:20:01+00:00",
+        "at": "2026-12-25T03:06:15+00:00",
         "market": [
           "crypto"
         ],
@@ -85,7 +85,7 @@
         "source": {
           "tool": "jarvis_research_status",
           "arguments": {
-            "job_id": "dc35b89012634485807e13578447058b"
+            "job_id": "df3f7548a1f54dd6bd7b790bf74c9391"
           }
         },
         "by": {

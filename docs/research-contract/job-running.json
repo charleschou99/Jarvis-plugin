@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -10,11 +10,11 @@
   },
   "operation": null,
   "job": {
-    "job_id": "b0ff9ebd6c9548079d96595e7cfc0ca9",
+    "job_id": "d7c3035767d442c0b4d57f97e945257f",
     "objective": "Does short-term momentum survive costs?",
     "status": "running",
-    "created_at": "2026-12-25T02:20:03+00:00",
-    "updated_at": "2026-12-25T02:20:03+00:00",
+    "created_at": "2026-12-25T03:06:17+00:00",
+    "updated_at": "2026-12-25T03:06:17+00:00",
     "synthetic": true,
     "started_by": {
       "client": "claude",
@@ -51,8 +51,8 @@
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/1",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/1",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Buyers arrive late. Wrong if the mean is not above 0.",
         "formula": "(($close/Ref($close,5))-1)",
         "status": "ok",
@@ -97,8 +97,8 @@
       },
       {
         "number": 2,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/2",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/2",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "A slower average of the same idea.",
         "formula": "(($close/Mean($close,20))-1)",
         "status": "ok",
@@ -143,8 +143,8 @@
       },
       {
         "number": 3,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/3",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/3",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Calm coins pay. Its calculation fails.",
         "formula": "(-1*Std($close,10))",
         "status": "failed",
@@ -158,8 +158,8 @@
       },
       {
         "number": 4,
-        "evidence_id": "b0ff9ebd6c9548079d96595e7cfc0ca9/4",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "evidence_id": "d7c3035767d442c0b4d57f97e945257f/4",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Volume leads price.",
         "formula": "($volume/Ref($volume,3))",
         "status": "running",
@@ -175,7 +175,7 @@
     "uncounted_proposals": [
       {
         "kind": "refused",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "Tomorrow's price.",
         "text": "Ref($close,-1)",
         "reason": "the window of Ref must be a plain whole number from 1 to 120. Anything else, such as -1, could look ahead at later days",
@@ -188,12 +188,12 @@
       },
       {
         "kind": "duplicate",
-        "proposed_at": "2026-12-25T02:20:03+00:00",
+        "proposed_at": "2026-12-25T03:06:17+00:00",
         "hypothesis": "The same idea with another name.",
         "text": "$close / Ref($close, 5) - 1",
         "reason": "This formula already has a result.",
         "same_as": {
-          "job_id": "b0ff9ebd6c9548079d96595e7cfc0ca9",
+          "job_id": "d7c3035767d442c0b4d57f97e945257f",
           "number": 1
         },
         "by": {
@@ -205,7 +205,7 @@
     ],
     "controls": [],
     "evidence": {
-      "record_sha256": "5eb1ffacae03b535d04553fbbbc5befc823db77e37a6801ed0797635e0b9b3d0",
+      "record_sha256": "c2b0fe8779e719408580a3d256400ea6d3c45870ca1ac79693e00251f8deb660",
       "lines": 10,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

@@ -1,6 +1,7 @@
 """The memory tools through separately started servers, as each client starts its own."""
 import asyncio
 from hashlib import sha256
+from inspect import cleandoc
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,9 @@ READS = {"jarvis_graph_search", "jarvis_graph_expand", "jarvis_graph_explain", "
 CHANGES = {"jarvis_suggest_memory", "jarvis_link_records", "jarvis_decide_memory", "jarvis_correct_memory", "jarvis_forget_memory", "jarvis_memory_settings"}
 VIEW = "ui://jarvis/graph-view.html"
 # (tools, SHA-256 of their definitions, SHA-256 of the instructions) before the memory tools existed.
-RESEARCH_BEFORE = (5, "22993f20e06e9df21839c6186080373d1481478e72f0244702565ad9ac554f12", "3271f69f093066f7b47b629bf7a8ea11289daba25d46ad88195d4ed234d2ee5f")
+RESEARCH_BEFORE = (5, "fbfc53ccd2740dc6c2dfa949f566964621ce1ed1ebb4b3edaa1f2f22dd027349", "3271f69f093066f7b47b629bf7a8ea11289daba25d46ad88195d4ed234d2ee5f")
 # The definitions of the full list changed once since: M4 added a sentence to jarvis_create_profile and to jarvis_research_report. tests/test_m3_acceptance.py compares the rest.
-FULL_BEFORE = (50, "09a4c9fedaf249301cfaf9c62705709ebd3b2dc856a21c57a77da1957cec3991", "4d712d700e318cbce3b56fa518d46fca109eb8a9c9e3feafa02bdf8d0c634db7")
+FULL_BEFORE = (50, "b1e3d587691d1c9110e88a3d994c80bdb2145f0164609fe4194f9ecd1bbb7530", "4d712d700e318cbce3b56fa518d46fca109eb8a9c9e3feafa02bdf8d0c634db7")
 
 
 class Memory(unittest.TestCase):
@@ -64,6 +65,8 @@ class Memory(unittest.TestCase):
     @staticmethod
     async def offered(client):
         tools = [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in (await client.list_tools()).tools]
+        for tool in tools:  # Python 3.13 and later remove the indentation of a docstring themselves.
+            tool["description"] = cleandoc(tool["description"])
         return len(tools), sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest(), sha256(client.instructions.encode()).hexdigest()
 
     def test_who_is_offered_what(self):

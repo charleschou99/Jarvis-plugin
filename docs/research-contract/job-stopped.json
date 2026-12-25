@@ -2,7 +2,7 @@
   "contract": "jarvis.research/1",
   "build": {
     "version": "0.8.0",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "source_sha256": "9b92b91dd26dda6147391b5e14a598f4b86b35af4cdb3c3b2c74603170a9479e"
   },
   "binding": {
     "owner": "ana",
@@ -10,11 +10,11 @@
   },
   "operation": null,
   "job": {
-    "job_id": "1b9666599dd24907a8cf0728bc09f520",
+    "job_id": "a8fbfca14eb344808a19b0a4ca6b3f15",
     "objective": "Search for calm coins.",
     "status": "stopped",
-    "created_at": "2026-12-25T02:20:05+00:00",
-    "updated_at": "2026-12-25T02:20:05+00:00",
+    "created_at": "2026-12-25T03:06:19+00:00",
+    "updated_at": "2026-12-25T03:06:19+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -83,13 +83,13 @@
           "version": "scripted-model"
         }
       ],
-      "last_event_at": "2026-12-25T02:20:06+00:00"
+      "last_event_at": "2026-12-25T03:06:20+00:00"
     },
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "1b9666599dd24907a8cf0728bc09f520/1",
-        "proposed_at": "2026-12-25T02:20:05+00:00",
+        "evidence_id": "a8fbfca14eb344808a19b0a4ca6b3f15/1",
+        "proposed_at": "2026-12-25T03:06:19+00:00",
         "hypothesis": "Scripted idea 1. Wrong if the mean is not above 0.",
         "formula": "(-1*Mean(Abs((($close/Ref($close,1))-1)),20))",
         "status": "ok",
@@ -134,8 +134,8 @@
       },
       {
         "number": 2,
-        "evidence_id": "1b9666599dd24907a8cf0728bc09f520/2",
-        "proposed_at": "2026-12-25T02:20:05+00:00",
+        "evidence_id": "a8fbfca14eb344808a19b0a4ca6b3f15/2",
+        "proposed_at": "2026-12-25T03:06:19+00:00",
         "hypothesis": "Scripted idea 2. Wrong if the mean is not above 0.",
         "formula": "($volume/Mean($volume,20))",
         "status": "interrupted",
@@ -153,7 +153,7 @@
       {
         "action": "stop",
         "reason": "Wrong question.",
-        "at": "2026-12-25T02:20:05+00:00",
+        "at": "2026-12-25T03:06:19+00:00",
         "by": {
           "client": "chatgpt",
           "model": "scripted-model",
@@ -162,7 +162,7 @@
       }
     ],
     "evidence": {
-      "record_sha256": "8271cc33fc07fe96e7b6f1990a43f4c4ffc2369b2dfd09a66f500d48af26a032",
+      "record_sha256": "aa774bb2a7dbe4badfe839ffabfeb3c07c82967263e50c1c2018073ba721a1e9",
       "lines": 4,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

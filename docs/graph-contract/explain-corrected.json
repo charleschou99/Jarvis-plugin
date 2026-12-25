@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "memory:f3b153faabd60b003310d6f06b3a87b5",
+        "id": "memory:ec24b5f4bd01997971823174211ec1d9",
         "kind": "memory",
         "label": "Question: costs",
         "text": "What if costs are three times as high?",
-        "at": "2026-12-25T02:20:02.039995+00:00",
+        "at": "2026-12-25T03:06:15.829988+00:00",
         "market": null,
         "state": "active",
         "evidence": "none",
@@ -39,11 +39,11 @@
         "blind_check": null
       },
       {
-        "id": "study:57cef72f85584a299f51a92d06dafd97",
+        "id": "study:42a1dab4789c463bad83990fd2fbd369",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T02:20:01.369317+00:00",
+        "at": "2026-12-25T03:06:15.173734+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -70,7 +70,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "57cef72f85584a299f51a92d06dafd97"
+            "run_id": "42a1dab4789c463bad83990fd2fbd369"
           }
         },
         "by": {
@@ -86,12 +86,12 @@
     ],
     "edges": [
       {
-        "id": "edge:a4bce48024a94ab8bf221dfcf3058e37",
-        "start": "memory:f3b153faabd60b003310d6f06b3a87b5",
-        "end": "study:57cef72f85584a299f51a92d06dafd97",
+        "id": "edge:4c5e52c4c17aae93a15818ce31cb2efb",
+        "start": "memory:ec24b5f4bd01997971823174211ec1d9",
+        "end": "study:42a1dab4789c463bad83990fd2fbd369",
         "relation": "question_about",
         "basis": "person",
-        "at": "2026-12-25T02:20:02.039995+00:00",
+        "at": "2026-12-25T03:06:15.829988+00:00",
         "state": "active",
         "source": {
           "tool": "jarvis_list_memory",
@@ -112,14 +112,14 @@
   },
   "chains": null,
   "item": {
-    "id": "memory:f3b153faabd60b003310d6f06b3a87b5",
+    "id": "memory:ec24b5f4bd01997971823174211ec1d9",
     "type": "node",
     "node": {
-      "id": "memory:f3b153faabd60b003310d6f06b3a87b5",
+      "id": "memory:ec24b5f4bd01997971823174211ec1d9",
       "kind": "memory",
       "label": "Question: costs",
       "text": "What if costs are three times as high?",
-      "at": "2026-12-25T02:20:02.039995+00:00",
+      "at": "2026-12-25T03:06:15.829988+00:00",
       "market": null,
       "state": "active",
       "evidence": "none",
@@ -161,12 +161,12 @@
           "current": 1
         },
         "ids": [
-          "study:57cef72f85584a299f51a92d06dafd97"
+          "study:42a1dab4789c463bad83990fd2fbd369"
         ]
       }
     ],
     "memory": {
-      "item_id": "memory:f3b153faabd60b003310d6f06b3a87b5",
+      "item_id": "memory:ec24b5f4bd01997971823174211ec1d9",
       "kind": "question",
       "key": "costs",
       "value": "What if costs are three times as high?",
@@ -175,10 +175,10 @@
       "end": null,
       "status": "active",
       "said_by": "person",
-      "created_at": "2026-12-25T02:20:01.923748+00:00",
-      "updated_at": "2026-12-25T02:20:02.039995+00:00",
+      "created_at": "2026-12-25T03:06:15.719297+00:00",
+      "updated_at": "2026-12-25T03:06:15.829988+00:00",
       "about": [
-        "study:57cef72f85584a299f51a92d06dafd97"
+        "study:42a1dab4789c463bad83990fd2fbd369"
       ],
       "confirmed_by_person": false,
       "confirmed_at_host": false,
@@ -188,10 +188,10 @@
       },
       "source": null,
       "earlier": 1,
-      "version": "3d55c1f25683d2c6c26f67cbbe92fd51858ccab0f4fdb04bb0faaa2b86cda80f",
+      "version": "3819f0c375ab8c97d0da58f90fee06b7ee93beb30604153b89932003be620691",
       "earlier_texts": [
         {
-          "at": "2026-12-25T02:20:01.923748+00:00",
+          "at": "2026-12-25T03:06:15.719297+00:00",
           "said_by": "model",
           "value": "What if costs double?"
         }

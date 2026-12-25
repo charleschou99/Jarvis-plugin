@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "idea:9e355d4c177d593f9f8b6f612cefe563",
+        "id": "idea:80d852ea7e125f04ae61d7399372e6be",
         "kind": "idea",
         "label": "How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Hypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nUniverse: Orion Index options with point-in-time membership\nMeasure: one-month ATM implied volatility\nTopic US index options, revision 1.",
-        "at": "2026-12-25T02:20:01.269255+00:00",
+        "at": "2026-12-25T03:06:15.073751+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -33,7 +33,7 @@
         "source": {
           "tool": "jarvis_get_profile",
           "arguments": {
-            "profile_id": "9e355d4c177d593f9f8b6f612cefe563"
+            "profile_id": "80d852ea7e125f04ae61d7399372e6be"
           }
         },
         "by": {
@@ -47,11 +47,11 @@
         "blind_check": null
       },
       {
-        "id": "experiment:dc35b89012634485807e13578447058b/1",
+        "id": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
         "kind": "experiment",
         "label": "(($close/Ref($close,5))-1)",
         "text": "Buyers arrive late. Wrong if the mean is not above 0.\nIt has a result.",
-        "at": "2026-12-25T02:20:01+00:00",
+        "at": "2026-12-25T03:06:15+00:00",
         "market": [
           "crypto"
         ],
@@ -89,7 +89,7 @@
         "source": {
           "tool": "jarvis_research_status",
           "arguments": {
-            "job_id": "dc35b89012634485807e13578447058b"
+            "job_id": "df3f7548a1f54dd6bd7b790bf74c9391"
           }
         },
         "by": {
@@ -105,12 +105,12 @@
     ],
     "edges": [
       {
-        "id": "memory:aefeb725eded546210d97ad720f87346",
-        "start": "idea:9e355d4c177d593f9f8b6f612cefe563",
-        "end": "experiment:dc35b89012634485807e13578447058b/1",
+        "id": "memory:4cfcd1d411b7ea94957581a22f594954",
+        "start": "idea:80d852ea7e125f04ae61d7399372e6be",
+        "end": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
         "relation": "may_explain",
         "basis": "person",
-        "at": "2026-12-25T02:20:02.133523+00:00",
+        "at": "2026-12-25T03:06:15.921891+00:00",
         "state": "active",
         "source": {
           "tool": "jarvis_list_memory",
@@ -132,11 +132,11 @@
   "chains": [
     {
       "nodes": [
-        "idea:9e355d4c177d593f9f8b6f612cefe563",
-        "experiment:dc35b89012634485807e13578447058b/1"
+        "idea:80d852ea7e125f04ae61d7399372e6be",
+        "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1"
       ],
       "edges": [
-        "memory:aefeb725eded546210d97ad720f87346"
+        "memory:4cfcd1d411b7ea94957581a22f594954"
       ],
       "records_only": false,
       "warnings": [

@@ -204,7 +204,10 @@ def guard(host, port, python):
             inside.program = right = given[0] in (None, python) and to.startswith(calculations)
         elif event == "_winapi.CreateProcess":  # Follows the event above, or comes from code that avoids subprocess. Python 3.11 does not say what is started.
             to, right, inside.program = event, getattr(inside, "program", False), False
-        elif event in ("os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile", "os.fork", "os.forkpty"):
+        elif event == "os.posix_spawn":  # From Python 3.14 on, subprocess uses it on Linux after its own event above.
+            to = subprocess.list2cmdline(map(os.fsdecode, given[1]))
+            right = os.fsdecode(given[0]) == python and to.startswith(calculations)
+        elif event in ("os.system", "os.exec", "os.spawn", "os.startfile", "os.fork", "os.forkpty"):
             to, right = event, False
         else:
             return

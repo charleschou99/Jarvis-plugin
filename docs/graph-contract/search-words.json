@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "job:dc35b89012634485807e13578447058b",
+        "id": "job:df3f7548a1f54dd6bd7b790bf74c9391",
         "kind": "job",
         "label": "Does short-term momentum survive costs?",
         "text": "Status: exhausted. 3 of 3 attempts used. Synthetic data.\nAll attempts were used.",
-        "at": "2026-12-25T02:20:01+00:00",
+        "at": "2026-12-25T03:06:15+00:00",
         "market": [
           "crypto"
         ],
@@ -29,7 +29,7 @@
         "source": {
           "tool": "jarvis_research_status",
           "arguments": {
-            "job_id": "dc35b89012634485807e13578447058b"
+            "job_id": "df3f7548a1f54dd6bd7b790bf74c9391"
           }
         },
         "by": {

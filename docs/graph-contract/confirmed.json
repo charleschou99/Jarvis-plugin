@@ -18,7 +18,7 @@
   "chains": null,
   "item": {
     "item_id": "note:41c8790f20d4f471bec25dc1acb5c912",
-    "version": "2614c8309c1faaed1c0c9ded6f3e30a7123a348c9fef4dc7af18a20fc0e21d2b",
+    "version": "a245c1e3dbb9a0e006080d0d0fac3bba57365f42aa1a984a86b5c249dbaf7fb3",
     "kind": "preference",
     "key": "language",
     "value": "Answer in German.",
@@ -35,8 +35,8 @@
       "model": "scripted-model"
     },
     "source": null,
-    "created_at": "2026-12-25T02:20:01.905242+00:00",
-    "updated_at": "2026-12-25T02:20:01.905242+00:00",
+    "created_at": "2026-12-25T03:06:15.701303+00:00",
+    "updated_at": "2026-12-25T03:06:15.701303+00:00",
     "earlier": 0
   },
   "items": null,

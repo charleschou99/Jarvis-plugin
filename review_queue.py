@@ -3,6 +3,9 @@ from contextlib import closing
 import json
 import sqlite3
 
+from kit import engine, gate, scope
+from kit.store import forgiving, loads
+
 
 MAX_BODY = 1024 * 1024
 
@@ -20,14 +23,15 @@ class ReviewQueue:
         return self.directory / "reviews.sqlite3"
 
     def connect(self, *, read_only=False):
+        gate.entered()
         if read_only:
             if not self.path.is_file():
                 raise LookupError("No review queue is available.")
-            db = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10)
+            db = forgiving(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=10))
             db.row_factory = sqlite3.Row
             return db
         self.directory.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=10)
+        db = forgiving(sqlite3.connect(self.path, timeout=10))
         db.row_factory = sqlite3.Row
         db.execute("""CREATE TABLE IF NOT EXISTS reviews (
             draft_id TEXT PRIMARY KEY, request TEXT NOT NULL, prior_id TEXT UNIQUE,
@@ -64,6 +68,7 @@ class ReviewQueue:
                     raise ReviewConflict("This draft already has a different review request.")
                 return self.summary(db, existing)
             brief = request["brief"]
+            self.check_scope("submit-review", request)
             profile_id = brief.get("profile_id")
             if profile_id and prior_id is None:
                 latest = db.execute(
@@ -71,7 +76,7 @@ class ReviewQueue:
                     "ORDER BY json_extract(request, '$.brief.revision') DESC LIMIT 1", (profile_id,)
                 ).fetchone()
                 if latest:
-                    revision = json.loads(latest["request"])["brief"]["revision"]
+                    revision = loads(latest["request"])["brief"]["revision"]
                     if revision > brief["revision"]:
                         raise ReviewConflict("A newer revision of this idea is already queued for review.")
                     if revision == brief["revision"] and latest["request"] != encoded:
@@ -83,7 +88,7 @@ class ReviewQueue:
                 previous = self.get(db, prior_id)
                 if previous["status"] not in ("pending", "changes_requested"):
                     raise ReviewConflict("The previous review already has a final decision.")
-                earlier = json.loads(previous["request"])["brief"]
+                earlier = loads(previous["request"])["brief"]
                 if (profile_id or earlier.get("profile_id")) and (
                     profile_id != earlier.get("profile_id") or brief["revision"] <= earlier["revision"]
                 ):
@@ -99,14 +104,18 @@ class ReviewQueue:
                 summary["newly_pending"] = True
             return summary
 
+    def check_scope(self, action, request):
+        with scope.guard(self.directory, action, draft_id=request["draft_id"], brief_sha256=request["brief_sha256"]):
+            engine.brief_scope(self.directory, request["brief"])
+
     def page_data(self, draft_id):
         with closing(self.connect(read_only=True)) as db:
             row = self.get(db, draft_id)
             prior = self.get(db, row["prior_id"]) if row["prior_id"] else None
             return {
                 **self.summary(db, row),
-                "request": json.loads(row["request"]),
-                "prior_request": json.loads(prior["request"]) if prior else None,
+                "request": loads(row["request"]),
+                "prior_request": loads(prior["request"]) if prior else None,
                 "prior_feedback": prior["feedback"] if prior else None,
             }
 
@@ -121,7 +130,7 @@ class ReviewQueue:
                 (request["draft_id"],),
             )
             for run_id, output in rows:
-                stored = json.loads(output)
+                stored = loads(output)
                 try:
                     verified = verify(request, stored)
                 except ValueError:
@@ -136,7 +145,7 @@ class ReviewQueue:
             if self.summary(db, row)["status"] == "superseded":
                 raise ReviewConflict("This draft was superseded. Open the linked revision for review.")
             current = load_request(draft_id)
-            if current != json.loads(row["request"]) or decision.get("brief_sha256") != current["brief_sha256"]:
+            if current != loads(row["request"]) or decision.get("brief_sha256") != current["brief_sha256"]:
                 raise ReviewConflict("The decision is for a different draft. Reopen the review page.")
             recorded = self.recorded_approval(current, verify)
             if set(decision) == {"brief_sha256", "feedback"}:
@@ -159,6 +168,7 @@ class ReviewQueue:
                     if recorded and recorded[0] == row["approval_id"]:
                         return self.summary(db, row)
                     raise ReviewConflict("The recorded approval is unavailable or no longer matches this draft.")
+                self.check_scope("approve", current)
                 if recorded:
                     approval_id = recorded[0]
                 else:

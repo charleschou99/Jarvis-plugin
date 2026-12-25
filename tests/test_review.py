@@ -203,7 +203,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(approved["status"], "approved")
         with self.assertRaisesRegex(ToolError, "already has a decision"):
             jarvis_request_changes(revised["run_id"], revised["output"]["brief_sha256"], "Too late.")
-        partial = self.frame({"question": "Which measure should we use?"})
+        partial = self.frame({"question": "Which stock return measure should we use?"}, topic="equity-events")
         with self.assertRaisesRegex(ToolError, "open questions"):
             jarvis_submit_review(partial["run_id"])
 

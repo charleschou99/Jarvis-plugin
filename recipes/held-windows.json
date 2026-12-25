@@ -1,0 +1,20 @@
+{
+  "id": "held-windows",
+  "module": "held_windows",
+  "measure": "Index return over a hold of 5 sessions: exit close minus entry close, minus the round-trip cost.",
+  "benchmark": {"kind": "control_group", "column": "odd_day", "control": "even", "treatment": "odd"},
+  "session_column": "exit_date",
+  "entry_column": "entry_date",
+  "hold_sessions": 5,
+  "required_inputs": ["entry_date", "exit_date", "security", "entry_close", "odd_day", "exit_close"],
+  "checks": [
+    "One observation per entry session, with positive closes and an exit after the entry.",
+    "odd_day matches the day of the month of the entry.",
+    "Observations are consecutive sessions, and both groups are present on the fixed grid in each evaluated partition.",
+    "Split the snapshot on exit_date so every window lies inside one partition."
+  ],
+  "outputs": [
+    "Mean return of odd-day, even-day and all fixed windows, and the difference",
+    "Tables of the fixed windows and of the trades without a fixed grid"
+  ]
+}

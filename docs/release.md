@@ -1,0 +1,62 @@
+# Jarvis release checks
+
+Run [Jarvis release checks](../.github/workflows/jarvis-benchmark.yml) on every pull request and every `v*` tag. The workflow also supports a manual run and a reusable workflow call. **Jarvis release gate** is the single required status. A failing, skipped, cancelled or incomplete matrix blocks a GO. A release is valid only for the tested plugin commit and the recorded Claude bundle SHA-256.
+
+## Repository setup
+
+Jarvis-plugin contains the product, its test fixtures and the release workflow. Jarvis-benchmark contains the evaluator, its own integration tests, all packs and grading rules. Plugin tests run before CI checks out the evaluator. The two repositories can live anywhere on disk.
+
+The initial plugin release reference is 0.7.1 at `0553179a06650e28996f9fd569d0b395f4e759ab`. Update the workflow's release base to the last shipped commit for the next release. PR runs compare their tested merge commit against the PR base. Keep the tag `jarvis-0.4.2-baseline` at `82bb593c4bb6803c13ca5ec2a20c0c44e4bdeb8f` in the plugin repository. Clone with full history and tags.
+
+Before enabling this workflow on GitHub:
+
+1. Publish the reviewed standalone checkout to `charleschou99/Jarvis-benchmark` at the exact tag printed by `python -B release/checks.py ref`. Protect the tag against changes. The tag is `bench-` followed by the full [content digest](../release/benchmark.sha256). The workflow checks the files against that digest both before and after evaluation and records the resolved Git commit.
+2. For a private benchmark, make a read-only repository credential available as the Actions secret `JARVIS_BENCHMARK_READ`. Run only trusted code with private fixtures. Fork pull requests without access stay blocked. Use a reviewed trusted branch for those runs. The default token suffices for a public evaluator.
+3. Require **Jarvis release gate** in the plugin repository's ruleset. Protect release tags and restrict publishing to the release process. A separate publication workflow must call this workflow and depend on its success for the same commit. These read-only checks do not publish releases or change GitHub settings.
+
+To upgrade the benchmark, review the change separately, including any changes to cases, answers or floors. Compute the new digest from a clean, LF-normalized checkout with `python -B release/checks.py digest ../Jarvis-benchmark`. The digest covers relative file names and bytes for every file except Git metadata, including any local output left in the checkout. Update the pin as a reviewed change, publish the matching immutable tag, then rerun every check. Never refresh the pin automatically during a release.
+
+## Local rehearsal
+
+Use Python 3.11 or 3.14, Git and uv. The examples start at the plugin root. Keep disposable state and generated reports outside both source trees. Set `UV_PYTHON` to a working interpreter if needed. The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, skips or expected failures.
+
+The reviewed inventories in [release](../release/) list mandatory plugin, behavior and benchmark test IDs. Every discovered test must succeed. When adding or renaming a required test, review its new ID against the old coverage and update the corresponding sorted `*-tests.txt` file in the same change. CI never regenerates these lists. The final check matches each suite's successful IDs and count against its inventory. The browser inventory records group, width, payload and check names, with `-` for an ungrouped row and `both` for both widths. Review changes to that coverage alongside the browser harness.
+
+```powershell
+$plugin = (Get-Location).Path
+$evaluator = (Resolve-Path ../Jarvis-benchmark).Path
+$reports = Join-Path $env:TEMP ("jarvis-release-" + [guid]::NewGuid())
+python -B release/checks.py check-pin $evaluator
+uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/checks.py suite tests
+python -B release/checks.py suite behavior_tests
+$env:JARVIS_PLUGIN_ROOT = $plugin
+Push-Location $evaluator
+try {
+    uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B "$plugin/release/checks.py" suite benchmark/tests
+    python -B -m benchmark compare --base 0553179a06650e28996f9fd569d0b395f4e759ab --candidate-root $plugin --report "$reports/compare.json"
+    python -B -m benchmark.week --report "$reports/week.json"
+    uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m benchmark.retrieval --report "$reports/retrieval.json" --enforce-floors
+    python -B -m benchmark.retrieval --verify-report "$reports/retrieval.json"
+} finally {
+    Pop-Location
+    Remove-Item Env:JARVIS_PLUGIN_ROOT -ErrorAction SilentlyContinue
+}
+```
+
+This rehearsal can evaluate uncommitted working files. Only CI on a clean, identified commit can produce the release status. See the workflow for the complete commands, including the separate client and browser checks.
+
+## Required evidence
+
+All four combinations of Ubuntu and Windows with Python 3.11 and 3.14 must pass.
+
+| Check | Acceptance |
+| --- | --- |
+| Plugin and behavior suites | All tests in `tests/` and `behavior_tests/` pass without the benchmark present. These cover approval, holdouts, evidence, research methods, memory, cache safety, daily work and views. |
+| Package and client contracts | The committed bundle matches the rebuilt artifact byte for byte. Manifests, launchers and version agree. `check_mcp.py` passes for source and bundle with matching contracts. `check_daily_clients.py` preserves the saved briefing across launchers. |
+| Research view | Both widths pass all 12 seeded payloads and at least 200 distinct fuzz cases each. All 699 fixed and six checks per fuzz case per width must pass. The served resource must match and the server process must record the same Python version as the driver and final validator. |
+| Evaluator | Pinned checkout and historical baseline available. All evaluator tests pass, including the three-pack duplicate decision test. |
+| Saved-study retrieval | All 100 frozen and 38 near-miss cases must be present in order with a passing reproduction check and no research writes. The final evidence check rechecks the evaluator pin, rescores the recorded responses against pinned cases, verifies the summaries and enforces the floors again. |
+| Research engine | Correct candidate and base, independent gold match, deterministic repeat, no critical failures and all three seeded faults detected for their intended reasons. |
+| Ten mornings | All ten first attempts pass against the pinned 0.4.2 baseline. |
+
+Each runner retains JSON evidence under an artifact named by commit, OS and Python version. The offline checks make no claims about live model performance, native host rendering, latency improvements or researcher productivity.

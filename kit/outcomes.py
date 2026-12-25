@@ -2,15 +2,22 @@
 import decimal
 import hashlib
 import json
+import platform
 import sqlite3
+from collections import namedtuple
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import warm
-from .store import Journal, clean, digest, encode, masked_values
+from . import archive, gate, warm
+from .store import Journal, clean, digest, encode, loads, masked_values
 
 _TAMPERED = "tampered"
 _UNVERIFIABLE = "unverifiable"
 _UNAVAILABLE = "unavailable"
+_CODE_CHANGED = ("The installed code gives a different result, and this study has no archived copy of the code that produced "
+                 "it. Its receipt still matches the stored evidence, so the code or the Python version has most likely changed.")
+_CANNOT_TELL = ("The installed code gives a different result. This study has neither an archived copy of its code nor a "
+                "settled receipt, so Jarvis cannot tell whether the code or the stored evidence changed.")
 _POINTER = ("profile_id", "revision", "profile_sha256")
 
 
@@ -69,12 +76,16 @@ def _sources(db, run):
             row = db.db.execute('SELECT rows FROM dataset_partitions WHERE id=?', (part['partition_id'],)).fetchone()
             if row is None:
                 return 'missing', None
-            if digest(json.loads(row['rows'])) != part['sha256']:
+            if digest(loads(row['rows'])) != part['sha256']:
                 return 'mismatch', None
             supplied = (run['input'] or {}).get('rows' if kind == 'observations' else kind)
             if supplied is not None and digest(supplied) != part['sha256']:
                 return 'mismatch', None
             sources.extend([split, part])
+        bound = archive.link(db, run['id'])
+        if bound and bound['origin'] == 'study':
+            # Studies without this link keep the fingerprint that their receipt already holds.
+            sources.append({'method_archive': bound['closure_sha256']})
         return 'verified', digest(sources)
     except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         return 'missing', None
@@ -193,7 +204,7 @@ def _json_object(raw):
     if not isinstance(raw, str) or not raw:
         return None
     try:
-        value = json.loads(raw)
+        value = loads(raw)
     except json.JSONDecodeError:
         return None
     return value if isinstance(value, dict) else None
@@ -208,7 +219,7 @@ def _pointer_from(record):
         if not isinstance(source, dict):
             return
         for key in _POINTER:
-            if source.get(key) is not None and key not in found:
+            if isinstance(source.get(key), int if key == "revision" else str) and key not in found:
                 found[key] = source[key]
 
     take(record.get("profile_snapshot") if isinstance(record.get("profile_snapshot"), dict) else None)
@@ -252,10 +263,9 @@ def _recover_pointer(conn, run_id, index_row):
     return pointer
 
 
-def _expected_output(db, run):
-    """Recompute the stored study output from its stored inputs and approved order."""
-    from .profiles import IMPLEMENTATION_CHANGED, NEEDS_IMPLEMENTATION, analysis_method
-    from .study import analyze
+def _ordered_method(db, run):
+    """The work order of a study, its analysis method and the method's module name."""
+    from .profiles import analysis_method
     parent_id = run.get("parent")
     if not parent_id:
         raise _CannotRecompute("The study has no work order to recompute against.")
@@ -274,16 +284,30 @@ def _expected_output(db, run):
         module = "paired_event_change"
     if not isinstance(module, str) or not module.isidentifier():
         raise _CannotRecompute("The analysis method module is missing.")
-    path = Path(__file__).resolve().parents[1] / "recipes" / f"{module}.py"
-    if not path.is_file():
-        raise _CannotRecompute("The analysis method module is missing.")
-    if method.get("implementation_sha256"):
-        try:
-            source = path.read_bytes().replace(b"\r\n", b"\n")
-        except OSError as exc:
-            raise _CannotRecompute("The analysis method module cannot be read.") from exc
-        if hashlib.sha256(source).hexdigest() != method["implementation_sha256"]:
-            raise _CannotRecompute(IMPLEMENTATION_CHANGED)
+    return order, method, module
+
+
+def archive_study(db, run_id, origin='study'):
+    """Archive the code behind a completed study. A method that no brief approved has no hash to archive under."""
+    run = db.get(run_id)
+    if run['action'] != 'study' or run['status'] != 'ok':
+        return False
+    try:
+        _order, method, module = _ordered_method(db, run)
+    except _CannotRecompute:
+        return False
+    if not method.get('implementation_sha256'):
+        return False
+    archive.save(db, run_id, module, method['implementation_sha256'], origin)
+    return True
+
+
+Verdict = namedtuple("Verdict", "name reason runtime warning", defaults=(None, None, None))
+_DIFFERS = "Stored output does not match recomputation from the stored inputs."
+
+
+def _study_values(run, order):
+    """The arguments of ``study.analyze`` for a stored study."""
     inp = run.get("input")
     if not isinstance(inp, dict) or not isinstance(inp.get("rows"), list):
         raise _CannotRecompute("The study input has no observation rows to recompute.")
@@ -291,54 +315,142 @@ def _expected_output(db, run):
     provenance = inp.get("input_provenance") if isinstance(inp.get("input_provenance"), dict) else {}
     observations = provenance.get("observations") if isinstance(provenance.get("observations"), dict) else {}
     partition = arguments.get("partition") or observations.get("role") or "training"
+    return {"order": order, "rows": inp["rows"], "ledger": inp.get("ledger"), "marks": inp.get("marks"),
+            "prior_session_reference": inp.get("prior_session_reference"),
+            "partition": partition, "fitted_parameters": inp.get("fitted_parameters"),
+            # Code archived before specifications existed does not take this argument.
+            **({"input_provenance": inp.get("input_provenance")} if "specification" in order["approved"] else {}),
+            # Nor does code archived before the exposure register take this one.
+            **({"report_overlap": True} if "exposure" in inp else {})}
+
+
+def _reproduces(run, result):
+    expected = dict(result)
+    for key in ("input_provenance", "training_run_id", "exposure"):
+        if key in run["input"]:
+            expected[key] = run["input"][key]
+    return isinstance(run.get("output"), dict) and clean(expected) == clean(run["output"])
+
+
+def _installed_recipe(method, module):
+    """The installed source of an ordered method, or None if it changed or is missing."""
+    path = Path(__file__).resolve().parents[1] / "recipes" / f"{module}.py"
+    approved = method.get("implementation_sha256")
+    if not path.is_file():
+        if not approved:
+            raise _CannotRecompute("The analysis method module is missing.")
+        return None
     try:
-        result = analyze(order, inp["rows"], inp.get("ledger"), inp.get("marks"),
-                         prior_session_reference=inp.get("prior_session_reference"),
-                         partition=partition, fitted_parameters=inp.get("fitted_parameters"))
+        source = path.read_bytes().replace(b"\r\n", b"\n")
+    except OSError as exc:
+        raise _CannotRecompute("The analysis method module cannot be read.") from exc
+    return source if not approved or hashlib.sha256(source).hexdigest() == approved else None
+
+
+def _installed_verdict(run, values):
+    """Recompute with the installed code."""
+    from .profiles import IMPLEMENTATION_CHANGED, NEEDS_IMPLEMENTATION
+    from .study import analyze
+    try:
+        return Verdict("match", runtime="installed") if _reproduces(run, analyze(**values)) else Verdict("differ", _DIFFERS)
     except ValueError as exc:
         text = str(exc)
         if text in (IMPLEMENTATION_CHANGED, NEEDS_IMPLEMENTATION) or "installed analysis method" in text:
-            raise _CannotRecompute(text) from exc
-        raise
-    except OSError as exc:
-        raise _CannotRecompute("The analysis method module cannot be read.") from exc
+            return Verdict("unverifiable", text)
+        return Verdict("differ", _DIFFERS)
+    except OSError:
+        return Verdict("unverifiable", "The analysis method module cannot be read.")
     except (KeyError, TypeError, AttributeError):
-        # Invalid stored inputs are handled as mismatches by _recompute_verdict.
-        raise
-    except Exception as exc:
+        return Verdict("differ", _DIFFERS)
+    except Exception:
         # An installed recipe can raise its own exceptions. Do not roll back the
         # original completed calculation when the verification pass fails.
-        raise _CannotRecompute("The analysis method could not complete verification.") from exc
-    expected = dict(result)
-    for key in ("input_provenance", "training_run_id"):
-        if key in inp:
-            expected[key] = inp[key]
-    return expected
+        return Verdict("unverifiable", "The analysis method could not complete verification.")
 
 
-def _recompute_verdict(db, run):
-    """'match', 'differ', 'unverifiable', or 'skip' for a run that is not a successful result."""
+def _same_code(module, recipe, files):
+    """Whether the running code is the code in an archive."""
+    try:
+        return archive.closure(module, recipe) == files
+    except (OSError, SyntaxError):
+        return False
+
+
+def _recompute_verdict(db, run, stored, may_replay):
+    """Judge a stored output by running its method again, first the installed code and then the archived code.
+
+    The names are 'match', 'differ', 'unverifiable' when the check did not complete, 'unavailable' when the
+    original method is gone, 'unexplained' when the installed code gives another result and no archive can
+    tell why, 'waiting' when a replay still has to run, 'not_replayed' when ``may_replay`` kept archived
+    code from running, and 'skip' for a run that is not a successful result.
+    """
     if run.get("status") != "ok":
         output = run.get("output") or {}
         if isinstance(output, dict) and "mean_excess_change" in output:
-            return "differ", "A finished result is stored with a status other than ok."
-        return "skip", None
+            return Verdict("differ", "A finished result is stored with a status other than ok.")
+        return Verdict("skip")
+    warning = None
     try:
-        expected = _expected_output(db, run)
-    except _CannotRecompute as exc:
-        return "unverifiable", str(exc)
+        order, method, module = _ordered_method(db, run)
+        recipe, values = _installed_recipe(method, module), _study_values(run, order)
+        bound = archive.link(db, run["id"])
+        # Damage to the archive is reported even while the installed code still works.
+        manifest, files = stored.open(bound["closure_sha256"]) if bound else (None, None)
+        if recipe is not None:
+            verdict = _installed_verdict(run, values)
+            if verdict.name == "match":
+                return verdict
+            if not bound:
+                return Verdict("unexplained") if verdict.name == "differ" else verdict
+            if manifest["python"] == platform.python_version() and _same_code(module, recipe, files):
+                return verdict
+            warning = ("The installed code now gives a different result for this study." if verdict.reason == _DIFFERS
+                       else "The installed code could not calculate this study.")
+        elif not bound:
+            raise archive.Unavailable("The installed analysis method changed or is missing, and no archived copy of the "
+                                      "original method is available for this study.")
+        # Never fall back to the installed method from here on.
+        brief = order.get("approved") or {}
+        approved = (brief.get("analysis_method") or method).get("implementation_sha256")
+        if not approved == method["implementation_sha256"] == manifest["files"].get(manifest["recipe"]):
+            raise archive.Altered("The archived method does not match the method in the approved brief.")
+        if not may_replay:
+            return Verdict("not_replayed")
+        result, shared = stored.replay(bound["closure_sha256"], values)
+        if shared and not _reproduces(run, result):
+            # An earlier study in the same child may have left something behind. Accuse nobody on that basis.
+            result, _ = stored.replay(bound["closure_sha256"], values, alone=True)
+        if _reproduces(run, result):
+            return Verdict("match", runtime="archived", warning=warning)
+        reason = _DIFFERS
+        if manifest["python"] != platform.python_version():
+            reason += (f" The study ran on Python {manifest['python']} and this replay on {platform.python_version()}, "
+                       "which can also differ.")
+        return Verdict("differ", reason)
+    except archive.Waiting:
+        return Verdict("waiting")
+    except archive.Altered as exc:
+        return Verdict("differ", str(exc))
+    except (_CannotRecompute, archive.ArchiveError) as exc:
+        name = "unavailable" if isinstance(exc, archive.Unavailable) else "unverifiable"
+        return Verdict(name, " ".join(filter(None, (warning, str(exc)))))
     except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
-        return "differ", "Stored output does not match recomputation from the stored inputs."
-    stored = run.get("output")
-    if not isinstance(stored, dict) or clean(expected) != clean(stored):
-        return "differ", "Stored output does not match recomputation from the stored inputs."
-    return "match", None
+        return Verdict("differ", _DIFFERS)
+
+
+@contextmanager
+def resealed(db, run_id):
+    """Move an intact receipt along with a change that the product itself makes to a finished run."""
+    before = _sources(db, db.get(run_id))[1]
+    yield
+    db.db.execute('UPDATE outcome_receipts SET source_sha256=? WHERE run_id=? AND source_sha256=?',
+                  (_sources(db, db.get(run_id))[1], run_id, before))
 
 
 def _receipt_for(verdict, status, source_hash):
     if verdict == "differ" or status == "mismatch":
         return _TAMPERED
-    if verdict == "unverifiable":
+    if verdict in ("unverifiable", "unavailable"):
         return _UNVERIFIABLE
     if verdict == "match" and status == "verified" and source_hash:
         return source_hash
@@ -350,6 +462,7 @@ def index_run(db, run_id):
 
     A receipt is written only after the stored output is recomputed from the stored
     inputs. A mismatch is recorded as tampered and is not replaced by a later rebuild.
+    A study from before methods were archived gets its archive here, once the installed method reproduces it.
     """
     run = db.get(run_id)
     if run['action'] != 'study' or run['status'] == 'running':
@@ -357,11 +470,22 @@ def index_run(db, run_id):
     projection, fingerprint = _project(db, run)
     projection.pop('_pointers', None)
     status, source_hash = _sources(db, run)
-    verdict, _reason = _recompute_verdict(db, run)
+    receipt = db.db.execute('SELECT source_sha256 FROM outcome_receipts WHERE run_id=?', (run_id,)).fetchone()
+    held = receipt['source_sha256'] if receipt else _UNAVAILABLE
+    row = db.db.execute('SELECT snapshot, evidence_sha256 FROM outcome_index WHERE run_id=?', (run_id,)).fetchone()
+    indexed = row is not None and tuple(row) == (encode(projection), fingerprint)
+    # Replay only for a pending receipt or a damaged index. The caller holds the write lock, so a replay that
+    # has not run yet is left for ``rebuild``, which runs it between two transactions.
+    may_replay = status == "verified" and (held in (_UNVERIFIABLE, _UNAVAILABLE) or (held == source_hash and not indexed))
+    verdict, _reason, runtime, _warning = _recompute_verdict(db, run, archive.Archive(db), may_replay)
+    if verdict == "waiting":
+        return False
+    if verdict == "unexplained":
+        verdict = "unverifiable"
     if verdict == "differ":
         status = "mismatch"
-    elif verdict == "unverifiable" and status != "mismatch":
-        status = "unverifiable"
+    elif verdict in ("unverifiable", "unavailable") and status != "mismatch":
+        status = verdict
     db.db.execute('INSERT OR IGNORE INTO outcome_receipts VALUES (?,?)', (run_id, _receipt_for(verdict, status, source_hash)))
     if status == "mismatch":
         db.db.execute(
@@ -382,22 +506,30 @@ def index_run(db, run_id):
             and receipt['source_sha256'] == source_hash):
         db.db.execute('UPDATE outcome_index SET snapshot=?, evidence_sha256=? WHERE run_id=?',
                       (encode(projection), fingerprint, run_id))
+        # The receipt stays as it was, so the link is marked as added later.
+        if runtime == "installed" and not archive.link(db, run_id):
+            archive_study(db, run_id, "backfill")
     return bool(cursor.rowcount)
 
 
 def rebuild(state):
     db = Journal(state)
+    db.replays, added = archive.Replays(), 0
     try:
-        with db.write():
-            db.db.execute('BEGIN IMMEDIATE')
-            ids = [row['id'] for row in db.db.execute("SELECT id FROM runs WHERE action='study' AND status!='running'")]
-            added, unreadable = 0, []
-            for rid in ids:
-                try:
-                    added += index_run(db, rid)
-                except (ValueError, TypeError, AttributeError, KeyError):
-                    unreadable.append(rid)
-        return {'indexed': added, 'total': len(ids), 'unreadable': unreadable}
+        while True:
+            with db.write():
+                db.db.execute('BEGIN IMMEDIATE')
+                ids = [row['id'] for row in db.db.execute("SELECT id FROM runs WHERE action='study' AND status!='running'")]
+                new, unreadable = 0, []
+                for rid in ids:
+                    try:
+                        new += index_run(db, rid)
+                    except (ValueError, TypeError, AttributeError, KeyError):
+                        unreadable.append(rid)
+            added += new
+            # The transaction is over, so other programs can write while the archived methods run.
+            if not db.replays.run():
+                return {'indexed': added, 'total': len(ids), 'unreadable': unreadable}
     finally:
         db.db.close()
 
@@ -422,7 +554,49 @@ def _verification_key(raw, profile_id, run_id):
     return warm.digest("findings", warm.sha(raw), profile_id, run_id, masked_values(), repr(ctx)), shipped
 
 
-def findings(state, *, profile_id=None, run_id=None):
+def _settle_training(db, run, stored):
+    """Ask for the replay of the training run too. Validation checks it later, while it holds the journal."""
+    try:
+        training = db.get(run["input"]["training_run_id"])
+        status, source_hash = _sources(db, training)
+        receipt = db.db.execute("SELECT source_sha256 FROM outcome_receipts WHERE run_id=?", (training["id"],)).fetchone()
+        if status == "verified" and receipt and receipt["source_sha256"] == source_hash:
+            _recompute_verdict(db, training, stored, True)
+    except (ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+        pass  # The training run gets its own verdict when it is checked.
+
+
+def findings(state, *, profile_id=None, run_id=None, everything=False):
+    """Judge every saved study against one snapshot of the journal, which is closed while archived code runs.
+
+    A result that was withdrawn, or rests on something that was, is not evidence. With ``everything`` the verdicts come
+    as they are, also those this request may not use. Only monitoring counts them.
+    """
+    from . import standing
+    gate.cached()
+    replays = archive.Replays()
+    while True:
+        result = _findings(state, profile_id, run_id, replays)
+        if not replays.run():
+            # A cached and a fresh verdict are both reused results, so each reader is asked about them here.
+            if everything:
+                return result + _nameless(state)
+            return standing.overlay(state, gate.readable(result, lambda finding: [finding["run_id"]], studies=True), run_id)
+
+
+def _nameless(state):
+    """Studies without a readable ID, for whoever counts results that no longer verify."""
+    if not (Path(state) / 'journal.sqlite3').is_file():
+        return []
+    conn = Journal.reader(state).db
+    try:
+        return [{'run_id': f'row-{number}', 'created': '', 'profile_id': None, 'evidence_status': 'unreadable', 'conclusion': 'inconclusive', 'result': None,
+                 'sample_size': None, 'revisit': None} for (number,) in conn.execute("SELECT rowid FROM runs WHERE action='study' AND (typeof(id)<>'text' OR id='')")]
+    finally:
+        conn.close()
+
+
+def _findings(state, profile_id, run_id, replays):
     path = Path(state) / 'journal.sqlite3'
     if not path.exists():
         return []
@@ -432,6 +606,8 @@ def findings(state, *, profile_id=None, run_id=None):
     if raw is not None:
         key, shipped = _verification_key(raw, profile_id, run_id)
         if key is not None:
+            if gate.governed():
+                key = warm.digest(key, "archived code allowed" if gate.replay_allowed() else "archived code refused")
             cached = warm.get(key)
             if cached is not None:
                 return cached
@@ -442,6 +618,8 @@ def findings(state, *, profile_id=None, run_id=None):
     if db is None:
         db = Journal.reader(state)
     conn = db.db
+    db.replays = replays
+    stored = archive.Archive(db)
     try:
         conn.execute('BEGIN')
         has_index = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outcome_index'").fetchone()
@@ -449,17 +627,22 @@ def findings(state, *, profile_id=None, run_id=None):
         saved = {row['run_id']: row for row in conn.execute('SELECT * FROM outcome_index' + where, (run_id,) if run_id else ())} if has_index else {}
         query = "SELECT id FROM runs WHERE action='study' AND (status!='running' OR output IS NOT NULL)" + (' AND id=?' if run_id else '')
         runs = {row['id']: row for row in conn.execute(query, (run_id,) if run_id else ())}
+        # A study without an ID can be named by nobody. Only monitoring counts it, as one that does not verify.
+        nameless = [name for name in runs if not isinstance(name, str) or not name]
+        saved = {name: row for name, row in saved.items() if isinstance(name, str) and name}
+        for name in nameless:
+            del runs[name]
         has_receipts = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='outcome_receipts'").fetchone()
         records = []
         for rid in saved.keys() | runs.keys():
             row = saved.get(rid)
-            reason = None
+            reason = runtime = warning = None
             pointers = []
             try:
                 if rid not in runs:
-                    cached = json.loads(row['snapshot'])
+                    cached = loads(row['snapshot'])
                     # Recover the pointer only. Never present a cached result as evidence.
-                    item = {key: cached.get(key) for key in ('profile_id', 'revision', 'profile_sha256')}
+                    item = {key: cached.get(key) if isinstance(cached.get(key), int if key == 'revision' else str) else None for key in _POINTER}
                     status = 'missing'
                     reason = 'The study run is missing from the journal.'
                 else:
@@ -470,14 +653,33 @@ def findings(state, *, profile_id=None, run_id=None):
                     item, fingerprint = _project(db, run)
                     pointers = item.pop('_pointers', [])
                     status, source_hash = _sources(db, run)
-                    verdict, reason = _recompute_verdict(db, run)
+                    receipt = conn.execute('SELECT source_sha256 FROM outcome_receipts WHERE run_id=?',
+                                           (rid,)).fetchone() if has_receipts else None
+                    anchored = status == 'verified' and bool(receipt) and receipt['source_sha256'] == source_hash
+                    if run_id:
+                        _settle_training(db, run, stored)
+                    verdict, reason, runtime, warning = _recompute_verdict(db, run, stored, anchored)
+                    pending = not receipt or receipt['source_sha256'] in (_UNVERIFIABLE, _UNAVAILABLE)
+                    edited = row is not None and fingerprint != row['evidence_sha256']
+                    if verdict == 'unexplained':
+                        verdict, reason = ('unavailable', _CODE_CHANGED) if anchored else ('unverifiable', _CANNOT_TELL)
                     if verdict == 'differ':
                         status = 'mismatch'
-                    elif verdict == 'unverifiable':
-                        status = 'unverifiable'
+                    elif verdict in ('unverifiable', 'unavailable', 'waiting'):
+                        # Altered evidence is the more serious finding, whether or not the method could run.
+                        if status == 'mismatch':
+                            reason = 'The stored study chain does not match its sources.'
+                        elif status == 'verified' and not anchored and not pending:
+                            status = 'mismatch'
+                            reason = 'The outcome receipt does not match the stored sources.'
+                        elif edited:
+                            status = 'mismatch'
+                            reason = 'The outcome index does not match the stored study.'
+                        else:
+                            status = verdict
+                    elif verdict == 'not_replayed' and status == 'verified' and pending and not edited:
+                        status = 'unindexed'
                     elif status == 'verified':
-                        receipt = conn.execute('SELECT source_sha256 FROM outcome_receipts WHERE run_id=?',
-                                               (rid,)).fetchone() if has_receipts else None
                         if receipt and source_hash != receipt['source_sha256']:
                             status = 'mismatch'
                             reason = 'The outcome receipt does not match the stored sources.'
@@ -507,7 +709,7 @@ def findings(state, *, profile_id=None, run_id=None):
                 reason = item.pop('evidence_reason', None)
                 status = 'unreadable'
             item['run_id'] = rid
-            item.setdefault('created', '')
+            item['created'] = item['created'] if isinstance(item.get('created'), str) else ''
             item.setdefault('profile_id', None)
             item.pop('_order_sha256', None)
             item.pop('_pointers', None)
@@ -517,7 +719,7 @@ def findings(state, *, profile_id=None, run_id=None):
             # A study that did not finish ok is never recomputed, so its verified
             # record depends on the journal alone and does not stop reuse.
             if key is not None:
-                if status != 'verified':
+                if status != 'verified' or runtime == 'archived':
                     key = None
                 elif item.get('status') == 'ok':
                     from .profiles import analysis_method
@@ -525,6 +727,12 @@ def findings(state, *, profile_id=None, run_id=None):
                     if (method.get('module'), method.get('implementation_sha256')) not in shipped:
                         key = None
             item['evidence_status'] = status
+            if status == 'verified' and runtime:
+                # Which code reproduced the result. An archived method says nothing about the installed one.
+                bound = archive.link(db, rid)
+                item['replay'] = {'runtime': runtime, 'archive': bound['origin'] if bound else None}
+                if warning:
+                    item['replay']['warning'] = warning
             if reason and status != 'verified':
                 item['evidence_reason'] = reason
             if status != 'verified':
@@ -536,7 +744,7 @@ def findings(state, *, profile_id=None, run_id=None):
             identities.update(pointer.get('profile_id') for pointer in pointers)
             if row is not None:
                 cached = _json_object(row['snapshot'])
-                if cached and cached.get('profile_id'):
+                if cached and cached.get('profile_id') and isinstance(cached['profile_id'], str):
                     identities.add(cached['profile_id'])
             identities.discard(None)
             if profile_id is not None and profile_id not in identities:

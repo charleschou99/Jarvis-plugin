@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from kit import gate
 from kit.datasets import DEMO_CUTOFF
 from kit.engine import operate
 from kit.engineering import CheckoutDirectory
@@ -18,8 +19,7 @@ FIXTURE_REVIEWER = "SYNTHETIC FIXTURE DECISION"
 
 
 def demo(profile, state, trace=False, env_file=None, *, research_only=False):
-    if profile == "software-ab":
-        return software_ab_demo(state, trace)
+    gate.unavailable("boundary:run_demo")
     config = ROOT / "profiles" / (profile + ".json")
     examples = ROOT / "examples"
     if env_file or (trace and (ROOT / ".env").is_file()):
@@ -56,28 +56,6 @@ def demo(profile, state, trace=False, env_file=None, *, research_only=False):
     return summary
 
 
-def software_ab_demo(state, trace=False):
-    """Run the synthetic user-split example, including a frozen holdout."""
-
-    def call(action, **options):
-        result = operate(state, action, topic="software-ab", trace="on" if trace else "off",
-                         bundled_only=True, **options)
-        if result.get("status") == "failed":
-            raise RuntimeError(json.dumps(result, ensure_ascii=False))
-        return result
-
-    draft = call("framing", request=ROOT / "examples/software-ab-request.json")
-    approved = call("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"],
-                    reviewer=FIXTURE_REVIEWER)
-    split = call("split-dataset", dataset_id="synthetic-software-ab", user_column="user_id", training_percent=70)
-    order = call("order", parent=approved["run_id"])
-    training = call("study", parent=order["run_id"], dataset_id="synthetic-software-ab")
-    frozen = call("freeze-training", run=training["run_id"])
-    holdout = call("study", parent=order["run_id"], dataset_id="synthetic-software-ab", partition="holdout")
-    return {"evidence": "synthetic", "framing": draft, "approval": approved, "split": split,
-            "order": order, "training": training, "freeze": frozen, "holdout": holdout}
-
-
 def engineering_demo(call):
     with CheckoutDirectory(prefix="jarvis-demo-") as tmp:
         repo = Path(tmp)
@@ -97,7 +75,7 @@ def engineering_demo(call):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--profile", choices=("index-options", "equity-events", "software-ab"), default="index-options")
+    p.add_argument("--profile", choices=("index-options", "equity-events"), default="index-options")
     p.add_argument("--state", type=Path, help="Keep the demo journal in this directory")
     p.add_argument("--research-only", action="store_true",
                    help="Print the synthetic study result and skip the Git engineering example")

@@ -11,9 +11,11 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 GUIDE_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,

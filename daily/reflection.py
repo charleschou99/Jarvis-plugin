@@ -1,13 +1,17 @@
 """Reversible, source-linked daily reflections; reflection never changes research authority."""
 import json
 import re
+import secrets
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
+from kit import gate, identity, standing
 from kit.lesson_experiment import (
     SCOPED_CASE_CRITERION, SCOPED_CASE_DESCRIPTION, SCOPED_CASE_INSTRUCTION, SCOPED_CASE_SCOPE,
     maps_to_constituent_lesson, stable_lesson_id)
-from kit.store import clean, digest, encode, now
+from kit.store import MALFORMED, clean, digest, encode, forgiving, loads, now
+from . import memory
 
 _DB = 'reflection.sqlite3'
 _QUESTIONS = (
@@ -17,26 +21,35 @@ _QUESTIONS = (
 _NO_OBSERVATION = 'No grounded observation recorded.'
 _MISMATCH = 'Operation ID was already used for a different review request.'
 _MISSING_REVISION = 'Requested reflection revision was not found.'
-_IMMUTABLE = 'Source {source_id} was already published with different content.'
+_IMMUTABLE = ('Source {source_id} was already published with different content. The record changed after an earlier review, so no new review is written. '
+              'Restore the state folder from a backup.')
 _STABLE_LESSON_ID = stable_lesson_id()
 _DROPPED = frozenset({
-    'rows', 'by_event', 'ledger', 'marks', 'prior_session_reference', 'fitted_parameters'})
+    'rows', 'by_event', 'ledger', 'marks', 'prior_session_reference', 'fitted_parameters',
+    'row_differences', 'independent_answer'})
 _PROVENANCE_KEYS = (
     'dataset_id', 'kind', 'source', 'version', 'sha256', 'evidence', 'partition_id',
     'partition_sha256', 'row_count', 'session_count', 'role', 'training_through')
+_SUPPLIED = 'authorized records supplied'
+FORGOTTEN = '[forgotten]'
+HIDDEN = '[not shown in temporary mode]'
+_DATE = re.compile(r'\d{4}-\d\d-\d\d(T[0-9:.+Z-]*)?')
 
 
 def _read_db(path):
-    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)
+    gate.entered()
+    db = forgiving(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15))
     db.row_factory = sqlite3.Row
     return db
 
 
 def _open(state):
-    Path(state).mkdir(parents=True, exist_ok=True)
+    gate.entered()
+    identity.personal(state).mkdir(parents=True, exist_ok=True)
     # Autocommit so BEGIN IMMEDIATE is the only transaction and a mid-publish error rolls it back.
-    db = sqlite3.connect(Path(state) / _DB, timeout=30, isolation_level=None)
+    db = forgiving(sqlite3.connect(identity.personal(state) / _DB, timeout=30, isolation_level=None))
     db.row_factory = sqlite3.Row
+    db.execute('PRAGMA secure_delete=ON')
     db.executescript('''
         CREATE TABLE IF NOT EXISTS revisions (
             revision INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT UNIQUE NOT NULL,
@@ -193,14 +206,14 @@ def _persist_scrub(db):
     changed = False
     if _table(db, 'sources'):
         for row in db.execute('SELECT source_id, payload FROM sources'):
-            scrubbed = _scrub_obj(json.loads(row['payload']))
+            scrubbed = _scrub_obj(loads(row['payload']))
             encoded = encode(scrubbed)
             if encoded != row['payload']:
                 db.execute('UPDATE sources SET payload=? WHERE source_id=?', (encoded, row['source_id']))
                 changed = True
     if _table(db, 'revisions'):
         for row in db.execute('SELECT revision, payload FROM revisions'):
-            scrubbed = _scrub_obj(json.loads(row['payload']))
+            scrubbed = _scrub_obj(loads(row['payload']))
             encoded = encode(scrubbed)
             if encoded != row['payload']:
                 db.execute('UPDATE revisions SET payload=? WHERE revision=?', (encoded, row['revision']))
@@ -226,7 +239,7 @@ def _sources(state):
     """Take independent read snapshots; never open unavailable sources for writing."""
     root = Path(state)
     result, coverage = [], {}
-    paths = [('journal', root / 'journal.sqlite3'), ('daily', root / 'daily.sqlite3'),
+    paths = [('journal', root / 'journal.sqlite3'), ('daily', identity.personal(root) / 'daily.sqlite3'),
              ('interpretation', root / 'interpretations.sqlite3')]
     for label, path in paths:
         if not path.exists():
@@ -234,36 +247,53 @@ def _sources(state):
             continue
         try:
             db = _read_db(path)
+            damaged = 0
             try:
                 db.execute('BEGIN')
+
+                def add(build, row):
+                    """Leave out one record that cannot be read. The coverage counts it."""
+                    nonlocal damaged
+                    try:
+                        item = build(row)
+                        encode(item).encode()
+                        if not isinstance(item.get('case_id'), str | None):
+                            raise TypeError
+                        result.append(item)
+                    except MALFORMED:
+                        damaged += 1
                 if label == 'journal':
                     if _table(db, 'runs'):
                         for row in db.execute("SELECT id,action,created,parent,status,input,output FROM runs WHERE status != 'running' ORDER BY created,id"):
-                            result.append(_project_run(
+                            add(lambda row: _project_run(
                                 'journal:run:' + row['id'], row['id'], row['created'], row['action'],
-                                row['status'], row['parent'], json.loads(row['input']),
-                                json.loads(row['output']) if row['output'] else None))
+                                row['status'], row['parent'], loads(row['input']),
+                                loads(row['output']) if row['output'] else None), row)
                     if _table(db, 'events'):
                         for row in db.execute('SELECT seq,at,run_id,kind,details FROM events ORDER BY seq'):
-                            result.append({'source_id': f"journal:event:{row['seq']}", 'seq': row['seq'],
-                                           'case_id': row['run_id'], 'at': row['at'], 'kind': row['kind'],
-                                           'details': _scrub_obj(json.loads(row['details']))})
+                            add(lambda row: {'source_id': f"journal:event:{row['seq']}", 'seq': row['seq'],
+                                             'case_id': row['run_id'], 'at': row['at'], 'kind': row['kind'],
+                                             'details': _scrub_obj(loads(row['details']))}, row)
                 elif label == 'daily' and _table(db, 'notes'):
-                    for row in db.execute("SELECT seq,profile_id,kind,key,value,created FROM notes WHERE kind='correction' ORDER BY seq"):
-                        result.append({'source_id': f"daily:note:{row['seq']}", 'seq': row['seq'],
-                                       'case_id': row['profile_id'] or f"daily:note:{row['seq']}",
-                                       'at': row['created'], 'kind': 'correction', 'profile_id': row['profile_id'],
-                                       'key': row['key'], 'value': row['value']})
+                    # A preference that was corrected keeps its kind, and what was said is a correction all the same.
+                    also = " OR seq IN (SELECT seq FROM note_words WHERE kind='correction')" if _table(db, 'note_words') else ''
+                    for row in db.execute(f"SELECT seq,profile_id,kind,key,value,created FROM notes WHERE kind='correction'{also} ORDER BY seq"):
+                        add(lambda row: {'source_id': f"daily:note:{row['seq']}", 'seq': row['seq'],
+                                         'case_id': row['profile_id'] or f"daily:note:{row['seq']}",
+                                         'at': row['created'], 'kind': 'correction', 'profile_id': row['profile_id'],
+                                         'key': row['key'], 'value': row['value']}, row)
                 elif label == 'interpretation' and _table(db, 'interpretations'):
+                    def interpretation(row):
+                        payload = _scrub_obj(loads(row['payload']))
+                        return {'source_id': f"interpretation:{row['seq']}", 'seq': row['seq'],
+                                'case_id': payload.get('run_id'), 'at': payload.get('recorded_at'),
+                                'kind': 'interpretation', 'details': payload}
                     for row in db.execute('SELECT seq,payload FROM interpretations ORDER BY seq'):
-                        payload = _scrub_obj(json.loads(row['payload']))
-                        result.append({'source_id': f"interpretation:{row['seq']}", 'seq': row['seq'],
-                                       'case_id': payload.get('run_id'), 'at': payload.get('recorded_at'),
-                                       'kind': 'interpretation', 'details': payload})
-                coverage[label] = 'available'
+                        add(interpretation, row)
+                coverage[label] = f'incomplete: {damaged} record{"" if damaged == 1 else "s"} cannot be read' if damaged else 'available'
             finally:
                 db.close()
-        except (sqlite3.Error, ValueError, TypeError, KeyError):
+        except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             coverage[label] = 'unavailable or unreadable'
             result = [item for item in result if not item['source_id'].startswith(label + ':')]
     return result, coverage
@@ -307,7 +337,7 @@ def _conversation_coverage(conversations):
         return 'unavailable (journal-only coverage)'
     if not conversations:
         return 'authorized empty list supplied'
-    return 'authorized records supplied'
+    return _SUPPLIED
 
 
 def _review_signature(conversations, conv_inputs):
@@ -328,7 +358,7 @@ def _empty_reflection():
 
 def _db_file(state):
     try:
-        path = Path(state) / _DB
+        path = identity.personal(state) / _DB
     except TypeError:
         return None
     return path if path.is_file() else None
@@ -347,7 +377,7 @@ def _load_payload(state, revision):
             row = db.execute('SELECT payload FROM revisions ORDER BY revision DESC LIMIT 1').fetchone()
         else:
             row = db.execute('SELECT payload FROM revisions WHERE revision=?', (revision,)).fetchone()
-        return json.loads(row['payload']) if row else None
+        return loads(row['payload']) if row else None
     finally:
         db.close()
 
@@ -356,7 +386,7 @@ def _stored_records(db):
     sources = {}
     if _table(db, 'sources'):
         for row in db.execute('SELECT source_id, payload FROM sources'):
-            sources[row['source_id']] = json.loads(row['payload'])
+            sources[row['source_id']] = loads(row['payload'])
     checkpoints = {}
     if _table(db, 'checkpoints'):
         checkpoints = {row['name']: row['seq'] for row in db.execute('SELECT name, seq FROM checkpoints')}
@@ -364,20 +394,21 @@ def _stored_records(db):
     if _table(db, 'revisions'):
         row = db.execute('SELECT payload FROM revisions ORDER BY revision DESC LIMIT 1').fetchone()
         if row is not None:
-            prior = json.loads(row['payload']).get('proposed_lessons') or []
+            prior = loads(row['payload']).get('proposed_lessons') or []
             lessons = [item for item in prior if isinstance(item, dict)]
     return sources, checkpoints, lessons
 
 
-def _matching_payload(db, operation_id, signature):
+def _matching_payload(db, operation_id, signature, supplied=False):
     if not _table(db, 'revisions'):
         return None
     row = db.execute('SELECT signature, payload FROM revisions WHERE operation_id=?', (operation_id,)).fetchone()
     if row is None:
         return None
-    if row['signature'] != signature:
+    # The digest of a request whose conversation was forgotten is gone too, so such a request is known by its ID only.
+    if row['signature'] != signature and not (supplied and row['signature'] == FORGOTTEN):
         raise ValueError(_MISMATCH)
-    return json.loads(row['payload'])
+    return loads(row['payload'])
 
 
 def _merge_sources(stored, current):
@@ -434,7 +465,7 @@ def _publish_revision(db, operation_id, signature, payload, sources, checkpoints
         'INSERT INTO revisions(revision, operation_id, signature, payload) VALUES (?, ?, ?, ?)',
         (revision, operation_id, signature, stored))
     _save_checkpoints(db, checkpoints)
-    return json.loads(stored)
+    return loads(stored)
 
 
 def constituent_proposal(lesson):
@@ -570,11 +601,12 @@ def _review_interpretations(state, sources):
     if not entries:
         return []
     try:
-        current = {finding['run_id']: applied for finding, applied in resolved_findings(state)
-                   if applied is not None}
+        resolved = list(resolved_findings(state))
+        current = {finding['run_id']: applied for finding, applied in resolved if applied is not None}
+        counted = {finding['run_id']: finding['attempts_note'] for finding, _ in resolved if 'attempts_note' in finding}
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
         # Even when the journal is unreadable, preserve the recorded history.
-        current = {}
+        current, counted = {}, {}
     reviewed = []
     for entry in entries:
         applied = current.get(entry.get('case_id'))
@@ -584,7 +616,8 @@ def _review_interpretations(state, sources):
             status = 'verified'
         else:
             status = 'historical'
-        reviewed.append({**entry, 'verification_status': status})
+        reviewed.append({**entry, 'verification_status': status,
+                         **({'attempts_note': counted[entry['case_id']]} if entry.get('case_id') in counted else {})})
     return reviewed
 
 
@@ -596,7 +629,8 @@ def _conflicts(interpretations, corrections):
         data = entry.get('details') if isinstance(entry.get('details'), dict) else {}
         groups.setdefault(entry['case_id'], []).append({
             'source_id': entry['source_id'], 'at': entry.get('at'),
-            'conclusion': data.get('conclusion'), 'rationale': data.get('rationale')})
+            'conclusion': data.get('conclusion'), 'rationale': data.get('rationale'),
+            **({'attempts_note': entry['attempts_note']} if 'attempts_note' in entry else {})})
     found = []
     for run_id in sorted(groups):
         entries = sorted(groups[run_id], key=lambda item: item['source_id'])
@@ -686,9 +720,10 @@ def _build(state, sources, added, coverage, checkpoints, prior_lessons=None):
 
 
 def _lesson_events(state):
-    path = Path(state) / 'lesson_decisions.sqlite3'
+    path = identity.personal(state) / 'lesson_decisions.sqlite3'
     if not path.is_file():
         return False
+    gate.entered()
     db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)
     try:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone() is None:
@@ -700,9 +735,214 @@ def _lesson_events(state):
         db.close()
 
 
+def _for_reader(state, value):
+    """A saved review as this request may see it, or a refusal."""
+    from kit import attempts
+    shown = gate.stored(attempts.shown(state, _scrub_obj(value)))
+    reason = memory.private(state)
+    return {**without_personal(shown), 'personal_memory': reason} if reason else shown
+
+
+# ---------------------------------------------------------------- the person's words in a review, which can be hidden and forgotten
+
+def _blank(value, rename, text):
+    """Replace the words of the sources that rename knows, wherever a saved value repeats them."""
+    if isinstance(value, dict):
+        source_id = value.get('source_id')
+        new = rename(source_id) if isinstance(source_id, str) else None
+        if new is not None:
+            found = {key: text if key in ('key', 'value', 'text', 'excerpt', 'details') and item is not None else item for key, item in value.items()}
+            found['source_id'] = new
+            if value.get('case_id') == source_id:
+                found['case_id'] = new
+            if 'at' in value and not _DATE.fullmatch(str(value['at'])):
+                found['at'] = None
+            return {**found, 'forgotten': True} if text == FORGOTTEN else found
+        found = {key: _blank(item, rename, text) for key, item in value.items()}
+        if value.get('kind') == 'correction_conflict' and any(rename(item) is not None for item in _source_ids(value.get('sources') or [])):
+            found['key'] = text
+        return found
+    if isinstance(value, list):
+        return [_blank(item, rename, text) for item in value]
+    return (rename(value) or value) if isinstance(value, str) else value
+
+
+def without_personal(value):
+    def rename(source_id):
+        if source_id.startswith('conversation:'):
+            return 'conversation:hidden-' + digest(source_id)[:8]
+        return source_id if source_id.startswith('daily:note:') else None
+    return _blank(value, rename, HIDDEN)
+
+
+def _conversation_marks(db):
+    db.execute('CREATE TABLE IF NOT EXISTS conversation_marks (source_id TEXT PRIMARY KEY, salt TEXT NOT NULL, created TEXT)')
+    db.execute('CREATE TABLE IF NOT EXISTS forgotten_now (version TEXT PRIMARY KEY)')
+
+
+def _conversations(db):
+    """{item ID: (item, source ID)}. A conversation gets its random value when it is first listed. One that cannot be read has only an ID and a version."""
+    if not _table(db, 'sources'):
+        return {}
+    rows = {}
+    for row in db.execute("SELECT source_id, payload FROM sources WHERE source_id LIKE 'conversation:%'"):
+        try:
+            item = loads(row['payload'])
+            sound = memory.readable(item.get('text')) and memory.readable(item.get('at'), row['source_id'], or_none=True)
+        except MALFORMED:
+            item, sound = {}, False
+        if not item.get('forgotten'):
+            rows[row['source_id']] = item if sound else None
+    marks = {row['source_id']: row for row in db.execute('SELECT * FROM conversation_marks')} if _table(db, 'conversation_marks') else {}
+    new = rows.keys() - marks.keys()
+    if new:
+        own = not db.in_transaction
+        if own:
+            db.execute('BEGIN IMMEDIATE')
+        _conversation_marks(db)
+        first = {}
+        for row in db.execute('SELECT payload FROM revisions ORDER BY revision') if _table(db, 'revisions') else ():
+            with suppress(*MALFORMED):  # Then it is not known when the conversation came.
+                payload = loads(row['payload'])
+                for source_id in payload.get('new_source_ids') or ():
+                    first.setdefault(source_id, payload.get('created_at'))
+        db.executemany('INSERT OR IGNORE INTO conversation_marks SELECT source_id, ?, ? FROM sources WHERE source_id=?',
+                       [(secrets.token_hex(16), first.get(source_id), source_id) for source_id in sorted(new)])
+        if own:
+            db.execute('COMMIT')
+        marks = {row['source_id']: row for row in db.execute('SELECT * FROM conversation_marks')}
+    found = {}
+    for source_id, item in rows.items():
+        if source_id not in marks:  # Forgotten between the two reads.
+            continue
+        salt, created = marks[source_id]['salt'], marks[source_id]['created']
+        if item is None or not memory.readable(salt) or not memory.readable(created, or_none=True):
+            item_id = 'review:' + digest(['cannot be read', source_id])[:32]
+            found[item_id] = {'item_id': item_id, 'version': memory.damaged_version(source_id, salt)}, source_id
+            continue
+        item_id, chat = 'review:' + digest([salt, 'item'])[:32], source_id.removeprefix('conversation:')
+        found[item_id] = {
+            'item_id': item_id, 'version': digest([salt, 'version']), 'kind': 'conversation', 'key': chat, 'value': item.get('text'), 'about': [],
+            'relation': None, 'start': None, 'end': None, 'status': 'active', 'said_by': 'model', 'confirmed_by_person': False, 'confirmed_at_host': False,
+            'reported_by': {'client': None, 'model': None}, 'source': {'chat': chat, 'date': item.get('at')}, 'created_at': created, 'updated_at': created, 'earlier': 0}, source_id
+    return found
+
+
+def conversation_items(state):
+    return [item for item in _all_conversations(state) if 'kind' in item]
+
+
+def broken_conversations(state):
+    """{ID: version} of the conversations that cannot be read."""
+    return {item['item_id']: item['version'] for item in _all_conversations(state) if 'kind' not in item}
+
+
+def _all_conversations(state):
+    path = _db_file(state)
+    if path is None:
+        if (identity.personal(state) / _DB).exists():
+            raise ValueError('Refusing to open reflection.sqlite3.')
+        return []
+    db = memory.existing(path)
+    db.row_factory = sqlite3.Row
+    try:
+        return [item for item, _ in _conversations(db).values()]
+    finally:
+        db.close()
+
+
+def forget(state, notes, item_id=None, version=None):
+    """Erase the words of forgotten notes, given by number, and of one conversation from every saved review.
+
+    Returns the lessons that quoted something forgotten. Doing it again changes nothing.
+    """
+    if _db_file(state) is None:
+        return []
+    db = _open(state)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            _conversation_marks(db)
+            targets, gone = {f'daily:note:{seq}': f'daily:note:{seq}' for seq in notes}, None
+            if item_id is not None and not db.execute('SELECT 1 FROM forgotten_now WHERE version=?', (version,)).fetchone():
+                found = _conversations(db).get(item_id)
+                if found is None:
+                    raise memory.MemoryProblem('unknown_item', 'No such item exists now.')
+                if found[0]['version'] != version:
+                    raise memory.MemoryProblem('changed', 'The item changed since it was read. Read it again before you decide.')
+                gone = found[1]
+                targets[gone] = 'conversation:forgotten-' + secrets.token_hex(8)
+                db.execute('INSERT INTO forgotten_now VALUES (?)', (version,))
+                db.execute('DELETE FROM conversation_marks WHERE source_id=?', (gone,))
+            for row in db.execute('SELECT source_id, payload FROM sources').fetchall():
+                if row['source_id'] in targets:
+                    try:
+                        payload = loads(row['payload'])
+                        payload = payload if isinstance(payload, dict) else {}
+                    except MALFORMED:
+                        payload = {}
+                    encoded = encode(_blank({**payload, 'source_id': row['source_id']}, targets.get, FORGOTTEN))
+                    if encoded != row['payload']:
+                        db.execute('UPDATE sources SET source_id=?, payload=? WHERE source_id=?', (targets[row['source_id']], encoded, row['source_id']))
+            quoting, since = [], False
+            for row in db.execute('SELECT revision, signature, payload FROM revisions ORDER BY revision').fetchall():
+                before = loads(row['payload'])
+                payload = _blank(before, targets.get, FORGOTTEN)
+                since = since or gone is not None and payload != before
+                # The digest of the request would let somebody test a guess of a short text.
+                signature = FORGOTTEN if since and before.get('conversation_coverage') == _SUPPLIED and before.get('restored_from') is None else row['signature']
+                encoded = encode(payload)
+                if (encoded, signature) != (row['payload'], row['signature']):
+                    db.execute('UPDATE revisions SET payload=?, signature=? WHERE revision=?', (encoded, signature, row['revision']))
+                quoting += [lesson for lesson in payload.get('proposed_lessons') or () if isinstance(lesson, dict)
+                            and any(isinstance(item, dict) and item.get('forgotten') for item in lesson.get('sources') or ())]
+            db.commit()
+            return _canonical_proposals(quoting)
+        except BaseException:
+            db.rollback()
+            raise
+    finally:
+        db.close()
+
+
+def _still_there(state, snapshot):
+    """Leave out a note that was forgotten after the snapshot was taken. Under the write lock: a note that goes later is erased from this review too."""
+    path = identity.personal(state) / 'daily.sqlite3'
+    named = [item for item in snapshot if item['source_id'].startswith('daily:note:')]
+    if not named:
+        return snapshot
+    db = _read_db(path)
+    try:
+        present = {row[0] for row in db.execute('SELECT seq FROM notes')}
+    finally:
+        db.close()
+    gone = {item['source_id'] for item in named if item['seq'] not in present}
+    return [item for item in snapshot if item['source_id'] not in gone]
+
+
+def close_marks(state, unfinished):
+    """Drop the marks of conversations that are erased everywhere by now."""
+    if _db_file(state) is not None:
+        db = _open(state)
+        try:
+            _conversation_marks(db)
+            db.execute(f"DELETE FROM forgotten_now WHERE version NOT IN ({','.join('?' * len(unfinished))})", unfinished)
+        finally:
+            db.close()
+
+
+def _settle(state):
+    if not gate.configured():
+        from graph import personal
+        personal.settle(state)
+
+
 def review(state, *, operation_id, conversations=None):
     operation_id = _operation_id(operation_id)
     conv_inputs = _conversation_inputs(conversations)
+    if conv_inputs and memory.settings(state)['mode'] == 'temporary':
+        raise memory.MemoryProblem('mode_refuses', 'Temporary mode saves no conversations. Review without them, or let the person choose another mode.')
+    _settle(state)
     signature = _review_signature(conversations, conv_inputs)
     snapshot, coverage = _sources(state)
     coverage = dict(coverage)
@@ -712,10 +952,11 @@ def review(state, *, operation_id, conversations=None):
         _commit_scrub(db)
         db.execute('BEGIN IMMEDIATE')
         try:
-            saved = _matching_payload(db, operation_id, signature)
+            saved = _matching_payload(db, operation_id, signature, bool(conv_inputs))
             if saved is not None:
                 db.rollback()
-                return _scrub_obj(saved)
+                return standing.marked(state, _for_reader(state, saved))
+            snapshot = _still_there(state, snapshot)
             stored, prior_checkpoints, prior_lessons = _stored_records(db)
             sources, added = _merge_sources(stored, list(snapshot) + conv_inputs)
             checkpoints = _checkpoints(sources, prior_checkpoints)
@@ -723,9 +964,9 @@ def review(state, *, operation_id, conversations=None):
             payload = _build(state, sources, added, coverage, checkpoints, list(prior_lessons) + recovered)
             payload['operation_id'] = operation_id
             payload['restored_from'] = None
-            published = _publish_revision(db, operation_id, signature, payload, sources, checkpoints)
+            published = _for_reader(state, _publish_revision(db, operation_id, signature, payload, sources, checkpoints))
             db.commit()
-            return published
+            return standing.marked(state, published)
         except BaseException:
             db.rollback()
             raise
@@ -739,9 +980,9 @@ def get_reflection(state, *, revision=None):
         payload = _load_payload(state, revision)
         if payload is None:
             raise ValueError(_MISSING_REVISION)
-        return _scrub_obj(payload)
+        return standing.marked(state, _for_reader(state, payload))
     payload = _load_payload(state, None)
-    return _scrub_obj(payload) if payload is not None else _empty_reflection()
+    return standing.marked(state, _for_reader(state, payload)) if payload is not None else _empty_reflection()
 
 
 def restore(state, *, operation_id, revision):
@@ -750,6 +991,7 @@ def restore(state, *, operation_id, revision):
     if _db_file(state) is None:
         raise ValueError(_MISSING_REVISION)
     signature = digest({'restore_revision': revision})
+    _settle(state)
     db = _open(state)
     try:
         _commit_scrub(db)
@@ -758,20 +1000,20 @@ def restore(state, *, operation_id, revision):
             saved = _matching_payload(db, operation_id, signature)
             if saved is not None:
                 db.rollback()
-                return _scrub_obj(saved)
+                return standing.marked(state, _for_reader(state, saved))
             row = db.execute('SELECT payload FROM revisions WHERE revision=?', (revision,)).fetchone()
             if row is None:
                 raise ValueError(_MISSING_REVISION)
             new_revision = db.execute('SELECT COALESCE(MAX(revision), 0) + 1 FROM revisions').fetchone()[0]
-            restored = _scrub_obj(clean({**_scrub_obj(json.loads(row['payload'])), 'revision': new_revision,
+            restored = _scrub_obj(clean({**_scrub_obj(loads(row['payload'])), 'revision': new_revision,
                                          'operation_id': operation_id, 'restored_from': revision,
                                          'restored_at': now()}))
-            stored = encode(restored)
+            shown = _for_reader(state, restored)
             db.execute(
                 'INSERT INTO revisions(revision, operation_id, signature, payload) VALUES (?, ?, ?, ?)',
-                (new_revision, operation_id, signature, stored))
+                (new_revision, operation_id, signature, encode(restored)))
             db.commit()
-            return json.loads(stored)
+            return standing.marked(state, loads(encode(shown)))
         except BaseException:
             db.rollback()
             raise
@@ -780,9 +1022,10 @@ def restore(state, *, operation_id, revision):
 
 
 def _decided_ids(state):
-    path = Path(state) / 'lesson_decisions.sqlite3'
+    path = identity.personal(state) / 'lesson_decisions.sqlite3'
     if not path.is_file():
         return set()
+    gate.entered()
     db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)
     try:
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").fetchone() is None:
@@ -804,7 +1047,7 @@ def _history_proposals(db, needed):
     found = []
     want_template = any(maps_to_constituent_lesson(item) for item in needed)
     for row in db.execute('SELECT payload FROM revisions ORDER BY revision'):
-        payload = _scrub_obj(json.loads(row['payload']))
+        payload = _scrub_obj(loads(row['payload']))
         for lesson in payload.get('proposed_lessons') or []:
             if not isinstance(lesson, dict):
                 continue
@@ -842,7 +1085,7 @@ def proposals(state):
         row = db.execute('SELECT payload FROM revisions ORDER BY revision DESC LIMIT 1').fetchone()
         if row is None:
             return []
-        current = [item for item in (_scrub_obj(json.loads(row['payload'])).get('proposed_lessons') or [])
+        current = [item for item in (_scrub_obj(loads(row['payload'])).get('proposed_lessons') or [])
                    if isinstance(item, dict)]
         extra = _missing_decided_proposals(state, current, db)
     finally:
@@ -886,7 +1129,7 @@ def latest_change(state):
     latest = None
     material = None
     for row in rows:
-        payload = json.loads(row['payload'])
+        payload = loads(row['payload'])
         if latest is None:
             latest = payload
         if material is None and (not payload.get('quiet') or payload.get('restored_from') is not None):
@@ -898,6 +1141,6 @@ def latest_change(state):
     if material is None and not has_decisions:
         return None
     source = material if material is not None else latest
-    if source is None:
+    if source is None or not gate.readable([source], gate.mentioned):
         return None
     return _change_summary(source, lessons)

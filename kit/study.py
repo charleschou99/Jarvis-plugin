@@ -5,6 +5,7 @@ import hashlib
 import types
 from decimal import Decimal, InvalidOperation
 
+from . import exposure, specification
 from .research import require_compatible_recipe
 from .store import digest
 from .profiles import IMPLEMENTATION_CHANGED, ROOT, analysis_method
@@ -111,7 +112,8 @@ def _load_recipe(method, module_name):
     return loaded
 
 
-def analyze(order, rows, ledger=None, marks=None, *, prior_session_reference=None, partition="training", fitted_parameters=None):
+def analyze(order, rows, ledger=None, marks=None, *, prior_session_reference=None, partition="training", fitted_parameters=None, input_provenance=None,
+            report_overlap=False):
     method = analysis_method(order)
     if not method:
         raise ValueError("Analysis method needs implementation.")
@@ -128,6 +130,10 @@ def analyze(order, rows, ledger=None, marks=None, *, prior_session_reference=Non
     missing = sorted({name for row in rows for name in method["required_inputs"] if name not in row})
     if missing:
         raise ValueError("Missing required observation columns: " + ", ".join(missing))
+    decisions, supplied = None, rows
+    if "specification" in brief:
+        # The method computes on the rows it is given, so the approved row rules apply before it runs.
+        decisions, rows = specification.prepare(order, supplied, input_provenance, partition)
     if prior_session_reference is not None:
         order = {**order, "prior_session_reference": prior_session_reference}
     if hasattr(recipe, "fit"):
@@ -139,8 +145,13 @@ def analyze(order, rows, ledger=None, marks=None, *, prior_session_reference=Non
         result["fitted_parameters"] = fitted_parameters
     else:
         result = recipe.evaluate(order, rows)
+    if decisions is not None:
+        result = specification.attach(order, supplied, decisions, result)
     if (ledger is None) != (marks is None):
         raise ValueError("P&L requires both the trade ledger and independent daily marks.")
     if ledger is not None:
         result["pnl"] = pnl_report(ledger, marks, order.get("pnl_currency"))
+    if report_overlap:
+        # Here and not in the engine, so that a study's archived code can give the same words again.
+        result = {**result, **exposure.independence(result, method)}
     return result

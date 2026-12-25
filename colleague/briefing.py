@@ -3,6 +3,7 @@
 from decimal import Decimal
 
 from kit.profiles import IMPLEMENTATION_CHANGED
+from kit.specification import CONFLICT
 
 
 def render(action, label, project, previous=None):
@@ -31,6 +32,8 @@ def _brief(project):
         return (
             "The installed method no longer matches this draft. Rebind and review a new revision before execution."
         )
+    if status.startswith(CONFLICT):
+        return f"A work order would fail. {status}"
     if status != "ready":
         required = " ".join(project.get("implementation_requirements", []))
         return (

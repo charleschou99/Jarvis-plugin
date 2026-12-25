@@ -11,6 +11,9 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from demo import FIXTURE_REVIEWER, demo
@@ -20,6 +23,8 @@ from kit.model import ModelProvider, ProviderError, normalize_url
 from kit.store import Journal, clean, digest, read
 from kit.trace_tools import credentials, matches
 from run import main
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 
 class FactoryTests(unittest.TestCase):
@@ -137,7 +142,9 @@ class FactoryTests(unittest.TestCase):
             training = self.cli(*args)
             early = self.cli(*args, "--partition", "holdout", success=False)
             self.assertIn("Freeze", early["output"]["error"])
-            receipt = self.cli("freeze-training", training["run_id"])
+        # The freeze opens the sealed holdout from the source file. Nothing else reads it.
+        receipt = self.cli("freeze-training", training["run_id"])
+        with patch("kit.datasets.snapshot", side_effect=AssertionError("study reopened the raw snapshot")):
             self.assertEqual(receipt, self.cli("freeze-training", training["run_id"]))
             holdout = self.cli(*args, "--partition", "holdout")
         train_event, = training["output"]["events"]
@@ -267,7 +274,7 @@ class FactoryTests(unittest.TestCase):
             datasets.read_csv(("a\n" + "x" * (csv.field_size_limit() + 1)).encode(), "candidate")
 
     def test_nonfinite_json_is_rejected_in_cli_input_and_configuration(self):
-        parent = self.cli("discovery", self.ex / "packet.json", "--fixture",
+        parent = self.cli("--topic", "index-options", "discovery", self.ex / "packet.json", "--fixture",
                           self.ex / "discovery-replay.json")["run_id"]
         path = self.state / "nonfinite.json"
         for token in ("NaN", "Infinity", "-Infinity", "1e400"):
@@ -297,15 +304,15 @@ class FactoryTests(unittest.TestCase):
 
     def test_clarification_and_source_cutoff(self):
         inp = self.state / "input.json"
-        inp.write_text('{"question": "What happened?"}')
-        draft = self.cli("framing", inp)
+        inp.write_text('{"question": "What happened to the stock?"}')
+        draft = self.cli("--topic", "equity-events", "framing", inp)
         self.assertEqual(draft["output"]["readiness"], "clarify")
         failed = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"], success=False)
         self.assertIn("open questions", failed["output"]["error"])
         packet = read(self.ex / "packet.json")
         packet["as_of"] = "2026-06-01"
         inp.write_text(json.dumps(packet))
-        failed = self.cli("discovery", inp, "--fixture", self.ex / "discovery-replay.json", success=False)
+        failed = self.cli("--topic", "index-options", "discovery", inp, "--fixture", self.ex / "discovery-replay.json", success=False)
         self.assertIn("cutoff", failed["output"]["error"])
 
     def test_benchmark_rule_is_bound_from_approval_through_study(self):

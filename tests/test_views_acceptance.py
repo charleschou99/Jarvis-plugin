@@ -28,7 +28,7 @@ from tests.outcome_fixtures import packet_registry, packet_studies
 
 WIDGET_URI = "ui://jarvis/research-view.html"
 WIDGET_MIME = "text/html;profile=mcp-app"
-TOOL_COUNT = 39
+TOOL_COUNT = 63
 REVISIT = "Revisit only with new authorized evidence or a changed research design."
 
 
@@ -225,7 +225,7 @@ class ViewAcceptance(unittest.IsolatedAsyncioTestCase):
                     "operation_id": "untested-card",
                     "request": {
                         **example["request"],
-                        "question": "Does this synthetic idea stay preliminary until a study runs?",
+                        "question": "Does this synthetic index options idea stay preliminary until a study runs?",
                         "hypothesis": "No measurement exists yet.",
                     },
                 })

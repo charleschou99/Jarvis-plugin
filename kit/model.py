@@ -25,25 +25,42 @@ def normalize_url(url):
     return cleaned
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The policy names one host. A redirect would send the request, with its key, to another."""
+
+    def redirect_request(self, *args):
+        return None
+
+
 class ModelProvider:
+    # Everything sent besides the model and the messages. The configuration fingerprint reads it.
+    SETTINGS = {"stream": False, "max_tokens": 6000, "response_format": {"type": "json_object"}}
+
     def __init__(self, key, model, url="https://api.openai.com/v1/chat/completions", opener=None):
         self._key = (key or "").strip()
         self.model = model
         self.url = normalize_url(url)
         self._opener = opener or urllib.request.urlopen
+        self.served = []  # The model names the provider put in its answers.
 
     def complete(self, stage, system, payload, schema):
         self.last_usage = {}
-        body = {"model": self.model, "messages": messages(system, payload, schema), "stream": False,
-                "max_tokens": 6000, "response_format": {"type": "json_object"}}
+        from . import gate
+        gate.provider(self.url)
+        opener = self._opener
+        if gate.governed() and opener is urllib.request.urlopen:
+            opener = urllib.request.build_opener(_NoRedirect).open
+        body = {"model": self.model, "messages": messages(system, payload, schema), **self.SETTINGS}
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = "Bearer " + self._key
         request = urllib.request.Request(self.url, data=json.dumps(body).encode("utf-8"), method="POST",
                                          headers=headers)
         try:
-            with self._opener(request, timeout=90) as response:
+            with opener(request, timeout=90) as response:
                 result = json.load(response)
+                if isinstance(result.get("model"), str):
+                    self.served.append(result["model"])
                 choice = result["choices"][0]
                 usage = result.get('usage') or {}
                 self.last_usage = {target: usage[source] for source, target in

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from benchmark.week_baseline import _REQUIREMENT, _request
+from tests.daily_fixture import _REQUIREMENT, _request
 from server import (
     ResearchRequest, jarvis_create_profile, jarvis_daily, jarvis_frame_brief, jarvis_get_example,
     jarvis_get_profile, jarvis_investigate, jarvis_list_runs, jarvis_review_status,
@@ -60,7 +60,7 @@ class DailyReadinessTest(unittest.TestCase):
         example = jarvis_get_example(topic="equity-events")["request"]
         equity = jarvis_create_profile("equity-events", ResearchRequest(**example), "ready-equity")
         watch = jarvis_create_profile(
-            "equity-events", ResearchRequest(question=WATCH, hypothesis="A watch is associated with a spread change."),
+            "equity-events", ResearchRequest(question=WATCH, hypothesis="A watch is associated with a spread change.", market=["equities"]),
             "rating-watch",
         )
         draft = jarvis_frame_brief(

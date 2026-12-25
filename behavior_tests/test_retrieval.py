@@ -1,8 +1,11 @@
+import os
 import random
 import tempfile
 import unittest
 from unittest.mock import patch
 from kit import retrieval
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 class RetrievalTests(unittest.TestCase):
     def test_empty_history_is_read_only(self):

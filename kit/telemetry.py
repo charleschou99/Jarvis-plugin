@@ -1,6 +1,7 @@
 """One trace per factory invocation. Langfuse emission loads only when tracing is enabled."""
 from contextlib import ExitStack
 
+from . import configuration, gate
 from .model import messages
 from .store import clean, digest
 
@@ -21,6 +22,7 @@ class Trace:
     def start(self, run_id, payload, parent):
         if self.mode == "off":
             return
+        gate.unavailable("boundary:write_external_trace")
         from .trace_tools import begin
         begin(self, run_id, payload, parent)
 
@@ -40,6 +42,11 @@ class Trace:
             spec["usage"] = getattr(provider, "last_usage", {})
             if span:
                 close_generation(self, span, spec)
+
+    def configured(self, found):
+        """Keep the fingerprint of the model configuration with this run."""
+        self.info["configuration"] = configuration.receipt(found)
+        return self.info["configuration"]
 
     def finish(self, output, checks, status):
         if self.root:

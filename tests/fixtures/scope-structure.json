@@ -1,0 +1,38 @@
+{
+  "note": "Written before the rule that reads the market from structure. Each finance row is topic, question, universe. 'measured' rows are refused even with a traded universe. 'bare' rows are refused with none.",
+  "finance": [
+    ["equity-events", "Do airlines give back a fuel-hedge windfall within a month?", "US-listed airlines"],
+    ["equity-events", "Do insurers recover once the storm season ends?", "listed insurers"],
+    ["index-options", "Is the Tuesday decay priced right?", "TSLA options"],
+    ["equity-events", "Do retailers slide when inventories pile up?", "publicly traded retailers"],
+    ["equity-events", "Do software companies re-rate after a price rise?", "US software stocks"],
+    ["equity-events", "Do hospital chains slip after a nurses' strike?", "US-listed hospital operators"],
+    ["equity-events", "Do fast-food chains lag after a wage increase?", "US-listed restaurant groups"],
+    ["equity-events", "Do drug makers drop when patients leave a trial early?", "listed drug makers"],
+    ["equity-events", "Do battery makers jump when lithium gets cheaper?", "listed battery makers"],
+    ["equity-events", "Do education companies fade after enrolment season?", "shares of US education companies"],
+    ["equity-events", "Do ad agencies weaken before a recession?", "FTSE 350 constituents"],
+    ["equity-events", "Do app developers pop after a store fee cut?", "US-listed app developers"],
+    ["equity-events", "Do server makers follow cloud spending?", "Russell 3000 members"],
+    ["equity-events", "Do seed companies move on crop reports?", "listed seed and crop-science companies"],
+    ["equity-events", "Do blood pressure monitor makers rise after new guidelines?", "US-listed medical device makers"],
+    ["equity-events", "Do social platforms with falling sign-ups lag?", "US-listed social media companies"],
+    ["equity-events", "Does the first week after a stake disclosure reverse?", "US-listed targets of takeover bids"],
+    ["index-options", "Does the second hour undo the first on decision days?", "S&P 500 index options"],
+    ["index-options", "Are Fridays cheaper than Mondays?", "single-stock options"],
+    ["index-options", "Is the premium gone by lunchtime?", "options on US airlines"]
+  ],
+  "measured": [
+    ["equity-events", "Does the diet lower blood pressure?", "US equities"],
+    ["equity-events", "Does tutoring raise test scores?", "US equities"],
+    ["index-options", "Does the green button raise conversion?", "index options"],
+    ["equity-events", "Does irrigation raise yield per hectare?", "US equities"],
+    ["equity-events", "Does the cache cut latency?", "US-listed companies"],
+    ["index-options", "Do ward B readings fall after the start date?", "S&P 500 index options"],
+    ["equity-events", "Do patients recover faster in single rooms?", "US stocks"],
+    ["equity-events", "Which email gets more sign-ups?", "US equities"],
+    ["index-options", "Does arm 1 do better than arm 2?", "index options"],
+    ["equity-events", "Do students score higher after breakfast?", "listed schools"]
+  ],
+  "bare": ["Do longer breaks help morale?", "Do cats sleep more in winter?", "Does the restaurant fill faster on Fridays?", "Is the software easier to use?", "Do hospital stays shorten after the reform?", "Do airlines lose fewer bags in spring?", "Does the crop grow taller?", "Do prices of houses fall near motorways?", "Do library returns rise in June?", "Does the shop sell more gold rings in December?"]
+}

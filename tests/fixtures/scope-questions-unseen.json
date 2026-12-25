@@ -1,0 +1,147 @@
+{
+  "note": "Second set, written after the rules were last tuned. Its misses are reported and kept.",
+  "known_misses": [
+    "Do airlines rally when a rival cancels its merger?",
+    "How do insurers trade after a major hurricane?",
+    "Do FDA approvals lead to lasting gains for small drug developers?"
+  ],
+  "accept": [
+    [
+      "equity-events",
+      "Do airlines rally when a rival cancels its merger?"
+    ],
+    [
+      "equity-events",
+      "Is there a reversal in the three days following a 10% one-day drop in mid caps?"
+    ],
+    [
+      "equity-events",
+      "Does being dropped from the Dow hurt a company's return over the next quarter?"
+    ],
+    [
+      "equity-events",
+      "Do special dividends predict excess returns over peers?"
+    ],
+    [
+      "equity-events",
+      "How do insurers trade after a major hurricane?"
+    ],
+    [
+      "equity-events",
+      "Do secondary offerings depress prices for more than a week?"
+    ],
+    [
+      "equity-events",
+      "Do stock splits still lift returns in the ten days after the announcement?"
+    ],
+    [
+      "equity-events",
+      "Does the market punish revenue misses more than EPS misses?"
+    ],
+    [
+      "equity-events",
+      "Which sector baskets hold up best when Treasury yields jump 20bp?"
+    ],
+    [
+      "equity-events",
+      "Does TLT rise the day after a soft payrolls number?"
+    ],
+    [
+      "equity-events",
+      "Do ETF inflows push up the underlying constituents?"
+    ],
+    [
+      "equity-events",
+      "Do FDA approvals lead to lasting gains for small drug developers?"
+    ],
+    [
+      "index-options",
+      "Does skew flatten once the election is over?"
+    ],
+    [
+      "index-options",
+      "How much does the VIX term structure invert in the week before a Fed meeting?"
+    ],
+    [
+      "index-options",
+      "Are single-name calls rich ahead of product launches?"
+    ],
+    [
+      "index-options",
+      "Does gamma positioning dampen moves into monthly expiry?"
+    ],
+    [
+      "index-options",
+      "Is variance risk premium higher after a drawdown in the S&P 500?"
+    ],
+    [
+      "index-options",
+      "Do option sellers earn more on names with an upcoming dividend?"
+    ],
+    [
+      "index-options",
+      "Does implied correlation drop during earnings season?"
+    ],
+    [
+      "index-options",
+      "What does the front-month straddle on NVDA price in versus what was realized?"
+    ],
+    [
+      [
+        "commodities"
+      ],
+      "Do gold futures rally on days the dollar weakens?"
+    ],
+    [
+      [
+        "credit"
+      ],
+      "Do CDS spreads lead equities ahead of a downgrade?"
+    ],
+    [
+      [
+        "rates"
+      ],
+      "Does the 2s10s curve steepen after the first rate cut?"
+    ],
+    [
+      [
+        "fx"
+      ],
+      "Does the yen strengthen on days when equities sell off?"
+    ],
+    [
+      [
+        "equities"
+      ],
+      "Does liquidity in small caps dry up in the last week of December?"
+    ]
+  ],
+  "refuse": [
+    "Do patients recover faster in private rooms?",
+    "Does a loyalty card increase repeat visits to the bakery?",
+    "Do trees near roads lower air pollution?",
+    "Is a four-day week better for morale?",
+    "Does a later kickoff change attendance?",
+    "Do push notifications bring lapsed users back?",
+    "Does pricing at 9.99 sell more units than 10.00?",
+    "Do nurses make fewer errors on short shifts?",
+    "Is reading on paper better for recall?",
+    "Do charging habits shorten battery life?",
+    "Does the redesigned packaging reduce damage in transit?",
+    "Do longer opening hours raise library membership?",
+    "Does surge pricing shorten taxi waits?",
+    "Do podcasts with guests get higher ratings?",
+    "How does altitude affect marathon times?",
+    "Do rent controls lower evictions?",
+    "Does a bigger deposit lower tenant default?",
+    "Which onboarding flow has better retention?",
+    "Do speed cameras reduce accidents?",
+    "Does bilingual schooling delay reading?",
+    "Does the discount code lift basket size?",
+    "Do solar panels lose output in heat?",
+    "Is the effect bigger in the second period?",
+    "Compare group A with group B.",
+    "Do recycled bottles leak more?"
+  ]
+}

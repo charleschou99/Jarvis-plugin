@@ -11,6 +11,9 @@ from demo import demo
 from kit import engine, interpretations, outcomes, profiles, views
 from kit.store import Journal, digest, encode
 
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
+
 
 class OutcomeIntegrityTests(unittest.TestCase):
     def setUp(self):
@@ -640,7 +643,7 @@ class EvidenceTamperTests(unittest.TestCase):
                 db.execute("INSERT INTO dataset_partitions VALUES (?, ?)", (part["partition_id"], encode(rows)))
                 db.execute("UPDATE dataset_splits SET record=? WHERE dataset_id=?", (encode(split), "panel"))
             expected = dict(study.analyze(order, rows, None, None, partition="training"))
-            for key in ("input_provenance", "training_run_id"):
+            for key in ("input_provenance", "training_run_id", "exposure"):
                 if key in payload:
                     expected[key] = payload[key]
             db.execute("UPDATE runs SET input=?, output=? WHERE id=?", (encode(payload), encode(expected), self.train_id))
@@ -688,3 +691,6 @@ def _rewrite_eval(db, run_id, details):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.

@@ -25,9 +25,11 @@ ALLOW = tuple(sorted((
     *(f"daily/{name}" for name in (
         "__init__.py", "agenda.py", "feasibility.py", "lessons.py", "memory.py", "reflection.py", "service.py")),
     *(f"kit/{name}" for name in (
-        "__init__.py", "approval.py", "calculations.py", "cli_output.py", "datasets.py", "design.py", "engine.py",
-        "interpretations.py", "lesson_experiment.py", "model.py", "outcomes.py", "profiles.py", "research.py", "retrieval.py", "store.py",
-        "study.py", "telemetry.py", "validation.py", "views.py", "warm.py")),
+        "__init__.py", "approval.py", "archive.py", "attempts.py", "authority.py", "blind.py", "calculations.py", "cli_output.py", "configuration.py", "datasets.py", "design.py", "engine.py", "exposure.py", "extension.py", "gate.py",
+        "identity.py", "interpretations.py", "lesson_experiment.py", "model.py", "monitoring.py", "outcomes.py", "profiles.py", "protocol.py", "research.py", "retrieval.py", "scope.py", "specification.py", "standing.py", "store.py",
+        "study.py", "telemetry.py", "validation.py", "validity.py", "views.py", "warm.py")),
+    *(f"graph/{name}" for name in ("__init__.py", "discovery.py", "discovery_format.py", "personal.py", "project.py", "query.py", "service.py")),
+    *(f"lab/{name}" for name in ("__init__.py", "engine.py", "evaluate.py", "formula.py", "rd_worker.py", "report.py", "service.py", "store.py", "worker.py")),
     *(f"recipes/{name}" for name in (
         "__init__.py", "daily-range-gap.json", "daily_range_gap.py", "equity-events.json",
         "index-options.json", "paired_event_change.py", "software-ab.json", "software_ab.py")),
@@ -36,7 +38,7 @@ ALLOW = tuple(sorted((
         "discovery-replay.json", "equity-events-split.csv", "equity-request.json", "index-events-split.csv",
         "index-request.json", "software-ab-request.json", "software-ab.csv", "ledger-split.csv", "marks-split.csv", "packet.json", "range-gap.csv")),
     *(f"review_assets/{name}" for name in ("katex-LICENSE", "katex.min.js", "review-math.js")),
-    "ui_assets/research_view.html",
+    "ui_assets/graph_view.html", "ui_assets/research_view.html",
     *(f"skills/{name}/SKILL.md" for name in (
         "analysis-recipe", "engineering", "idea-discovery", "jarvis-create-profile", "jarvis-create-topic",
         "jarvis-daily", "jarvis-start", "outsmart", "research-framing", "study")),

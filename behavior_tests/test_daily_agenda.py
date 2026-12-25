@@ -138,8 +138,8 @@ class DailyAgendaTests(unittest.TestCase):
             agenda.items(marker)
 
     def test_profiles_are_unranked_and_quiet_ideas_remain(self):
-        later = self.save("Synthetic question filed second", "synthetic-later")
-        earlier = self.save("Synthetic question filed first", "synthetic-earlier")
+        later = self.save("Synthetic stock return question filed second", "synthetic-later")
+        earlier = self.save("Synthetic stock return question filed first", "synthetic-earlier")
         ignored = self.state / "profiles" / "missing-first-revision"
         ignored.mkdir(parents=True)
         (ignored / "2.json").write_text("{}", encoding="utf-8")
@@ -163,7 +163,7 @@ class DailyAgendaTests(unittest.TestCase):
         self.assertFalse((self.state / "reviews.sqlite3").exists())
 
     def test_corrupt_journal_is_not_reported_as_an_empty_agenda(self):
-        self.save("Synthetic question with a bad journal", "synthetic-bad-journal")
+        self.save("Synthetic stock return question with a bad journal", "synthetic-bad-journal")
         (self.state / "journal.sqlite3").write_text("not a database", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "journal.sqlite3"):
             agenda.items(self.state)
@@ -337,7 +337,7 @@ class DailyAgendaTests(unittest.TestCase):
         self.assertIn(draft_id, item["next_step"])
 
     def test_stored_clarify_is_reported_without_calculating_readiness(self):
-        profile = self.save("Which synthetic measure should we use?", "synthetic-clarify", hypothesis="")
+        profile = self.save("Which synthetic stock return measure should we use?", "synthetic-clarify", hypothesis="")
         with self.journal() as db:
             draft_id, draft = self.framing(db, profile)
             db.event(draft_id, "human_review", {
@@ -372,7 +372,7 @@ class DailyAgendaTests(unittest.TestCase):
 
     def test_many_runs_are_not_truncated_and_a_shared_parent_does_not_import_siblings(self):
         profile = self.save("How do synthetic names move after a notice?", "synthetic-many")
-        quiet = self.save("What is the other synthetic question?", "synthetic-quiet")
+        quiet = self.save("What is the other synthetic stock return question?", "synthetic-quiet")
         with self.journal() as db:
             draft_id, _draft = self.framing(db, profile)
             children = []
@@ -504,7 +504,7 @@ class DailyAgendaTests(unittest.TestCase):
 
     def test_mismatched_parent_is_not_approval(self):
         bare = self.save("How do synthetic names move after a notice?", "synthetic-parent-missing")
-        queued = self.save("What is the other synthetic question?", "synthetic-parent-queued")
+        queued = self.save("What is the other synthetic stock return question?", "synthetic-parent-queued")
         with self.journal() as db:
             bare_draft, bare_framed = self.framing(db, bare)
             bare_output = approval.record(

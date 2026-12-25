@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 import urllib.parse
 
-from .model import ModelProvider
+from . import configuration
+from .model import ModelProvider, messages
 from .store import digest, settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,15 @@ def _is_localhost(url):
 
 
 def provider():
+    """The configured model provider, for a caller that is about to use it."""
+    chosen = configured_provider()
+    from . import gate
+    gate.provider(chosen.url)
+    return chosen
+
+
+def configured_provider():
+    """The same without asking for permission to call it. Each call asks for itself in ModelProvider.complete."""
     env = settings.get(os.environ)
     key = env.get("JARVIS_API_KEY", "").strip()
     base_url = env.get("JARVIS_API_BASE_URL", "").strip()
@@ -41,6 +51,32 @@ def skill(name):
     return (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8").split("---", 2)[-1].strip()
 
 
+def candidate_shape():
+    shape = {key: "specific text" for key in FIELDS}
+    shape.update(source_ids=["IDs from packet"], consensus_status="documented or inferred")
+    return shape
+
+
+def discovery_prompts():
+    """The instructions and answer format of both discovery calls, by stage."""
+    shape = candidate_shape()
+    return {"lead": (skill("idea-discovery"), shape),
+            "outsmart": (skill("outsmart"), {"alternative": shape, "assessment": "explain the challenge, or why no material challenge exists; alternative may be null"})}
+
+
+def discovery_skills():
+    return configuration.skill_texts(("idea-discovery", "outsmart"))
+
+
+def discovery_configuration(model):
+    return _configuration(model, discovery_prompts(), discovery_skills())
+
+
+def _configuration(model, prompts, skills=configuration.NotUsed):
+    sent = {stage: messages(system, {}, shape)[0]["content"] for stage, (system, shape) in prompts.items()}
+    return configuration.provider_call(model, sent, skills)
+
+
 def discovery(packet, trace, fixture=None, topic=None):
     required_text(packet, ("theme", "as_of"))
     cutoff = date.fromisoformat(packet["as_of"])
@@ -52,14 +88,17 @@ def discovery(packet, trace, fixture=None, topic=None):
         sources.add(item["id"])
     if not sources:
         raise ValueError("Provide at least one dated source.")
-    shape = {key: "specific text" for key in FIELDS}
-    shape.update(source_ids=["IDs from packet"], consensus_status="documented or inferred")
+    produced = {}
     if fixture is None:
         model = provider()
-        lead = trace.generate(model, "lead", skill("idea-discovery"), {**packet, "topic": topic}, shape)
-        challenger = trace.generate(model, "outsmart", skill("outsmart"),
-                                    {"packet": packet, "topic": topic, "lead": lead},
-                                    {"alternative": shape, "assessment": "explain the challenge, or why no material challenge exists; alternative may be null"})
+        prompts, skills = discovery_prompts(), discovery_skills()
+        try:
+            lead = trace.generate(model, "lead", prompts["lead"][0], {**packet, "topic": topic}, prompts["lead"][1])
+            challenger = trace.generate(model, "outsmart", prompts["outsmart"][0],
+                                        {"packet": packet, "topic": topic, "lead": lead}, prompts["outsmart"][1])
+        finally:
+            # After the calls, because only the answers name the model that served them. The texts are the ones sent.
+            produced["configuration"] = trace.configured(_configuration(model, prompts, skills))
         mode = "live"
     else:
         if fixture["packet_sha256"] != digest(packet):
@@ -68,7 +107,7 @@ def discovery(packet, trace, fixture=None, topic=None):
         mode = "synthetic replay"
     candidates = discovery_candidates(lead, challenger, sources)
     return {"mode": mode, "theme": packet["theme"], "as_of": packet["as_of"], "candidates": candidates,
-            "assessment": challenger["assessment"], "packet_sha256": digest(packet)}
+            "assessment": challenger["assessment"], "packet_sha256": digest(packet), **produced}
 
 
 def discovery_candidates(lead, challenger, sources):
@@ -137,7 +176,10 @@ def cold_review(model, trace, spec, desk, brief):
     )
     shape = {"readiness": "ready or clarify", "checks": {key: "boolean" for key in RUBRIC},
              "questions": ["questions for the researcher, or an empty list"]}
-    review = trace.generate(model, "review", system, {"request": spec, "desk": desk, "brief": brief}, shape)
+    try:
+        review = trace.generate(model, "review", system, {"request": spec, "desk": desk, "brief": brief}, shape)
+    finally:
+        trace.configured(_configuration(model, {"review": (system, shape)}))
     checks = review.get("checks")
     if (review.get("readiness") not in ("ready", "clarify") or not isinstance(checks, dict)
             or set(checks) != set(RUBRIC) or any(type(value) is not bool for value in checks.values())):

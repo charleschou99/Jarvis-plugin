@@ -37,7 +37,7 @@ class GateTests(unittest.TestCase):
         self.state = Path(temp.name)
 
     def create(self, operation, body, **options):
-        return profiles.create_profile(self.state, "general", body, operation, **options)
+        return profiles.create_profile(self.state, "equity-events", body, operation, **options)
 
     def refusal(self, operation, body, **options):
         with self.assertRaises(ValueError) as caught:
@@ -77,7 +77,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.saved(), [first["profile_id"]])
 
     def test_same_hypothesis_in_another_topic_is_not_a_duplicate(self):
-        profiles.create_topic(self.state, "elsewhere", "Elsewhere", "Another area")
+        profiles.create_topic(self.state, "elsewhere", "Elsewhere", "Another area", market=["equities"])
         self.create("one", {"question": QUESTION, "hypothesis": HYPOTHESIS})
         other = profiles.create_profile(self.state, "elsewhere", {"question": CASUAL, "hypothesis": HYPOTHESIS}, "two")
         self.assertEqual(other["topic_id"], "elsewhere")
@@ -136,33 +136,33 @@ class GateTests(unittest.TestCase):
         self.assertNotEqual(first["profile_id"], revised["profile_id"])
 
     def test_cli_create_profile_refuses_then_accepts_the_named_ids(self):
-        first = self.cli("--topic", "general", "create-profile", self.write(request()), "--operation-id", "one")
+        first = self.cli("--topic", "equity-events", "create-profile", self.write(request()), "--operation-id", "one")
         path = self.write(request())
-        self.cli("--topic", "general", "create-profile", path, "--operation-id", "two", success=False)
-        self.cli("--topic", "general", "create-profile", path, "--operation-id", "two",
+        self.cli("--topic", "equity-events", "create-profile", path, "--operation-id", "two", success=False)
+        self.cli("--topic", "equity-events", "create-profile", path, "--operation-id", "two",
                  "--distinct-from", "0" * 32, success=False)
-        second = self.cli("--topic", "general", "create-profile", path, "--operation-id", "two",
+        second = self.cli("--topic", "equity-events", "create-profile", path, "--operation-id", "two",
                           "--distinct-from", first["profile_id"])
         self.assertEqual(second["acknowledged_distinct_from"], [first["profile_id"]])
-        self.assertEqual(self.cli("--topic", "general", "create-profile", path, "--operation-id", "two")["profile_id"],
+        self.assertEqual(self.cli("--topic", "equity-events", "create-profile", path, "--operation-id", "two")["profile_id"],
                          second["profile_id"])
 
     def test_cli_framing_creates_a_profile_only_past_the_gate(self):
-        first = self.cli("--topic", "general", "create-profile", self.write(request()), "--operation-id", "one")
+        first = self.cli("--topic", "equity-events", "create-profile", self.write(request()), "--operation-id", "one")
         casual = self.write({"question": CASUAL, "hypothesis": HYPOTHESIS}, "casual.json")
-        refused = self.cli("--topic", "general", "framing", casual, "--operation-id", "frame", success=False)
+        refused = self.cli("--topic", "equity-events", "framing", casual, "--operation-id", "frame", success=False)
         self.assertEqual(self.saved(), [first["profile_id"]])
         self.assertIn(first["profile_id"], json.dumps(refused))
-        self.cli("--topic", "general", "framing", casual, "--operation-id", "frame",
+        self.cli("--topic", "equity-events", "framing", casual, "--operation-id", "frame",
                  "--distinct-from", "0" * 32, success=False)
         self.assertEqual(self.saved(), [first["profile_id"]])
-        done = self.cli("--topic", "general", "framing", casual, "--operation-id", "frame",
+        done = self.cli("--topic", "equity-events", "framing", casual, "--operation-id", "frame",
                         "--distinct-from", first["profile_id"])
         self.assertEqual(done["status"], "ok")
         self.assertEqual(len(self.saved()), 2)
 
     def test_framing_a_saved_profile_is_not_gated(self):
-        first = self.cli("--topic", "general", "create-profile", self.write(request()), "--operation-id", "one")
+        first = self.cli("--topic", "equity-events", "create-profile", self.write(request()), "--operation-id", "one")
         done = self.cli("--profile", first["profile_id"], "--revision", 1, "framing", "--operation-id", "again")
         self.assertEqual(done["status"], "ok")
         self.assertEqual(self.saved(), [first["profile_id"]])
@@ -194,7 +194,10 @@ class GateTests(unittest.TestCase):
         listed = profiles.related_candidates(self.state, second)
         self.assertEqual([row["profile_id"] for row in listed], [first["profile_id"]])
         self.pause(first["profile_id"], "normal")
-        self.assertEqual(profiles.related_candidates(self.state, second), listed)
+        self.assertEqual(listed[0].pop("priority"), "paused")
+        again = profiles.related_candidates(self.state, second)
+        self.assertEqual(again[0].pop("priority"), "normal")
+        self.assertEqual(again, listed)
 
 
 if __name__ == "__main__":

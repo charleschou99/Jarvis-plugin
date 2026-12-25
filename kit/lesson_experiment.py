@@ -2,7 +2,7 @@
 import json
 import re
 
-from .store import digest
+from .store import digest, loads
 
 
 def _attempt_key(payload):
@@ -28,7 +28,7 @@ def validate_transfer(db, lesson, pairs):
 
     first = {}
     for row in db.db.execute("SELECT id,input FROM runs WHERE action=? ORDER BY rowid", (action,)):
-        key = _attempt_key(json.loads(row["input"]))
+        key = _attempt_key(loads(row["input"]))
         if key is not None:
             first.setdefault(key, row["id"])
 

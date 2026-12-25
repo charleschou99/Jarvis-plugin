@@ -2,16 +2,69 @@
   "manifest_version": "0.4",
   "name": "jarvis",
   "display_name": "Jarvis",
-  "version": "0.7.1",
-  "description": "Use Jarvis research tools across topics from Claude Desktop.",
+  "version": "0.8.0",
+  "description": "Use Jarvis financial research tools from Claude Desktop.",
   "author": { "name": "Jarvis" },
   "server": {
     "type": "uv",
     "entry_point": "server.py",
     "mcp_config": {
       "command": "uv",
-      "args": ["run", "--directory", "${__dirname}", "server.py"]
+      "args": ["run", "--directory", "${__dirname}", "server.py"],
+      "env": {
+        "JARVIS_EXTENSION_STATE_DIR": "${user_config.state_dir}",
+        "JARVIS_EXTENSION_OWNER": "${user_config.owner}",
+        "JARVIS_EXTENSION_WORKSPACE": "${user_config.workspace}",
+        "JARVIS_EXTENSION_RESEARCH_DATA": "${user_config.research_data}",
+        "JARVIS_EXTENSION_RESEARCH_PYTHON": "${user_config.research_python}",
+        "JARVIS_EXTENSION_DATASETS_FILE": "${user_config.datasets_file}",
+        "JARVIS_EXTENSION_SHARED_REGISTER": "${user_config.shared_register}"
+      }
     }
   },
-  "tools_generated": true
+  "tools_generated": true,
+  "user_config": {
+    "state_dir": {
+      "type": "directory",
+      "title": "Folder of the records",
+      "description": "Where Jarvis keeps records and notes. Use the same folder in every app that should share them. An empty folder starts empty; old records stay where they are. Left empty: .jarvis-plugin in your user folder.",
+      "required": false
+    },
+    "owner": {
+      "type": "string",
+      "title": "Owner",
+      "description": "Whose notes and research jobs these are, for example ana. Lowercase letters, digits and . _ @ + - only. Use the same name in every app. Another name starts with empty notes. Empty: local.",
+      "required": false
+    },
+    "workspace": {
+      "type": "string",
+      "title": "Workspace",
+      "description": "Keeps the notes and research jobs of separate projects apart, for example macro. Same letters as for the owner. Use the same name in every app. Empty: default.",
+      "required": false
+    },
+    "research_data": {
+      "type": "directory",
+      "title": "Research data",
+      "description": "Only for research jobs: the folder that holds manifest.json and the folder train. Needs the Python for the calculation too. Empty: no new experiments.",
+      "required": false
+    },
+    "research_python": {
+      "type": "file",
+      "title": "Python for the calculation",
+      "description": "Only for research jobs: the Python program that has Qlib, for example python.exe in the Scripts folder of its environment. Empty: no new experiments.",
+      "required": false
+    },
+    "datasets_file": {
+      "type": "file",
+      "title": "List of datasets",
+      "description": "The JSON file that names your own datasets for studies. Empty: only the examples that come with Jarvis.",
+      "required": false
+    },
+    "shared_register": {
+      "type": "directory",
+      "title": "Shared register of looks",
+      "description": "One folder for all your record folders, outside each of them. Jarvis notes there which data was looked at. Without it no result can be called validated. Choose it before a holdout is opened, and back it up.",
+      "required": false
+    }
+  }
 }

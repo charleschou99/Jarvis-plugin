@@ -20,8 +20,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 from itertools import groupby
 from pathlib import Path
 
-from . import interpretations, profiles
-from .store import Journal
+from . import gate, interpretations, profiles, specification
+from .store import Journal, loads
 from .study import number
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +40,7 @@ VIEW_KINDS = (
 AUTHORITY_NOTE = "Read-only evidence view. Charts and summaries confer no approval or execution authority."
 DISPLAY_NOTE = "Display only. Charts and views confer no approval or execution authority."
 PRELIMINARY_HEADLINE = "Preliminary evidence — untested idea (no verified study run)"
+WITHDRAWN_HEADLINE = "No usable evidence — this idea was studied, and that study is not in good standing"
 _PANELS = {
     "generic_metrics": "GenericMetrics",
     "historical_comparison": "HistoricalComparison",
@@ -66,7 +67,11 @@ def build_view(state, *, profile_id=None, run_ids=None, view="auto", query=None)
     requested = _require_run_ids(run_ids)
     warnings = []
     recalled = interpretations.recall(state, profile_id=profile_id, query=query)
-    findings = _select_findings(recalled["findings"], requested, profile_id, warnings)
+    # Jarvis gives no such ID. The check of every number in the text would take it for a number and stop the view.
+    whole = [item for item in recalled["findings"] if not str(item.get("run_id")).isdecimal() or len(str(item["run_id"])) == 32]
+    if len(whole) < len(recalled["findings"]):
+        warnings.append("A study whose ID is damaged is left out.")
+    findings = _select_findings(whole, requested, profile_id, warnings)
     status, profile = _context(state, profile_id, recalled, findings)
     active_profile = profile_id or (profile or {}).get("profile_id") or (status or {}).get("profile_id")
     priority = _priority(state, active_profile)
@@ -133,7 +138,7 @@ def _select_findings(findings, requested, profile_id, warnings):
                     "evidence_status": "missing",
                     "result": None,
                 })
-                warnings.append(f"Run {run_id} is missing. No values were plotted for it.")
+                warnings.append(f"Run {run_id} is {gate.limited('missing', 'missing or not available to this request')}. No values were plotted for it.")
         return ordered
     return sorted(findings, key=lambda item: (item.get("created") or "", item.get("run_id") or ""))
 
@@ -231,8 +236,11 @@ def _load_one_input(state, run_id):
         raise ValueError(f"Verified run {run_id} cannot be read because journal.sqlite3 is unavailable.")
     db = Journal.reader(state)
     try:
+        gate.record(run_id)
         run = db.get(run_id)
         payload = run.get("input") or {}
+        if gate.current():
+            gate.rows(*(item["dataset_id"] for item in (payload.get("input_provenance") or {}).values()))
         rows = payload.get("rows")
         if not isinstance(rows, list) or not rows:
             raise ValueError(f"Verified run {run_id} has no observation rows.")
@@ -240,12 +248,21 @@ def _load_one_input(state, run_id):
         ledger = payload.get("ledger")
         return {
             "method": _method_from_run(db, run),
-            "rows": rows,
+            "rows": _used_rows(db, run, rows),
             "marks": marks if isinstance(marks, list) else None,
             "ledger": ledger if isinstance(ledger, list) else None,
         }
     finally:
         db.db.close()
+
+
+def _used_rows(db, run, rows):
+    try:
+        order = db.get(run["parent"])["output"]
+        order["approved"]
+    except (ValueError, KeyError, TypeError):
+        return rows
+    return specification.used_rows(order, rows)
 
 
 def _method_from_run(db, run):
@@ -334,7 +351,7 @@ def _generic_projection(finding, source):
             "n": result["n"], "provenance": _provenance(finding).get("evidence"),
             "metrics": copy.deepcopy(metrics), "groups": copy.deepcopy(groups),
             "control": benchmark.get("control"), "treatment": benchmark.get("treatment"),
-            "limitations": _texts(result.get("limitations"))}
+            "limitations": [*_caveats(finding), *_texts(result.get("limitations"))]}
 
 
 def _model_from_record(record, index, unit, cost, declared_cohorts, horizons, warnings):
@@ -412,6 +429,11 @@ def _result_from_measured(measured, pnl, unit, limitations):
     return result
 
 
+def _caveats(finding):
+    """The number of attempts, a missing specification and any independent comparison come before the method's own limitations."""
+    return _texts([finding.get("attempts_note"), finding.get("shared_rows"), finding.get("notice"), (finding.get("blind_check") or {}).get("message")])
+
+
 def _texts(value):
     if isinstance(value, str):
         return [value] if value.strip() else []
@@ -481,7 +503,8 @@ def _summary(finding, *, mean, n, unit, cost, clears, plotted):
         "round_trip_cost": cost if plotted else None,
         "clears_cost": clears if plotted else None,
         "conclusion": finding.get("conclusion"),
-        "limitations": _texts(finding.get("limitations")) if plotted else [],
+        **({"attempts_note": finding["attempts_note"]} if "attempts_note" in finding else {}),
+        "limitations": [*_caveats(finding), *_texts(finding.get("limitations"))] if plotted else [],
         "revisit": finding.get("revisit") if plotted else None,
         "rationale": finding.get("rationale") if plotted else None,
         "plotted": plotted,
@@ -764,6 +787,7 @@ def _assemble(models, *, view, profile, status, priority, warnings, stored_rows)
     has_events = any(model["events"] for model in plotted)
     has_pnl = any(model["pnl"] for model in plotted)
     historical = _historical_section(plotted, warnings)
+    held = _held(models, status)
     partition_pair = _partition_pairs(plotted)
     built = {
         "generic_metrics": {"runs": [model["generic"] for model in generic]} if generic else None,
@@ -772,17 +796,17 @@ def _assemble(models, *, view, profile, status, priority, warnings, stored_rows)
         "event_study": _event_view(plotted) if plotted and has_events else None,
         "sensitivity": _sensitivity_view(plotted) if any(model["sensitivity"] for model in plotted) else None,
         "pnl_drawdown": _pnl_catalog(plotted) if has_pnl else None,
-        "idea_card": None if plotted or generic else _idea_card(profile, status, priority, warnings),
+        "idea_card": None if plotted or generic else _idea_card(profile, status, priority, warnings, held),
     }
     available = [name for name in _PANELS if built[name] is not None]
     if not available:
-        built["idea_card"] = _idea_card(profile, status, priority, warnings)
+        built["idea_card"] = _idea_card(profile, status, priority, warnings, held)
         available = ["idea_card"]
     selected = "generic_metrics" if view == "auto" and generic else _choose(view, available, comparable, has_cohorts, has_pnl, has_events)
     preliminary = selected == "idea_card" and not plotted and not generic
     badges = _badges(plotted + generic)
     runs = [model["summary"] for model in models]
-    narrative = _separate_ideas(_narrative(plotted + generic, profile, status, priority), models, warnings)
+    narrative = _separate_ideas(_narrative(plotted + generic, profile, status, priority, held), models, warnings)
     unit = _shared(plotted, "unit")
     view_spec = {
         "selected_view": selected,
@@ -871,7 +895,13 @@ def _badges(models):
     return provenance + partitions
 
 
-def _narrative(models, profile, status, priority):
+def _held(models, status):
+    """The standing of a study that was run and may not be relied on now, or None. Such an idea was tested."""
+    studies = [model["finding"] for model in models] + [(status or {}).get("latest_outcome") or {}]
+    return next((study["standing"] for study in studies if isinstance(study.get("standing"), dict)), None)
+
+
+def _narrative(models, profile, status, priority, held=None):
     research = (profile or {}).get("research") or {}
     latest = max(models, key=_created_key)["summary"] if models else {}
     question = latest.get("question") or (status or {}).get("question") or research.get("question")
@@ -890,7 +920,8 @@ def _narrative(models, profile, status, priority):
     research_status = conclusion if models else (status or {}).get("research_status")
     approval_status = (status or {}).get("status")
     if not models:
-        research_status = research_status or "untested"
+        research_status = held["state"] if held else research_status or gate.limited("untested", gate.NO_STUDY)
+        limitations = [*_texts((status or {}).get("attempts_note")), *limitations]
         revisit = revisit or (status or {}).get("next_step") or "Specify new evidence or a changed research design before revisiting."
     return {
         "question": question,
@@ -1150,11 +1181,17 @@ def _pnl_catalog(models):
     return {"runs": runs}
 
 
-def _idea_card(profile, status, priority, warnings):
+def _headline():
+    return gate.limited(PRELIMINARY_HEADLINE, "Preliminary evidence — no verified study run that this request may use")
+
+
+def _idea_card(profile, status, priority, warnings, held=None):
     research = (profile or {}).get("research") or {}
     question = (status or {}).get("question") or research.get("question")
     blockers = list((status or {}).get("blockers") or [])
-    limitations = ["No verified study run. This card is not a measured result."]
+    limitations = [*_texts((status or {}).get("attempts_note")),
+                   *([WITHDRAWN_HEADLINE + ".", held["note"]] if held else
+                     [gate.limited("No verified study run.", "No verified study run that this request may use.") + " This card is not a measured result."])]
     if research.get("risk"):
         limitations.append(research["risk"])
     for blocker in blockers:
@@ -1163,13 +1200,13 @@ def _idea_card(profile, status, priority, warnings):
     revisit = (status or {}).get("next_step") or "Specify new evidence or a changed research design before revisiting."
     return {
         "preliminary": True,
-        "headline": PRELIMINARY_HEADLINE,
+        "headline": WITHDRAWN_HEADLINE if held else _headline(),
         "profile_id": (profile or {}).get("profile_id") or (status or {}).get("profile_id"),
         "revision": (profile or {}).get("revision") if profile else (status or {}).get("revision"),
         "profile_sha256": (profile or {}).get("profile_sha256") or (status or {}).get("profile_sha256"),
         "question": question,
         "hypothesis": research.get("hypothesis") or (status or {}).get("hypothesis"),
-        "research_status": (status or {}).get("research_status") or "untested",
+        "research_status": held["state"] if held else (status or {}).get("research_status") or gate.limited("untested", gate.NO_STUDY),
         "approval_status": (status or {}).get("status"),
         "blockers": blockers,
         "limitations": limitations,
@@ -1193,7 +1230,7 @@ def _openui(spec):
 def _text(spec, warnings):
     lines = ["# Research evidence", ""]
     if spec["preliminary"]:
-        lines.append(PRELIMINARY_HEADLINE)
+        lines.append(spec["idea_card"]["headline"])
         lines.append("")
     if spec.get("question"):
         lines.append(f"Question: {spec['question']}")
@@ -1452,7 +1489,8 @@ def _cell(value):
 
 def _metric(value):
     text = _cell(value)
-    if not re.fullmatch(r"[+-]?[0-9]+\.[0-9]{5,}", text):
+    # Decimal writes a zero or a tiny number with an exponent, such as 0E-10.
+    if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]{5,}|(?:\.[0-9]+)?[eE][+-]?[0-9]+)", text):
         return text
     with localcontext(rounding=ROUND_HALF_UP):
         style = "+.4f" if text.startswith("+") else ".4f"
@@ -1774,7 +1812,7 @@ def _numeric_tokens(text, spec):
                 cleaned = re.sub(rf"(?<!\w){re.escape(value)}(?!\w)", " ", cleaned)
     cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", cleaned)
     cleaned = re.sub(r"\b(?=[0-9a-fA-F]*[a-fA-F])[0-9a-fA-F]{32,}\b", " ", cleaned)
-    return re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?!\w)", cleaned)
+    return re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?!\w)", cleaned)
 
 
 def _check_historical(audit, historical, independents):
@@ -1980,8 +2018,8 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
         audit.eq("text.generic", marker + actual_block, expected_block.rstrip())
     # Compare complete data bindings, including signs, labels and field positions.
     bindings = dict(line.split(" = ", 1) for line in openui_lang.split("\n")[1:])
-    record = json.loads(bindings.pop("record"))
-    record.update({name: json.loads(bindings[name]) if name in bindings else None for name in _PANELS})
+    record = loads(bindings.pop("record"))
+    record.update({name: loads(bindings[name]) if name in bindings else None for name in _PANELS})
     if record != spec or bindings.keys() - _PANELS.keys():
         audit.fail("openui.bindings", "mismatched", "reconciled view")
     custom_metrics = any(model.get("generic") and

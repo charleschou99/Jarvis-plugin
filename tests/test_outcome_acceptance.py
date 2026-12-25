@@ -22,8 +22,8 @@ from kit.engine import evidence
 
 def synthetic_packets():
     """Load the authorized synthetic panels, including their stated cost metadata."""
-    directory = ROOT / "benchmark" / "cases" / "packets"
-    return [json.loads((directory / f"index-options-synthetic-v{version}.json").read_text(encoding="utf-8"))
+    directory = ROOT / "tests" / "fixtures"
+    return [json.loads((directory / f"index-options-panel-v{version}.json").read_text(encoding="utf-8"))
             for version in (1, 2)]
 
 
@@ -113,7 +113,8 @@ class OutcomeAcceptance(unittest.IsolatedAsyncioTestCase):
                     "key": "priority", "value": "paused", "profile_id": profile_id})
                 for i in range(100):
                     await call(session, "jarvis_frame_brief", {"operation_id": f"unrelated-{i}",
-                        "request": {"question": f"Synthetic unrelated research question {i}?"}})
+                        "topic": "equity-events",
+                        "request": {"question": f"Synthetic unrelated stock return question {i}?"}})
                 recalled = await call(session, "jarvis_recall", {"run_id": result["run_id"]})
                 self.assertEqual(recalled["findings"][0]["conclusion"], "unsupported")
                 self.assertEqual(recalled["findings"][0]["evidence_status"], "verified")
@@ -125,9 +126,9 @@ class OutcomeAcceptance(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(self.params()) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                await call(session, "jarvis_create_topic", {"topic_id": "unimplemented-fixture", "name": "Unimplemented fixture", "scope": "Synthetic"})
+                await call(session, "jarvis_create_topic", {"topic_id": "unimplemented-fixture", "name": "Unimplemented fixture", "scope": "Synthetic", "market": ["equities"]})
                 profile = await call(session, "jarvis_create_profile", {"topic": "unimplemented-fixture", "operation_id": "missing-method",
-                    "request": {"question": "Can the synthetic signal be measured?", "hypothesis": "A signal exists."}})
+                    "request": {"question": "Can the synthetic stock return signal be measured?", "hypothesis": "A signal exists."}})
                 missing = await call(session, "jarvis_recall", {"profile_id": profile["profile_id"]})
                 self.assertEqual(missing["profiles"][0]["method_status"], "missing")
                 self.assertEqual(missing["profiles"][0]["research_status"], "blocked")

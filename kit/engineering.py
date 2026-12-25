@@ -1,9 +1,11 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
+from . import gate
 from .store import clean
 
 
@@ -25,8 +27,37 @@ class CheckoutDirectory(tempfile.TemporaryDirectory):
         super().cleanup()
 
 
-def collect_change(repo, files, check):
-    """Capture the requested change only; the caller supplies the local check command."""
+def contents(root, base, paths):
+    """Every version of a file that the diff of these paths can show: in the folder, staged and at the base commit.
+
+    A path can name a removed or replaced folder. The diff then shows every file that was below it.
+    """
+    blobs = {}
+    for command in (("ls-tree", "-r", "-z", base), ("ls-files", "--stage", "-z")):
+        listed = git(root, "--literal-pathspecs", *command, "--", *paths)
+        if listed.returncode:
+            raise ValueError("Unable to read the selected files.")
+        for entry in filter(None, listed.stdout.split(b"\0")):
+            details, name = entry.split(b"\t", 1)
+            mode, *ids = details.split()
+            if mode != b"160000":  # A submodule holds no content of its own.
+                blobs[ids[1] if command[0] == "ls-tree" else ids[0], name.decode("utf-8", errors="replace")] = None
+    for name in dict.fromkeys([*paths, *(name for _, name in blobs)]):
+        if (root / name).is_file():
+            yield name, (root / name).read_bytes()
+    stored = git(root, "cat-file", "--batch", patch=b"".join(blob + b"\n" for blob, _ in blobs)).stdout
+    for _, name in blobs:
+        header, _, stored = stored.partition(b"\n")
+        if len(header.split()) != 3:
+            raise ValueError("Unable to read the selected files.")
+        size = int(header.split()[2])
+        yield name, stored[:size]
+        stored = stored[size + 1:]
+
+
+def collect_change(repo, files, check, inspect=None):
+    gate.unavailable("boundary:run_check_command")
+    """Capture the requested change only; the caller supplies the local check command and may inspect the files first."""
     root = Path(repo).resolve(strict=True)
     location = git(root, "rev-parse", "--show-toplevel")
     if location.returncode or Path(location.stdout.decode("utf-8").strip()).resolve() != root:
@@ -48,6 +79,8 @@ def collect_change(repo, files, check):
     paths = list(dict.fromkeys(paths))
     if not paths:
         raise ValueError("Choose individual source files.")
+    if inspect:
+        inspect(contents(root, base_sha, paths))
     diff_options = ("--binary", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
                     "--src-prefix=a/", "--dst-prefix=b/")
     diff = git(root, "--literal-pathspecs", "diff", *diff_options, base_sha, "--", *paths)
@@ -72,6 +105,7 @@ def collect_change(repo, files, check):
 
 
 def verify_change(repo, change):
+    gate.unavailable("boundary:run_check_command")
     with CheckoutDirectory(prefix="jarvis-engineering-") as tmp:
         checkout = Path(tmp) / "checkout"
         steps = (
@@ -88,8 +122,10 @@ def verify_change(repo, change):
         checked = subprocess.run(change["check"], cwd=checkout, capture_output=True, encoding="utf-8",
                                  errors="replace", timeout=120)
         if checked.returncode:
-            raise ValueError(f"Engineering check exited {checked.returncode}: "
-                             + (checked.stdout + checked.stderr)[-2000:])
+            # The output can quote a file whose holdout is sealed. Show it to whoever ran the check and never save it.
+            # Mask before cutting: a key cut in two would no longer be recognised.
+            print(clean(checked.stdout + "\n" + checked.stderr)[-2000:], file=sys.stderr)
+            raise ValueError(f"Engineering check exited {checked.returncode}. Its output was shown when it ran and is not saved.")
     if collect_change(repo, change["files"], change["check"]) != change:
         raise ValueError("The selected diff changed during verification. Review the current diff.")
     return {**change, "checks": "passed", "status": "awaiting human code review"}

@@ -207,6 +207,7 @@ class DailyAcceptanceTest(unittest.TestCase):
             topic_id=topic,
             name=topic.replace("-", " "),
             scope="Synthetic acceptance fixture. No live market data.",
+            market=["equities"],
         )
         profile = await call(
             "jarvis_create_profile",
@@ -270,10 +271,10 @@ class DailyAcceptanceTest(unittest.TestCase):
             call = self.bind(client)
             created = []
             for topic, priority, question in (
-                ("acceptance-alpha", "low", "Does the older low-priority synthetic series still rank last among active ideas?"),
-                ("acceptance-bravo", "high", "Does the high-priority synthetic series stay first until its priority changes?"),
-                ("acceptance-charlie", "normal", "Does the normal-priority synthetic series stay the second presented idea?"),
-                ("acceptance-delta", "paused", "Does pausing a series preserve its earlier position?"),
+                ("acceptance-alpha", "low", "Does the older low-priority synthetic stock return series still rank last among active ideas?"),
+                ("acceptance-bravo", "high", "Does the high-priority synthetic stock return series stay first until its priority changes?"),
+                ("acceptance-charlie", "normal", "Does the normal-priority synthetic stock return series stay the second presented idea?"),
+                ("acceptance-delta", "paused", "Does pausing a stock return series preserve its earlier position?"),
             ):
                 profile = await self.add_profile(
                     call, topic, question, f"Synthetic hypothesis for {topic}.", f"profile-{topic}",
@@ -376,14 +377,14 @@ class DailyAcceptanceTest(unittest.TestCase):
             alpha = await self.add_profile(
                 call,
                 "acceptance-alpha",
-                "Does the alpha synthetic series keep its saved hypothesis after a correction?",
+                "Does the alpha synthetic stock return series keep its saved hypothesis after a correction?",
                 "Alpha stays a synthetic hypothesis.",
                 "profile-alpha",
             )
             beta = await self.add_profile(
                 call,
                 "acceptance-beta",
-                "Does the beta synthetic series keep a separate correction scope?",
+                "Does the beta synthetic stock return series keep a separate correction scope?",
                 "Beta stays a synthetic hypothesis.",
                 "profile-beta",
             )
@@ -451,13 +452,15 @@ class DailyAcceptanceTest(unittest.TestCase):
             for item, profile in zip(briefing["items"], (alpha, beta), strict=True):
                 self.assert_item(item, profile)
                 self.assert_status(item, False)
-            self.assert_note(briefing["notes"], "preference", "wording", "NOTE_SECOND")
-            self.assert_note(briefing["notes"], "correction", "wording", "GLOBAL_CORR")
+            # A correction of a preference is its next value. Two wishes under one name left a model with both and no way to choose.
+            self.assert_note(briefing["notes"], "preference", "wording", "GLOBAL_CORR")
+            self.assertEqual(self.note_values(briefing["notes"], "correction", "wording", None), [])
             self.assert_note(briefing["notes"], "correction", "wording", "SCOPED_ALPHA", alpha["profile_id"])
             self.assert_note(briefing["notes"], "correction", "wording", "SCOPED_BETA", beta["profile_id"])
             self.assert_note(briefing["notes"], "correction", "events", "KEEP_EVENTS")
             note_text = json.dumps(briefing["notes"])
             self.assertNotIn("NOTE_FIRST", note_text)
+            self.assertNotIn("NOTE_SECOND", note_text)
             self.assertNotIn("NOTE_CONFLICT", note_text)
             self.assertNotIn("urgent", note_text)
             alpha_view = await call("jarvis_investigate", position=1, briefing_id=briefing["briefing_id"])
@@ -465,8 +468,7 @@ class DailyAcceptanceTest(unittest.TestCase):
             await self.assert_investigation(call, alpha_view, briefing["items"][0])
             await self.assert_investigation(call, beta_view, briefing["items"][1])
             self.assert_note(alpha_view["notes"], "correction", "wording", "SCOPED_ALPHA", alpha["profile_id"])
-            self.assert_note(alpha_view["notes"], "correction", "wording", "GLOBAL_CORR")
-            self.assert_note(alpha_view["notes"], "preference", "wording", "NOTE_SECOND")
+            self.assert_note(alpha_view["notes"], "preference", "wording", "GLOBAL_CORR")
             self.assertNotIn("SCOPED_BETA", json.dumps(alpha_view["notes"]))
             self.assert_note(beta_view["notes"], "correction", "wording", "SCOPED_BETA", beta["profile_id"])
             self.assertNotIn("SCOPED_ALPHA", json.dumps(beta_view["notes"]))
@@ -488,14 +490,14 @@ class DailyAcceptanceTest(unittest.TestCase):
             gap = await self.add_profile(
                 call,
                 "acceptance-gap",
-                "Which synthetic series can be reviewed before an analysis method exists?",
+                "Which synthetic stock return series can be reviewed before an analysis method exists?",
                 "A missing method remains a blocker.",
                 "profile-gap",
             )
             paused = await self.add_profile(
                 call,
                 "acceptance-paused",
-                "Should a paused synthetic series leave the active agenda?",
+                "Should a paused synthetic stock return series leave the active agenda?",
                 "Paused work stays saved and unapproved.",
                 "profile-paused",
             )
@@ -667,7 +669,7 @@ class DailyAcceptanceTest(unittest.TestCase):
             profile = await self.add_profile(
                 call,
                 "acceptance-only",
-                "Is this the only synthetic idea on the agenda?",
+                "Is this the only synthetic stock return idea on the agenda?",
                 "One saved profile is the whole agenda.",
                 "profile-only",
             )

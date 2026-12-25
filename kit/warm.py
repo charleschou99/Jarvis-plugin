@@ -14,6 +14,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from threading import Lock
 
+from .store import forgiving
+
 _LIMIT_BYTES = 256 * 1024 * 1024
 _BUDGET_BYTES = 128 * 1024 * 1024
 _MEMO = OrderedDict()
@@ -99,7 +101,7 @@ def _read_image(path):
 
 def memory_database(raw):
     """A private, read-only in-memory copy of exactly these bytes."""
-    conn = sqlite3.connect(":memory:")
+    conn = forgiving(sqlite3.connect(":memory:"))
     try:
         conn.deserialize(raw)
         conn.row_factory = sqlite3.Row

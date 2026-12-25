@@ -24,12 +24,12 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import PaginatedRequestParams
 
 REVIEWER = "SYNTHETIC FIXTURE DECISION"
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 SKILLS = (
     "jarvis-daily", "jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery",
     "outsmart", "research-framing", "study", "engineering", "analysis-recipe",
 )
-TOOL_COUNT = 39
+TOOL_COUNT = 63
 VIEW_TOOLS = ("jarvis_view_evidence",)
 VIEW_RESOURCE_URI = "ui://jarvis/research-view.html"
 VIEW_MIME_TYPE = "text/html;profile=mcp-app"
@@ -177,7 +177,7 @@ def check_tool_surface(live) -> None:
         meta = item.get("_meta")
         if isinstance(meta, dict) and "ui" in meta:
             ui_tools.append(name)
-    if ui_tools != ["jarvis_view_evidence"]:
+    if ui_tools != ["jarvis_graph_view", "jarvis_view_evidence"]:
         fail(f"UI metadata was on {ui_tools or 'no tool'}")
 
 

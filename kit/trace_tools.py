@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import uuid
 
+from . import gate
 from .store import clean
 
 
@@ -27,6 +28,7 @@ def credentials(prefix, *, fallback=True):
 
 
 def begin(trace, run_id, payload, parent):
+    gate.unavailable("boundary:write_external_trace")
     try:
         prefix = credential_prefix(trace.config["credentials_prefix"])
         keys = credentials(prefix, fallback=False)
@@ -121,6 +123,7 @@ def matches(rows, run, checks):
 
 
 def readback(run, checks, cache):
+    gate.unavailable("cli:verify-trace")
     info = run["telemetry"]
     if not info.get("trace_id") or not info.get("root_id"):
         raise ValueError("This run has no captured root observation.")

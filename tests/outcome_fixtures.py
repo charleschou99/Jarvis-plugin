@@ -1,4 +1,4 @@
-"""Isolated, authorized benchmark-packet fixtures reusable by alpha.4 tests."""
+"""Isolated synthetic panel fixtures reusable by outcome tests."""
 import csv
 import hashlib
 import json
@@ -13,16 +13,17 @@ def packet_registry(directory):
     directory.mkdir(parents=True, exist_ok=True)
     entries, packets = {}, {}
     for version in (1, 2):
-        packet = json.loads((ROOT / 'benchmark' / 'cases' / 'packets' / f'index-options-synthetic-v{version}.json').read_text(encoding='utf-8'))
+        packet = json.loads((ROOT / 'tests' / 'fixtures' / f'index-options-panel-v{version}.json').read_text(encoding='utf-8'))
         packets[version] = packet
-        path = directory / f'panel-v{version}.csv'
-        with path.open('w', encoding='utf-8', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=list(packet['rows'][0]))
-            writer.writeheader()
-            writer.writerows(packet['rows'])
-        for suffix in (['', '-early'] if version == 2 else ['']):
+        # The same data keeps one split, so the earlier cutoff needs data of its own.
+        for suffix, rows in {'': packet['rows'], **({'-early': packet['rows'][:-1]} if version == 2 else {})}.items():
+            path = directory / f'panel-v{version}{suffix}.csv'
+            with path.open('w', encoding='utf-8', newline='') as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
             entries[f'packet-v{version}{suffix}'] = {'kind': 'observations', 'path': path.name,
-                'source': f'Authorized synthetic benchmark packet v{version}', 'version': str(version),
+                'source': f'Synthetic test panel v{version}', 'version': str(version),
                 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'evidence': 'synthetic'}
     bad_path = directory / 'missing-control.csv'
     with bad_path.open('w', encoding='utf-8', newline='') as f:

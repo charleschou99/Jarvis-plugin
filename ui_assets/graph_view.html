@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>Jarvis Research Graph</title>
+<style>
+  :root {
+    --bg: #ffffff; --paper: #ffffff; --ink: #17243a; --muted: #47566b; --line: #d2ddeb; --soft: #f3f7fd;
+    --accent: #1758cc; --on-accent: #ffffff; --edge: #8a9ab0; --bad: #b42318;
+    --idea: #1758cc; --evidence: #0f6e66; --trial: #51607a; --judgement: #6d32c9; --personal: #9a4a00;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #111827; --paper: #182338; --ink: #f1f5ff; --muted: #b9c7dd; --line: #394967; --soft: #1b273f;
+      --accent: #8fbcff; --on-accent: #102344; --edge: #7486a5; --bad: #fda4af;
+      --idea: #8fbcff; --evidence: #5fd9c9; --trial: #c3cee0; --judgement: #c9b3ff; --personal: #fdba74;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #111827; --paper: #182338; --ink: #f1f5ff; --muted: #b9c7dd; --line: #394967; --soft: #1b273f;
+    --accent: #8fbcff; --on-accent: #102344; --edge: #7486a5; --bad: #fda4af;
+    --idea: #8fbcff; --evidence: #5fd9c9; --trial: #c3cee0; --judgement: #c9b3ff; --personal: #fdba74;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; overflow-x: hidden; }
+  body { background: var(--bg); color: var(--ink); font-family: "Segoe UI", "Helvetica Neue", sans-serif; font-size: 15px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  button, input { font: inherit; color: inherit; }
+  h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+  ul { list-style: none; }
+  h1 { font-size: 1.4rem; letter-spacing: -0.02em; line-height: 1.2; }
+  h2 { font-size: 1rem; }
+  h3 { font-size: 0.86rem; color: var(--muted); font-weight: 650; margin: 14px 0 4px; }
+  p, li, h2, h3, dd, dt, button, summary { overflow-wrap: anywhere; min-width: 0; }
+  :focus { outline: none; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .shell { max-width: 1280px; margin: 0 auto; padding: 18px 16px 28px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 0.86rem; }
+  .banner { margin-top: 10px; padding: 9px 12px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; background: var(--soft); }
+  .banner.bad { border-left-color: var(--bad); }
+  .banner summary { cursor: pointer; font-weight: 650; }
+  .banner ul { margin-top: 4px; max-height: 180px; overflow: auto; }
+  .banner li { padding: 2px 0; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+  .search { flex: 1 1 200px; max-width: 420px; min-height: 40px; padding: 6px 12px; background: var(--paper); border: 1px solid var(--edge); border-radius: 10px; }
+  .search::placeholder { color: var(--muted); opacity: 1; }
+  .plain { min-height: 40px; min-width: 40px; padding: 4px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+  .plain:hover, .chip:hover, .row:hover { background: var(--soft); }
+  .zoom { display: flex; gap: 6px; }
+  .filters { margin-top: 10px; }
+  .filters summary { cursor: pointer; min-height: 32px; padding: 4px 0; color: var(--muted); font-weight: 650; font-size: 0.9rem; }
+  .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 8px; max-height: 168px; overflow: auto; padding: 3px; }
+  .group > span { flex: 0 0 48px; color: var(--muted); font-size: 0.86rem; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; max-width: 100%; padding: 2px 11px 2px 7px; background: var(--paper); border: 1px solid var(--line); border-radius: 999px; cursor: pointer; font-size: 0.88rem; text-align: left; }
+  .chip svg { flex: 0 0 22px; width: 22px; height: 22px; }
+  .chip[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); font-weight: 650; }
+  .chip[aria-pressed="true"]::after { content: "✓"; color: var(--accent); }
+  .main { display: grid; gap: 12px; margin-top: 8px; }
+  .stage { position: relative; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); overflow: hidden; }
+  .stage:focus-within { border-color: var(--accent); }
+  #graph { display: block; width: 100%; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+  #graph.moving { cursor: grabbing; }
+  #graph.on-edge { cursor: pointer; }
+  .none { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; pointer-events: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 0.82rem; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { width: 30px; height: 10px; overflow: visible; }
+  .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 14px; min-width: 0; }
+  .panel h2 { font-size: 1.05rem; line-height: 1.3; }
+  .panel dl { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 5px 10px; margin-top: 10px; font-size: 0.9rem; }
+  .panel dt { color: var(--muted); }
+  .panel dd { white-space: pre-wrap; }
+  .panel .text { margin-top: 8px; white-space: pre-wrap; font-size: 0.92rem; }
+  .tag { display: inline-flex; align-items: center; gap: 5px; margin: 0 6px 6px 0; padding: 1px 9px 1px 5px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.82rem; font-weight: 650; max-width: 100%; }
+  .tag svg { width: 20px; height: 20px; flex: 0 0 20px; }
+  .warn { border-left: 4px solid var(--bad); padding: 4px 10px; margin-top: 10px; background: var(--soft); font-size: 0.9rem; }
+  code { display: block; margin-top: 4px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); font: 0.82rem/1.45 Consolas, "Cascadia Mono", ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+  .row { display: block; width: 100%; min-height: 40px; padding: 6px 8px; background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; font-size: 0.9rem; }
+  .row small { display: block; color: var(--muted); font-size: 0.8rem; }
+  .row .struck { text-decoration: line-through; }
+  .row[aria-current="true"] { background: var(--soft); box-shadow: inset 4px 0 0 var(--accent); }
+  .row:focus-visible { outline-offset: -3px; }
+  .rel { color: var(--muted); font-size: 0.84rem; }
+  .lists { display: grid; gap: 12px; margin-top: 12px; }
+  .scroll { max-height: 440px; overflow: auto; margin-top: 6px; }
+
+  svg text { font-family: inherit; }
+  .node { cursor: pointer; color: var(--trial); }
+  .f-idea { color: var(--idea); } .f-evidence { color: var(--evidence); } .f-trial { color: var(--trial); }
+  .f-judgement { color: var(--judgement); } .f-personal { color: var(--personal); } .f-gone { color: var(--edge); }
+  .body { fill: var(--paper); stroke: currentColor; stroke-width: 2; }
+  .f-idea .body { fill: currentColor; }
+  .icon { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .f-idea .icon { stroke: var(--on-accent); }
+  .open .body { fill: var(--paper); stroke-dasharray: 5 3.4; }
+  .f-idea.open .icon { stroke: currentColor; }
+  .suggested .body { stroke-dasharray: 0.1 4; stroke-width: 2.6; stroke-linecap: round; }
+  .slash { stroke: var(--bad); stroke-width: 2.2; stroke-linecap: round; }
+  .badge { fill: var(--bg); stroke: var(--ink); stroke-width: 1.3; }
+  .sign { fill: none; stroke: var(--ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .ring { fill: none; stroke: transparent; stroke-width: 3; }
+  .node:hover .ring { stroke: var(--line); }
+  .node.picked .ring { stroke: var(--accent); }
+  .node:focus { outline: none; }
+  .node:focus-visible .ring { stroke: var(--ink); stroke-dasharray: 4 2; }
+  .far .icon { visibility: hidden; }
+  .edge { fill: none; stroke: var(--edge); stroke-width: 1.4; }
+  .edge.weak { stroke-width: 1; opacity: 0.6; }
+  .edge.computed { stroke-dasharray: 8 4; }
+  .edge.contradicts { stroke: var(--bad); stroke-width: 2.6; stroke-dasharray: none; opacity: 1; }
+  .edge.opinion { stroke: var(--personal); stroke-width: 2.4; stroke-dasharray: 0.1 5; stroke-linecap: round; opacity: 1; }
+  .edge.waiting { stroke-dasharray: 0.1 9; }
+  .edge.near { opacity: 1; stroke-width: 2.2; }
+  .edge.near:not(.contradicts):not(.opinion) { stroke: var(--accent); }
+  .edge.picked { stroke-width: 4; }
+  .dim { opacity: 0.2 !important; }
+  .label { font-size: 12px; fill: var(--ink); text-anchor: middle; paint-order: stroke; stroke: var(--paper); stroke-width: 3.5px; stroke-linejoin: round; pointer-events: none; }
+  .label .word { font-size: 10.5px; fill: var(--muted); font-style: italic; }
+  .strike { stroke: var(--ink); stroke-width: 1.3; fill: none; }
+  .far .flag { transform: translate(13px, -13px) scale(1.5); }
+  .dense .edge:not(.contradicts):not(.opinion):not(.near) { opacity: 0.5; }
+  .dense .edge.weak:not(.near) { opacity: 0.32; }
+  .panel > .plain { margin-top: 12px; }
+  .label.strong { font-weight: 650; }
+  .on-line { font-size: 10.5px; fill: var(--muted); }
+  .on-line.contradicts { fill: var(--bad); font-weight: 700; }
+  .not-equal { font-size: 17px; font-weight: 700; fill: var(--bad); }
+  .tip { fill: var(--edge); }
+
+  @media (min-width: 900px) {
+    .shell { padding: 22px 24px 32px; }
+    .main.has-graph { grid-template-columns: minmax(0, 1fr) 330px; align-items: stretch; }
+    .side { position: relative; min-width: 0; }
+    .side .panel { position: absolute; inset: 0; overflow: auto; }
+    .lists { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  }
+  @media (max-width: 480px) {
+    .shell { padding: 12px 10px 24px; }
+    .search { max-width: none; flex-basis: 100%; }
+    .plain, .search { min-height: 44px; }
+    .zoom { flex: 1; } .zoom .plain { flex: 1 1 auto; }
+    .chip { min-height: 40px; }
+  }
+  @media (forced-colors: active) {
+    .body, .badge { fill: Canvas; stroke: CanvasText; } .icon, .sign, .slash, .edge { stroke: CanvasText; } .label { fill: CanvasText; stroke: Canvas; }
+    .f-idea .icon { stroke: CanvasText; } .node.picked .ring { stroke: Highlight; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="shell">
+  <h1>Research graph</h1>
+  <p class="muted" id="host-status" data-host-status="waiting" role="status" aria-live="polite">Waiting for the records.</p>
+</div>
+<script>
+"use strict";
+const PROTOCOL = "2026-01-26";
+const CALL_WAIT_MS = 2500;
+const SVG = "http://www.w3.org/2000/svg";
+const MAX_DRAWN = 400, MAX_LINES = 1500, MAX_READ = 5000;
+const embedded = window.parent !== window;
+const root = document.getElementById("app");
+const pending = new Map();
+let rpcId = 1, initialized = false, lastSize = "", resultTimer = 0;
+
+// Data reaches the page only as text nodes, as aria-label and title texts, and as keys of a Map. Class names come from the tables below.
+const KINDS = new Map([
+  ["idea", ["Idea", "idea", "M-3 3.4C-5.6 1.4-5-5.8 0-5.8S5.6 1.4 3 3.4ZM-2 6.4H2"]],
+  ["study", ["Study", "evidence", "M-5 5.5V.5M0 5.5V-5.5M5 5.5V-2.5"]],
+  ["dataset", ["Dataset", "evidence", "M-5-4C-5-6.6 5-6.6 5-4S-5-1.4-5-4V4C-5 6.6 5 6.6 5 4V-4"]],
+  ["method", ["Method", "evidence", "M4-6C0-7.4 0-4-1 0S-2 7.4-5 6M-4-1.5H3"]],
+  ["market", ["Market", "evidence", "M-6 4L-2 0 1 3 6-4M2-4H6V0"]],
+  ["job", ["Research job", "trial", "M-5-4.5H5M-5 0H5M-5 4.5H1"]],
+  ["experiment", ["Experiment", "trial", "M-3-6H3M-1.5-6V-1.5L-5.5 5.5H5.5L1.5-1.5V-6"]],
+  ["formula", ["Formula", "trial", "M4.5-5.5H-4.5L1 0-4.5 5.5H4.5"]],
+  ["belief", ["Claim from a search", "trial", "M-4 6.5V-6H5.5L3-2.5 5.5 1H-4"]],
+  ["explanation", ["Explanation from a search", "trial", "M-5-4.5H5M-5 0H5M-5 4.5H1"]],
+  ["question", ["Question from a search", "trial", "M-2.2-1.8C-2-4.6 2.6-4.4 2.2-1.6 2-.2 0-.2 0 1.4M0 3.8V3.9"]],
+  ["observation", ["Observation from a search", "trial", "M-5 0C-2-4.5 2-4.5 5 0 2 4.5-2 4.5-5 0"]],
+  ["look", ["Look at data", "trial", "M-5-3H5M-5 3H5"]],
+  ["trial", ["Trial in invented data", "trial", "M-3-6H3M-1.5-6V-1.5L-5.5 5.5H5.5L1.5-1.5V-6"]],
+  ["discovery_run", ["Search in invented data", "trial", "M-5-4.5H5M-5 0H5M-5 4.5H1"]],
+  ["decision", ["Decision", "judgement", "M-5.5.5L-1.5 4.5 5.5-4"]],
+  ["conclusion", ["Conclusion", "judgement", "M-4 6.5V-6H5.5L3-2.5 5.5 1H-4"]],
+  ["lesson", ["Lesson", "judgement", "M0-4C-2-6-5-5.6-6-5V5C-5 4.4-2 4 0 6 2 4 5 4.4 6 5V-5C5-5.6 2-6 0-4V6"]],
+  ["memory", ["Personal note", "personal", "M-5.5 6L-4.5 2 2.5-5 5.5-2-1.5 5Z"]],
+  ["\u0000gone", ["Not in this answer", "gone", "M-4 0H-3.9M0 0H.1M4 0H4.1"]]
+]);
+const OTHER = ["", "trial", "M-4 0H-3.9M0 0H.1M4 0H4.1"];
+const SHAPES = {
+  idea: "M-16 0A16 16 0 1 1 16 0A16 16 0 1 1-16 0Z",
+  evidence: "M-8-14H8Q14-14 14-8V8Q14 14 8 14H-8Q-14 14-14 8V-8Q-14-14-8-14Z",
+  trial: "M-13 0A13 13 0 1 1 13 0A13 13 0 1 1-13 0Z",
+  judgement: "M-8-14H8L16 0 8 14H-8L-16 0Z",
+  personal: "M-13-14H6L14-6V14H-13ZM6-14V-6H14",
+  gone: "M-9 0A9 9 0 1 1 9 0A9 9 0 1 1-9 0Z"
+};
+// word, has a dashed outline, sign in the corner
+const STATES = new Map([
+  ["current", ["current", false, ""]],
+  ["active", ["active", false, ""]],
+  ["withdrawn", ["withdrawn", true, "M-3-3L3 3M3-3L-3 3"]],
+  ["suspended", ["suspended", true, "M-3.5 0H3.5"]],
+  ["not_in_good_standing", ["not in good standing", true, "M0-3.8V.8M0 3.6V3.7"]],
+  ["superseded", ["superseded", false, "M-3 0L0-3 3 0M-3 3.4L0 .4 3 3.4"]],
+  ["outdated", ["outdated", false, "M0-3.4V0L2.6 1.8"]],
+  ["damaged", ["damaged", true, "M1.5-4.2L-2 .4H2L-1.5 4.2"]],
+  ["paused", ["paused", false, "M-1.7-2.8V2.8M1.7-2.8V2.8"]],
+  ["suggested", ["suggested", true, "M-2.2-1.8C-2-4.6 2.6-4.4 2.2-1.6 2-.2 0-.2 0 1.4M0 3.8V3.9"]]
+]);
+const WEAK = new Set(["uses_data", "uses_method", "in_market", "uses_formula"]);
+const FIELDS = new Set(["id", "kind", "label", "text", "at", "market", "state", "status", "evidence", "supports_conclusions", "why_not", "numbers", "source", "by", "start", "end", "relation", "basis", "detail"]);
+
+function clean(value) {
+  // Direction overrides could show an ID or a call in another order than it is.
+  return String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "\ufffd");
+}
+
+function plain(value, depth = 0) {
+  if (value == null || typeof value === "function" || typeof value === "symbol") return "";
+  if (typeof value !== "object") return clean(value);
+  if (depth > 4) return "…";
+  if (Array.isArray(value)) return value.slice(0, 50).map((one) => plain(one, depth + 1)).filter(Boolean).join(", ") + (value.length > 50 ? ", …" : "");
+  return Object.keys(value).slice(0, 50).map((key) => { const text = plain(value[key], depth + 1); return text && words(key) + ": " + text; }).filter(Boolean).join(", ");
+}
+
+function cut(value, max) {
+  const text = String(value);
+  if (text.length <= max) return text;
+  const chars = Array.from(text.slice(0, max * 2 + 2));
+  return chars.length <= max && text.length <= max * 2 + 2 ? text : chars.slice(0, max - 1).join("") + "…";
+}
+
+function words(value) { return clean(value).replace(/_/g, " "); }
+function one(value, max) { return cut(plain(value).replace(/\s+/g, " ").trim(), max); }
+function when(value) { return one(value, 60).replace(/^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:\d\d(\.\d+)?)?(Z|\+00:00)$/, "$1 $2 UTC"); }
+function count(number, single, many) { return number + " " + (number === 1 ? single : many || single + "s"); }
+
+function make(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text != null) element.textContent = text;
+  return element;
+}
+
+function draw(tag, attributes, text) {
+  const element = document.createElementNS(SVG, tag);
+  for (const key in attributes) element.setAttribute(key, attributes[key]);
+  if (text != null) element.textContent = text;
+  return element;
+}
+
+// ---- The answer -------------------------------------------------------------------------------------------------
+
+let world = null;          // what is on the page now
+let ui = null;             // its elements
+const chosen = {kinds: new Set(), states: new Set(), text: "", node: null, edge: null};
+const camera = {k: 1, x: 0, y: 0, touched: false};
+
+function rows(value) {
+  const list = Array.isArray(value) ? value : value && typeof value === "object" ? Object.values(value) : [];
+  return {list: list.slice(0, MAX_READ), more: Math.max(0, list.length - MAX_READ)};
+}
+
+function read(graph) {
+  const found = {nodes: new Map(), edges: new Map(), unread: 0, undrawn: 0};
+  const nodes = rows(graph.nodes), edges = rows(graph.edges);
+  found.unread = nodes.more + edges.more;
+  const add = (id, kind, data) => {
+    const finding = id.startsWith("discovery:"), known = finding && kind === "dataset" ? ["Invented data", "trial", KINDS.get("dataset")[2]] : KINDS.get(kind);
+    const personal = kind === "memory";
+    const state = data.status === "suggested" || data.state === "suggested" ? "suggested" : typeof data.state === "string" && data.state ? data.state : personal ? "active" : "";
+    const seen = STATES.get(state);
+    const node = {id, kind, data, personal, finding, state, gone: kind === "\u0000gone", family: (known || OTHER)[1], icon: (known || OTHER)[2], kindName: known ? known[0] : cut(words(kind), 40) || "Record",
+      stateName: seen ? seen[0] : cut(words(state), 40), open: Boolean(seen && seen[1]), sign: seen ? seen[2] : state ? "M0-3.8V.8M0 3.6V3.7" : "",
+      name: one(data.label, 400) || one(id, 400), edges: [], x: 0, y: 0, w: 0, order: found.nodes.size, shown: true};
+    if (node.gone) { node.stateName = ""; node.sign = ""; node.open = true; }
+    node.find = (node.name + " " + plain(data.text) + " " + id + " " + node.kindName + " " + node.stateName + " " + plain(data.market)).toLowerCase();
+    found.nodes.set(id, node);
+    return node;
+  };
+  nodes.list.forEach((data) => {
+    if (!data || typeof data !== "object" || typeof data.id !== "string" || !data.id || found.nodes.has(data.id)) { found.unread += 1; return; }
+    add(data.id, typeof data.kind === "string" && !data.kind.startsWith("\u0000") ? data.kind : "", data);
+  });
+  found.records = found.nodes.size;
+  edges.list.forEach((data) => {
+    if (!data || typeof data !== "object" || typeof data.id !== "string" || typeof data.start !== "string" || typeof data.end !== "string" || found.edges.has(data.id)) { found.unread += 1; return; }
+    // The other end may be gone or left out. The line stays, and says so.
+    const start = found.nodes.get(data.start) || add(data.start, "\u0000gone", {}), end = found.nodes.get(data.end) || add(data.end, "\u0000gone", {});
+    const relation = one(data.relation, 80), opinion = data.basis === "person" || data.basis === "model";
+    const edge = {id: data.id, data, start, end, relation: words(relation) || "connected to", opinion, waiting: data.state === "suggested" || data.status === "suggested", bend: 0, order: found.edges.size, shown: true};
+    const styles = ["edge"];
+    if (opinion) styles.push("opinion");
+    else if (data.relation === "contradicts") styles.push("contradicts");
+    else if (data.basis === "computed") styles.push("computed");
+    else if (WEAK.has(data.relation)) styles.push("weak");
+    if (edge.waiting) styles.push("waiting");
+    edge.contradicts = !opinion && data.relation === "contradicts";
+    edge.look = styles.join(" ");
+    edge.name = edge.start.name + " " + edge.relation + " " + edge.end.name;
+    edge.find = (edge.name + " " + plain(data.detail) + " " + edge.id).toLowerCase();
+    found.edges.set(edge.id, edge);
+    start.edges.push(edge);
+    if (end !== start) end.edges.push(edge);
+  });
+  // Lines between the same two records are bent apart.
+  const pairs = new Map();
+  found.lines = [...found.edges.values()];
+  found.lines.forEach((edge) => {
+    const key = JSON.stringify([edge.start.id, edge.end.id].sort());
+    if (!pairs.has(key)) pairs.set(key, []);
+    pairs.get(key).push(edge);
+  });
+  pairs.forEach((same) => { if (same.length > 1) same.sort(byId).forEach((edge, at) => { edge.bend = (at - (same.length - 1) / 2) * (edge.start.id < edge.end.id ? 1 : -1); }); });
+  found.all = [...found.nodes.values()];
+  found.drawn = found.all.slice().sort((a, b) => a.gone - b.gone || a.order - b.order).slice(0, MAX_DRAWN);
+  const visible = new Set(found.drawn);
+  found.drawnLines = found.lines.filter((edge) => visible.has(edge.start) && visible.has(edge.end)).slice(0, MAX_LINES);
+  found.undrawn = found.all.length - found.drawn.length + found.lines.length - found.drawnLines.length;
+  return found;
+}
+
+function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
+
+// ---- Layout: the same records give the same picture ------------------------------------------------------------
+
+const GAP = 96;
+
+function relax(nodes, lines, fixed, steps, wide) {
+  const total = nodes.length, vx = new Float64Array(total), vy = new Float64Array(total), x = new Float64Array(total), y = new Float64Array(total);
+  const place = new Map(nodes.map((node, at) => [node, at])), still = nodes.map((node) => fixed.has(node));
+  nodes.forEach((node, at) => { x[at] = node.x; y[at] = node.y; });
+  const degree = new Float64Array(total), links = [];
+  lines.forEach((edge) => {
+    const a = place.get(edge.start), b = place.get(edge.end);
+    if (a === undefined || b === undefined || a === b) return;
+    degree[a] += 1; degree[b] += 1; links.push([a, b]);
+  });
+  for (let step = 0; step < steps; step += 1) {
+    const heat = Math.pow(0.004, step / steps);
+    for (const [a, b] of links) {
+      const dx = x[b] - x[a] + vx[b] - vx[a], dy = y[b] - y[a] + vy[b] - vy[a], far = Math.sqrt(dx * dx + dy * dy) || 1;
+      const pull = (far - GAP - 5 * Math.sqrt(Math.min(degree[a], degree[b]))) / far * heat / Math.min(degree[a], degree[b]), share = degree[a] / (degree[a] + degree[b]);
+      vx[b] -= dx * pull * share; vy[b] -= dy * pull * share; vx[a] += dx * pull * (1 - share); vy[a] += dy * pull * (1 - share);
+    }
+    for (let a = 0; a < total; a += 1) {
+      for (let b = a + 1; b < total; b += 1) {
+        const dx = x[b] - x[a], dy = y[b] - y[a], far = Math.max(dx * dx + dy * dy, 60);
+        const push = 900 * heat / far + (far < 5200 ? 0.12 * (72 / Math.sqrt(far) - 1) : 0);
+        vx[a] -= dx * push; vy[a] -= dy * push; vx[b] += dx * push; vy[b] += dy * push;
+      }
+    }
+    for (let a = 0; a < total; a += 1) {
+      if (still[a]) { vx[a] = 0; vy[a] = 0; continue; }
+      if (!fixed.size) { vx[a] -= x[a] * 0.035 * heat; vy[a] -= y[a] * 0.035 * heat * wide; }
+      vx[a] *= 0.6; vy[a] *= 0.6; x[a] += vx[a]; y[a] += vy[a];
+    }
+  }
+  nodes.forEach((node, at) => { if (!still[at]) { node.x = x[at]; node.y = y[at]; } });
+}
+
+function box(nodes) {
+  const found = {left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity};
+  nodes.forEach((node) => { found.left = Math.min(found.left, node.x); found.right = Math.max(found.right, node.x); found.top = Math.min(found.top, node.y); found.bottom = Math.max(found.bottom, node.y); });
+  return found;
+}
+
+function groupsOf(nodes) {
+  const inside = new Set(nodes), seen = new Set(), groups = [];
+  nodes.slice().sort((a, b) => b.edges.length - a.edges.length || byId(a, b)).forEach((first) => {
+    if (seen.has(first)) return;
+    const group = [first];
+    seen.add(first);
+    for (let at = 0; at < group.length; at += 1) {
+      const next = [];
+      group[at].edges.forEach((edge) => { const other = edge.start === group[at] ? edge.end : edge.start; if (inside.has(other) && !seen.has(other)) { seen.add(other); next.push(other); } });
+      group.push(...next.sort(byId));
+    }
+    groups.push(group);
+  });
+  return groups;
+}
+
+function arrange(nodes, lines, aspect, keep) {
+  const fresh = nodes.filter((node) => !keep.has(node)), ordered = lines.slice().sort(byId);
+  const kept = nodes.filter((node) => keep.has(node)).sort(byId);
+  const steps = nodes.length > 250 ? 140 : nodes.length > 90 ? 220 : 360;
+  const apart = [], joined = [];
+  groupsOf(fresh).forEach((group) => (group.some((node) => node.edges.some((edge) => keep.has(edge.start) || keep.has(edge.end))) ? joined : apart).push(group));
+  // New records next to records that stay: only the new ones move.
+  if (joined.length) {
+    const moving = joined.flat(), placed = new Set(kept);
+    moving.forEach((node, at) => {
+      const near = node.edges.map((edge) => edge.start === node ? edge.end : edge.start).filter((other) => placed.has(other) && other !== node);
+      const angle = at * 2.399963, middle = near.length ? near : kept;
+      node.x = middle.reduce((sum, other) => sum + other.x, 0) / middle.length + Math.cos(angle) * GAP;
+      node.y = middle.reduce((sum, other) => sum + other.y, 0) / middle.length + Math.sin(angle) * GAP;
+      placed.add(node);
+    });
+    relax(kept.concat(moving.sort(byId)), ordered, new Set(kept), 160, 1);
+  }
+  const boxes = apart.map((group) => {
+    group.forEach((node, at) => { const far = GAP * 0.62 * Math.sqrt(at), angle = at * 2.399963; node.x = far * Math.cos(angle); node.y = far * Math.sin(angle); });
+    if (group.length > 1) relax(group, ordered, new Set(), steps, Math.max(0.7, Math.min(2.2, aspect)));
+    const edge = box(group);
+    return {group, edge, width: edge.right - edge.left + 124, height: edge.bottom - edge.top + 92};
+  }).sort((a, b) => b.height - a.height || b.width - a.width || byId(a.group[0], b.group[0]));
+  const area = boxes.reduce((sum, one) => sum + one.width * one.height, 0);
+  const width = Math.max(Math.sqrt(area * aspect) * 1.08, ...boxes.slice(0, 1).map((one) => one.width));
+  const above = kept.length ? box(kept.concat(joined.flat())) : null;
+  let left = 0, top = 0, tall = 0;
+  boxes.forEach((one) => {
+    if (left && left + one.width > width) { left = 0; top += tall; tall = 0; }
+    const dx = left - one.edge.left + 62 + (above ? above.left - 62 : 0), dy = top - one.edge.top + 46 + (above ? above.bottom + 46 : 0);
+    one.group.forEach((node) => { node.x += dx; node.y += dy; });
+    left += one.width; tall = Math.max(tall, one.height);
+  });
+  if (kept.length) return;
+  // Use the room that the window has.
+  const edge = box(nodes), wide = edge.right - edge.left, high = edge.bottom - edge.top;
+  if (nodes.length < 5 || wide < 1 || high < 1) return;
+  const stretch = Math.sqrt(Math.max(0.6, Math.min(1.9, aspect * high / wide)));
+  nodes.forEach((node) => { node.x *= stretch; node.y /= stretch; });
+}
+
+// ---- Drawing ---------------------------------------------------------------------------------------------------
+
+function glyph(node) {
+  const group = draw("g", {});
+  group.append(draw("path", {class: "body", d: SHAPES[node.family]}), draw("path", {class: "icon", d: node.icon}));
+  if (node.state === "withdrawn") group.append(draw("path", {class: "slash", d: "M-15 15L15-15"}));
+  if (node.sign) {
+    const flag = draw("g", {class: "flag", transform: "translate(13 -13)"});
+    flag.append(draw("circle", {class: "badge", r: 7.2}), draw("path", {class: "sign", d: node.sign}));
+    group.append(flag);
+  }
+  return group;
+}
+
+function nodeClass(node) { return "f-" + node.family + (node.open ? " open" : "") + (node.state === "suggested" ? " suggested" : ""); }
+
+function picture(node) {
+  const image = draw("svg", {viewBox: "-22 -22 44 44", "aria-hidden": "true"});
+  const group = glyph(node);
+  group.setAttribute("class", nodeClass(node));
+  image.append(group);
+  return image;
+}
+
+function caption(node) {
+  if (node.gone) return "not in this answer";
+  if (node.personal) return node.state === "suggested" ? "suggested note" : node.state === "active" || node.state === "current" ? "personal note" : "personal, " + node.stateName;
+  return node.state && node.state !== "current" && node.state !== "active" ? node.stateName : "";
+}
+
+function spoken(node) {
+  return cut(node.kindName + ": " + node.name, 200) + (node.stateName ? ", " + node.stateName : "") + ", " + count(node.edges.length, "connection");
+}
+
+const pen = document.createElement("canvas").getContext("2d");
+function widthOf(text, size) {
+  if (!pen) return text.length * size * 0.55;
+  pen.font = "600 " + size + 'px "Segoe UI", "Helvetica Neue", sans-serif';
+  return pen.measureText(text).width;
+}
+
+function fitted(text, size, room) {
+  let short = cut(text, 40), wide = widthOf(short, size);
+  while (wide > room && short.length > 2) { short = cut(text, Math.max(2, Math.min(Array.from(short).length - 1, Math.floor(Array.from(short).length * room / wide)))); wide = widthOf(short, size); if (short.length <= 2) break; }
+  return [short, wide];
+}
+
+function buildScene() {
+  const {scene} = ui;
+  ui.svg.classList.toggle("dense", world.drawnLines.length > 250);
+  const room = ui.width < 620 ? 96 : 150;
+  ui.lines = new Map(); ui.nodes = new Map(); ui.labels = new Map(); ui.lineLabels = new Map();
+  const lineLayer = draw("g", {"aria-hidden": "true"}), nodeLayer = draw("g", {}), labelLayer = draw("g", {"aria-hidden": "true"});
+  world.drawnLines.slice().sort((a, b) => a.contradicts - b.contradicts || a.opinion - b.opinion || byId(a, b)).forEach((edge) => {
+    const line = draw("path", {class: edge.look});
+    lineLayer.append(line);
+    ui.lines.set(edge, line);
+    const label = edge.contradicts ? draw("text", {class: "label not-equal"}, "≠") : null;
+    if (label) labelLayer.append(label);
+    const [short, wide] = fitted(edge.relation + (edge.waiting ? "?" : ""), 10.5, 130);
+    const name = draw("text", {class: "label on-line" + (edge.contradicts ? " contradicts" : ""), visibility: "hidden"}, short);
+    labelLayer.append(name);
+    ui.lineLabels.set(edge, {sign: label, name, wide: wide + 6});
+  });
+  world.drawn.forEach((node, at) => {
+    const group = glyph(node);
+    group.setAttribute("class", "node " + nodeClass(node));
+    group.setAttribute("role", "button");
+    group.setAttribute("tabindex", "-1");
+    group.setAttribute("aria-label", spoken(node));
+    group.prepend(draw("title", {}, cut(node.name, 300)));
+    group.insertBefore(draw("circle", {class: "ring", r: 21}), group.querySelector(".body"));
+    group.insertBefore(draw("circle", {r: 20, fill: "transparent"}), group.querySelector(".body"));
+    group.dataset.n = at;
+    nodeLayer.append(group);
+    ui.nodes.set(node, group);
+    const [short, wide] = fitted(node.name, 12, room), word = caption(node), [small, smallWide] = fitted(word, 10.5, room);
+    const label = draw("g", {visibility: "hidden"}), text = draw("text", {class: "label" + (node.kind === "idea" ? " strong" : "")});
+    text.append(draw("tspan", {x: 0}, short));
+    if (word) text.append(draw("tspan", {x: 0, dy: 12, class: "word"}, small));
+    label.append(text);
+    if (node.state === "withdrawn") label.append(draw("path", {class: "strike", d: "M" + (-wide / 2).toFixed(1) + " -4H" + (wide / 2).toFixed(1)}));
+    labelLayer.append(label);
+    ui.labels.set(node, {label, wide: Math.max(wide, smallWide) + 6, tall: word ? 28 : 16});
+  });
+  scene.replaceChildren(lineLayer, nodeLayer, labelLayer);
+  ui.home = world.drawn.find((node) => !node.gone) || null;
+}
+
+function size() { return Math.max(0.3, Math.min(1.15, camera.k * world.room / 42)); }
+
+function roomBetween(nodes) {
+  // The usual distance to the nearest other record: in a sparse picture the signs may stay large when it is zoomed out.
+  const near = nodes.map((node) => nodes.reduce((least, other) => other === node ? least : Math.min(least, Math.hypot(node.x - other.x, node.y - other.y)), 120)).sort((a, b) => a - b);
+  return Math.max(30, near[Math.floor(near.length / 3)] || 120);
+}
+
+function placeLine(edge) {
+  const {start, end} = edge, k = camera.k, s = size(), line = ui.lines.get(edge), texts = ui.lineLabels.get(edge);
+  const ax = start.x * k, ay = start.y * k, bx = end.x * k, by = end.y * k;
+  let mx, my, d;
+  if (start === end) {
+    mx = ax; my = ay - 44 * s;
+    d = "M" + (ax - 9 * s).toFixed(1) + " " + (ay - 14 * s).toFixed(1) + "C" + (ax - 34 * s).toFixed(1) + " " + (ay - 54 * s).toFixed(1) + " " + (ax + 34 * s).toFixed(1) + " " + (ay - 54 * s).toFixed(1) + " " + (ax + 9 * s).toFixed(1) + " " + (ay - 14 * s).toFixed(1);
+  } else {
+    const dx = bx - ax, dy = by - ay, far = Math.sqrt(dx * dx + dy * dy) || 1, off = edge.bend * 34 * s;
+    const cx = (ax + bx) / 2 - dy / far * off * 2, cy = (ay + by) / 2 + dx / far * off * 2;
+    const from = Math.hypot(cx - ax, cy - ay) || 1, to = Math.hypot(cx - bx, cy - by) || 1, r1 = Math.min(18 * s, far / 3), r2 = Math.min(20 * s, far / 3);
+    const x1 = ax + (cx - ax) / from * r1, y1 = ay + (cy - ay) / from * r1, x2 = bx + (cx - bx) / to * r2, y2 = by + (cy - by) / to * r2;
+    mx = (x1 + 2 * cx + x2) / 4; my = (y1 + 2 * cy + y2) / 4;
+    d = "M" + x1.toFixed(1) + " " + y1.toFixed(1) + (edge.bend ? "Q" + cx.toFixed(1) + " " + cy.toFixed(1) + " " : "L") + x2.toFixed(1) + " " + y2.toFixed(1);
+    if (s > 0.55) {
+      const ux = (x2 - cx) / to, uy = (y2 - cy) / to, a = 6 * s, w = 3.4 * s;
+      edge.tip = [x2, y2, ux * a, uy * a, uy * w, ux * w];
+    } else edge.tip = null;
+  }
+  edge.mx = mx; edge.my = my;
+  line.setAttribute("d", d);
+  if (texts.sign) { texts.sign.setAttribute("x", mx.toFixed(1)); texts.sign.setAttribute("y", (my + 6).toFixed(1)); }
+}
+
+function placeNode(node) {
+  ui.nodes.get(node).setAttribute("transform", "translate(" + (node.x * camera.k).toFixed(1) + " " + (node.y * camera.k).toFixed(1) + ") scale(" + size().toFixed(3) + ")");
+}
+
+function placeTips() {
+  // One path for the arrow heads of all lines that are shown and not faded.
+  let d = "";
+  world.drawnLines.forEach((edge) => {
+    if (!edge.shown || edge.faded || !edge.tip) return;
+    const [x, y, ax, ay, wx, wy] = edge.tip;
+    d += "M" + x.toFixed(1) + " " + y.toFixed(1) + "L" + (x - ax + wx).toFixed(1) + " " + (y - ay - wy).toFixed(1) + "L" + (x - ax - wx).toFixed(1) + " " + (y - ay + wy).toFixed(1) + "Z";
+  });
+  ui.tips.setAttribute("d", d);
+}
+
+function placeLabels() {
+  const k = camera.k, s = size(), taken = [];
+  // As long as nobody has moved the picture, no name is cut off at its border.
+  const inside = (one) => camera.touched || one[0] + camera.x > 2 && one[2] + camera.x < ui.width - 2 && one[1] + camera.y > 2 && one[3] + camera.y < ui.height - 2;
+  const free = (one, blocked = taken) => { for (const other of blocked) if (one[0] < other[2] && one[2] > other[0] && one[1] < other[3] && one[3] > other[1]) return false; return true; };
+  const shown = world.drawn.filter((node) => node.shown), near = new Set();
+  if (chosen.node) chosen.node.edges.forEach((edge) => { near.add(edge.start); near.add(edge.end); });
+  if (chosen.edge) { near.add(chosen.edge.start); near.add(chosen.edge.end); }
+  const rank = (node) => node === chosen.node || node === ui.focused ? 0 : near.has(node) ? 1 : node.faded ? 9 : node.kind === "idea" ? 2 : node.gone ? 5 : node.state === "current" ? 4 : 3;
+  const signs = shown.map((node) => [node.x * k - 13 * s, node.y * k - 13 * s, node.x * k + 13 * s, node.y * k + 13 * s]), dense = shown.length > 60;
+  if (!dense) taken.push(...signs);
+  world.drawnLines.forEach((edge) => { if (edge.contradicts && edge.shown && !edge.faded) taken.push([edge.mx - 7, edge.my - 8, edge.mx + 7, edge.my + 8]); });
+  shown.map((node) => [rank(node), node]).sort((a, b) => a[0] - b[0] || b[1].edges.length - a[1].edges.length || byId(a[1], b[1])).forEach(([place, node]) => {
+    const {label, wide, tall} = ui.labels.get(node), x = node.x * k, y = node.y * k;
+    // Below, above, beside or at a corner of the record, where there is room. In a crowd the name of an idea may cover signs, but not another name.
+    const right = x + wide / 2, left = x - wide / 2, low = y + 13 * s, high = y - 18 * s - tall;
+    const spots = [[x, y + 17 * s], [x, high - 2 * s], [right + 22 * s, y - tall / 2], [left - 17 * s, y - tall / 2], [right + 8 * s, low], [left - 8 * s, low], [right + 14 * s, high], [left - 8 * s, high]].map(([cx, top]) => [cx - wide / 2, top, cx + wide / 2, top + tall]);
+    const mine = place === 9 ? null : spots.find((spot) => inside(spot) && free(spot) && (!dense || place < 3 || free(spot, signs))) || (place === 0 ? spots[0] : null), visible = Boolean(mine);
+    if (visible) { taken.push(mine); label.setAttribute("transform", "translate(" + ((mine[0] + mine[2]) / 2).toFixed(1) + " " + (mine[1] + 12).toFixed(1) + ")"); }
+    label.setAttribute("visibility", visible ? "visible" : "hidden");
+  });
+  world.drawn.forEach((node) => { if (!node.shown) ui.labels.get(node).label.setAttribute("visibility", "hidden"); });
+  if (dense) taken.push(...signs);
+  const few = world.drawnLines.filter((edge) => edge.shown).length <= 40;
+  world.drawnLines.forEach((edge) => {
+    const {name, sign, wide} = ui.lineLabels.get(edge), touched = edge === chosen.edge || chosen.node && (edge.start === chosen.node || edge.end === chosen.node);
+    if (sign) sign.setAttribute("visibility", edge.shown && !edge.faded ? "visible" : "hidden");
+    const y = edge.my + (sign ? 17 : 4), mine = [edge.mx - wide / 2, y - 10, edge.mx + wide / 2, y + 3];
+    const visible = edge.shown && !edge.faded && (edge === chosen.edge || (touched || few && !chosen.node && !chosen.edge) && free(mine));
+    if (visible) { taken.push(mine); name.setAttribute("x", edge.mx.toFixed(1)); name.setAttribute("y", y.toFixed(1)); }
+    name.setAttribute("visibility", visible ? "visible" : "hidden");
+  });
+}
+
+function placeAll() {
+  ui.svg.classList.toggle("far", size() < 0.5);
+  world.drawnLines.forEach(placeLine);
+  world.drawn.forEach(placeNode);
+  placeTips(); placeLabels(); placeCamera();
+}
+
+function placeCamera() { ui.moved.setAttribute("transform", "translate(" + camera.x.toFixed(1) + " " + camera.y.toFixed(1) + ")"); }
+
+let waiting = 0, due = new Set();
+function later(what) {
+  due.add(what);
+  if (waiting) return;
+  waiting = requestAnimationFrame(() => {
+    waiting = 0;
+    const now = due;
+    due = new Set();
+    if (!ui || !ui.svg) return;
+    if (now.has(placeAll)) placeAll(); else now.forEach((one) => one());
+  });
+}
+
+function fit() {
+  const nodes = world.drawn.filter((node) => node.shown);
+  if (!nodes.length) return;
+  world.room = roomBetween(world.drawn);
+  const edge = box(nodes), side = ui.width < 620 ? 46 : 80;
+  const k = Math.min((ui.width - 2 * side) / Math.max(1, edge.right - edge.left), (ui.height - 96) / Math.max(1, edge.bottom - edge.top), 1.3);
+  camera.k = Math.max(0.08, k);
+  camera.x = ui.width / 2 - (edge.left + edge.right) / 2 * camera.k;
+  camera.y = ui.height / 2 - 8 - (edge.top + edge.bottom) / 2 * camera.k;
+  camera.touched = false;
+}
+
+function zoom(factor, x = ui.width / 2, y = ui.height / 2) {
+  const k = Math.max(0.08, Math.min(5, camera.k * factor)), real = k / camera.k;
+  camera.x = x - (x - camera.x) * real; camera.y = y - (y - camera.y) * real; camera.k = k; camera.touched = true;
+  later(placeAll);
+}
+
+function bring(node) {
+  const x = node.x * camera.k + camera.x, y = node.y * camera.k + camera.y, side = 50;
+  const dx = x < side ? side - x : x > ui.width - side ? ui.width - side - x : 0, dy = y < side ? side - y : y > ui.height - side ? ui.height - side - y : 0;
+  if (!dx && !dy) return;
+  camera.x += dx; camera.y += dy; camera.touched = true;
+  later(placeCamera);
+}
+
+// ---- Selection, search and filters -----------------------------------------------------------------------------
+
+function stateKey(node) { return node.state || "\u0000none"; }
+
+function refresh() {
+  const text = chosen.text.trim().toLowerCase(), hits = [], lineHits = [];
+  world.all.forEach((node) => {
+    node.shown = node.gone ? false : (!chosen.kinds.size || chosen.kinds.has(node.kind)) && (!chosen.states.size || chosen.states.has(stateKey(node)));
+    node.hit = node.shown && (!text || node.find.includes(text));
+    if (node.hit) hits.push(node);
+  });
+  const filtered = chosen.kinds.size || chosen.states.size;
+  world.all.forEach((node) => { if (node.gone) node.shown = !filtered || node.edges.some((edge) => (edge.start === node ? edge.end : edge.start).shown); });
+  world.lines.forEach((edge) => { edge.shown = edge.start.shown && edge.end.shown && !(edge.start.gone && edge.end.gone && filtered); edge.hit = edge.shown && (!text || edge.find.includes(text)); if (edge.hit) lineHits.push(edge); });
+  if (chosen.node && !chosen.node.shown) chosen.node = null;
+  if (chosen.edge && !chosen.edge.shown) chosen.edge = null;
+  const near = new Set();
+  if (chosen.node) { near.add(chosen.node); chosen.node.edges.forEach((edge) => { near.add(edge.start); near.add(edge.end); }); }
+  if (chosen.edge) { near.add(chosen.edge.start); near.add(chosen.edge.end); }
+  world.drawn.forEach((node) => {
+    const group = ui.nodes.get(node);
+    node.faded = near.size ? !near.has(node) : Boolean(text) && !node.hit;
+    group.classList.toggle("dim", node.faded);
+    group.classList.toggle("picked", node === chosen.node);
+    group.setAttribute("display", node.shown ? "inline" : "none");
+    group.setAttribute("aria-pressed", node === chosen.node ? "true" : "false");
+  });
+  world.drawnLines.forEach((edge) => {
+    const line = ui.lines.get(edge), mine = edge === chosen.edge || Boolean(chosen.node) && (edge.start === chosen.node || edge.end === chosen.node);
+    edge.faded = near.size ? !mine : Boolean(text) && !edge.hit;
+    line.classList.toggle("dim", edge.faded);
+    line.classList.toggle("near", mine);
+    line.classList.toggle("picked", edge === chosen.edge);
+    line.setAttribute("display", edge.shown ? "inline" : "none");
+  });
+  ui.rows.forEach((row, record) => { row.parentNode.hidden = !record.hit; if (record === chosen.node || record === chosen.edge) row.setAttribute("aria-current", "true"); else row.removeAttribute("aria-current"); });
+  const notes = world.notes, records = world.records - notes, findings = world.findings, lines = world.lines.length;
+  const noteHits = hits.filter((node) => node.kind === "memory").length, recordHits = hits.length - noteHits;
+  const part = (some, all) => some === all ? String(all) : some + " of " + all;
+  ui.recordTitle.textContent = findings ? "Records, notes and findings from invented data as text (" + part(hits.length, world.records) + ")" : notes ? "Records and notes as text (records: " + part(recordHits, records) + ", notes: " + part(noteHits, notes) + ")" : "Records as text (" + part(recordHits, records) + ")";
+  ui.lineTitle.textContent = "Connections as text (" + (lineHits.length === lines ? lines : lineHits.length + " of " + lines) + ")";
+  const findingHits = hits.filter((node) => node.finding).length;
+  ui.found.textContent = text || filtered ? count(recordHits - findingHits, "record") + (findingHits ? ", " + count(findingHits, "finding") + " from invented data" : "") + (noteHits ? ", " + count(noteHits, "note") : "") + " and " + count(lineHits.length, "connection") + (text ? " found" : " shown") : "";
+  ui.none.hidden = world.drawn.some((node) => node.shown);
+  ui.clear.hidden = !filtered && !text;
+  ui.hits = hits;
+  if (!ui.home || !ui.home.shown) ui.home = world.drawn.find((node) => node.shown) || null;
+  roving(chosen.node && ui.nodes.has(chosen.node) ? chosen.node : ui.home);
+  placeTips(); placeLabels(); details();
+}
+
+function roving(node) {
+  if (ui.stop) ui.nodes.get(ui.stop).setAttribute("tabindex", "-1");
+  ui.stop = node && ui.nodes.has(node) ? node : null;
+  if (ui.stop) ui.nodes.get(ui.stop).setAttribute("tabindex", "0");
+}
+
+function pick(record, isEdge) {
+  chosen.node = isEdge ? null : record; chosen.edge = isEdge ? record : null;
+  refresh();
+  const target = isEdge ? record && record.start : record;
+  if (target && ui.nodes.has(target)) bring(target);
+  ui.panel.scrollTop = 0;
+}
+
+function tagFor(node) {
+  const tag = make("span", "tag");
+  tag.append(picture(node), make("span", "", node.kindName + (node.stateName ? ", " + node.stateName : "")));
+  return tag;
+}
+
+function line(list, term, value) {
+  const text = cut(plain(value), 2000);
+  if (text) list.append(make("dt", "", term), make("dd", "", text));
+}
+
+function call(panel, source) {
+  if (!source || typeof source !== "object" || typeof source.tool !== "string") return;
+  let text;
+  try { text = clean(source.tool) + " " + clean(JSON.stringify(source.arguments == null ? {} : source.arguments, null, 1).replace(/\n\s*/g, " ")); } catch (error) { text = ""; }
+  panel.append(make("h3", "", "The call that opens the original record"), make("code", "", !text ? "The call cannot be shown." : text.length > 4000 ? "The call is too long to show." : text));
+}
+
+function others(panel, node) {
+  panel.append(make("h3", "", count(node.edges.length, "connection") + " in this answer"));
+  const list = make("ul");
+  node.edges.slice(0, 60).forEach((edge) => {
+    const away = edge.start === node, other = away ? edge.end : edge.start, item = make("li"), button = make("button", "row");
+    button.type = "button";
+    button.append(make("span", "rel", (away ? edge.relation + " → " : "← " + edge.relation + ": ")), make("span", other.state === "withdrawn" ? "struck" : "", cut(other.name, 120)));
+    const word = [edge.opinion ? basisWord(edge) : "", caption(other)].filter(Boolean).join(", ");
+    if (word) button.append(make("small", "", word));
+    button.addEventListener("click", () => pick(edge, true));
+    item.append(button);
+    list.append(item);
+  });
+  panel.append(list);
+  if (node.edges.length > 60) panel.append(make("p", "small muted", "The first 60 are listed here. The list below has all of them."));
+}
+
+function basisWord(edge) {
+  const own = edge.data.source && edge.data.source.tool === "jarvis_list_memory";
+  if (!own && (edge.start.finding || edge.end.finding)) return edge.opinion ? "opinion in a search in invented data" : "from a search in invented data, not checked by Jarvis";
+  return {record: "written by Jarvis at the time", computed: "worked out now", person: "opinion of a person, not evidence", model: "opinion of a model, not evidence"}[edge.data.basis === "record" || edge.data.basis === "computed" || edge.opinion ? edge.data.basis : ""] || one(edge.data.basis, 60);
+}
+
+function rest(list, data) { Object.keys(data).slice(0, 40).forEach((key) => { if (!FIELDS.has(key)) line(list, cut(words(key), 60), data[key]); }); }
+
+function details() {
+  const panel = ui.panel, node = chosen.node, edge = chosen.edge, list = make("dl");
+  if (ui.shownIn === (node || edge || "none")) return;
+  ui.shownIn = node || edge || "none";
+  panel.replaceChildren();
+  if (!node && !edge) {
+    panel.append(make("h2", "", "Details"), make("p", "small muted", "Select a record or a line to see what it says, how far it can be relied on, and how to open the original."));
+    panel.append(make("h3", "", "In the graph"), make("p", "small muted", "Drag to move the picture or a record. Click the graph first, then scroll to zoom, or use + and −. With the keyboard: arrows go to the next record, Enter selects, Escape clears, Shift with an arrow moves a record."));
+    return;
+  }
+  const close = make("button", "plain small", "Clear selection");
+  close.type = "button";
+  close.addEventListener("click", () => { pick(null); if (ui.stop) ui.nodes.get(ui.stop).focus(); });
+  if (edge) {
+    const data = edge.data;
+    panel.append(make("p", "small muted", edge.opinion ? "Personal connection" : "Connection"), make("h2", "", edge.relation));
+    [["From", edge.start], ["To", edge.end]].forEach(([word, end]) => {
+      const button = make("button", "row");
+      button.type = "button";
+      button.append(make("span", "rel", word + " "), make("span", end.state === "withdrawn" ? "struck" : "", cut(end.name, 200)), make("small", "", end.kindName + (end.stateName ? ", " + end.stateName : "")));
+      button.addEventListener("click", () => pick(end));
+      panel.append(button);
+    });
+    if (edge.opinion) panel.append(make("p", "warn", "This connection is an opinion. It changes nothing about the evidence" + (edge.waiting ? ", and it still waits for a decision of the person." : ".")));
+    line(list, "Detail", data.detail); line(list, "Basis", basisWord(edge)); line(list, "State", words(plain(data.state || data.status))); line(list, "Date", when(data.at)); line(list, "By", data.by);
+    rest(list, data); line(list, "ID", edge.id);
+    panel.append(list); call(panel, data.source); panel.append(close);
+    return;
+  }
+  const data = node.data;
+  panel.append(tagFor(node), make("h2", "", node.name));
+  if (node.gone) panel.append(make("p", "warn", "Only a connection to this record is in the answer. The record itself was left out, or it is gone."));
+  const text = plain(data.text);
+  if (text && text !== node.name) panel.append(make("p", "text", cut(text, 4000)));
+  if (node.state === "suggested") panel.append(make("p", "warn", "A suggestion that nobody has confirmed yet."));
+  if (node.personal) panel.append(make("p", "warn", "A personal note. It is no evidence and no permission."));
+  else if (!node.gone && data.supports_conclusions !== true) panel.append(make("p", "warn", "Cannot support a conclusion" + (one(data.why_not, 600) ? ": " + one(data.why_not, 600) : ".")));
+  else if (!node.gone) line(list, "Conclusions", "May support one");
+  line(list, "Evidence", words(plain(data.evidence))); line(list, "Market", data.market); line(list, "Date", when(data.at)); line(list, "By", data.by);
+  if (Array.isArray(data.numbers)) data.numbers.slice(0, 40).forEach((number) => { if (number && typeof number === "object") line(list, cut(words(plain(number.name)), 80) || "Number", (plain(number.value) || "none") + (number.unit ? " " + words(plain(number.unit)) : "")); });
+  rest(list, data); line(list, "ID", node.id);
+  panel.append(list); call(panel, data.source); others(panel, node); panel.append(close);
+}
+
+// ---- The page --------------------------------------------------------------------------------------------------
+
+function chips(group, title, entries, set) {
+  group.append(make("span", "", title));
+  entries.forEach(([key, sample, total]) => {
+    const button = make("button", "chip");
+    button.type = "button";
+    button.setAttribute("aria-pressed", set.has(key) ? "true" : "false");
+    button.append(picture(sample), make("span", "", sample.word + " " + total));
+    button.addEventListener("click", () => {
+      if (set.has(key)) set.delete(key); else set.add(key);
+      button.setAttribute("aria-pressed", set.has(key) ? "true" : "false");
+      refresh();
+      if (!camera.touched) { fit(); placeAll(); }
+    });
+    group.append(button);
+  });
+}
+
+function tally(key) {
+  const found = new Map();
+  world.all.forEach((node) => { if (!node.gone) { const name = key(node); if (!found.has(name)) found.set(name, [node, 0]); found.get(name)[1] += 1; } });
+  return found;
+}
+
+function filters() {
+  ui.filterBox.replaceChildren(make("summary", "", "Filters and signs"));
+  const kinds = tally((node) => node.kind), states = tally(stateKey), first = [...KINDS.keys()], second = [...STATES.keys()];
+  const order = (known) => (a, b) => (known.indexOf(a[0]) + 1 || 99) - (known.indexOf(b[0]) + 1 || 99);
+  [[chosen.kinds, kinds], [chosen.states, states]].forEach(([set, now]) => set.forEach((key) => { if (!now.has(key)) set.delete(key); }));
+  const one = make("div", "group"), two = make("div", "group");
+  one.setAttribute("role", "group"); one.setAttribute("aria-label", "Show only these kinds");
+  two.setAttribute("role", "group"); two.setAttribute("aria-label", "Show only these states");
+  chips(one, "Kind", [...kinds].sort(order(first)).map(([key, [node, total]]) => [key, {family: node.family, icon: node.icon, sign: "", state: "", open: false, word: node.kindName}, total]), chosen.kinds);
+  chips(two, "State", [...states].sort(order(second)).map(([key, [node, total]]) => [key, {family: "trial", icon: "", sign: node.sign, state: node.state, open: node.open, word: node.stateName || "no state"}, total]), chosen.states);
+  ui.filterBox.append(one, two);
+}
+
+function legend() {
+  const kinds = [["contradicts", "edge contradicts", "contradicts", (edge) => edge.contradicts], ["", "edge", "recorded", (edge) => !edge.opinion && !edge.contradicts && edge.data.basis !== "computed"],
+    ["", "edge computed", "worked out now", (edge) => !edge.opinion && !edge.contradicts && edge.data.basis === "computed"], ["", "edge opinion", "opinion, not evidence", (edge) => edge.opinion && !edge.waiting],
+    ["", "edge opinion waiting", "suggested connection", (edge) => edge.opinion && edge.waiting]];
+  kinds.forEach(([sign, style, word, fits]) => {
+    if (!world.lines.some(fits)) return;
+    const item = make("span"), image = draw("svg", {viewBox: "0 0 30 10", "aria-hidden": "true"});
+    image.append(draw("path", {class: style, d: "M1 5H29"}));
+    if (sign) image.append(draw("text", {class: "label not-equal", x: 15, y: 11}, "≠"));
+    item.append(image, make("span", "", word));
+    ui.legend.append(item);
+  });
+  ui.legend.hidden = !ui.legend.childNodes.length;
+}
+
+function textRow(record, title, struck, meta, isEdge) {
+  const item = make("li"), button = make("button", "row");
+  button.type = "button";
+  button.append(make("span", struck ? "struck" : "", title), make("small", "", meta));
+  button.addEventListener("click", () => pick(record, isEdge));
+  item.append(button);
+  ui.rows.set(record, button);
+  return item;
+}
+
+function lists() {
+  const records = make("ul"), lines = make("ul");
+  world.all.forEach((node) => { if (!node.gone) records.append(textRow(node, node.name, node.state === "withdrawn", [node.kindName, node.stateName, when(node.data.at), one(node.id, 400)].filter(Boolean).join(" · "), false)); });
+  world.lines.forEach((edge) => lines.append(textRow(edge, cut(edge.start.name, 160) + " — " + edge.relation + " → " + cut(edge.end.name, 160), false,
+    [edge.opinion ? (edge.waiting ? "suggested " : "") + basisWord(edge) : basisWord(edge), edge.data.state && edge.data.state !== "current" && !edge.waiting ? words(one(edge.data.state, 60)) : "", edge.start.gone || edge.end.gone ? "one end is not in this answer" : "", when(edge.data.at)].filter(Boolean).join(" · "), true)));
+  [[ui.recordTitle, records], [ui.lineTitle, lines]].forEach(([title, list]) => {
+    const panel = make("section", "panel"), scroll = make("div", "scroll");
+    scroll.append(list);
+    panel.append(title, scroll);
+    ui.lists.append(panel);
+  });
+}
+
+function banner(text, bad) { const element = make("p", "banner" + (bad ? " bad" : ""), text); root.append(element); return element; }
+
+function status(kind, title, detail) {
+  // Also clears the page: after an error, a cancelled call or the end, no earlier record stays in sight.
+  world = null; ui = null;
+  root.replaceChildren(make("h1", "", "Research graph"));
+  const element = make("p", kind === "waiting" ? "muted" : "banner" + (kind === "error" ? " bad" : ""), title);
+  element.id = "host-status";
+  element.setAttribute("role", "status");
+  element.setAttribute("aria-live", "polite");
+  element.dataset.hostStatus = kind;
+  root.append(element);
+  if (detail) root.append(make("p", "small muted", cut(clean(detail), 2000)));
+  document.documentElement.dataset.viewState = kind;
+  notifySize();
+}
+
+function stageHeight() {
+  const few = world.drawn.length <= 6;
+  return ui.width < 620 ? (few ? 330 : 430) : few ? 400 : 580;
+}
+
+function measure() {
+  ui.width = Math.max(240, ui.stage.clientWidth || 800);
+  ui.height = stageHeight();
+  ui.svg.setAttribute("height", ui.height);
+}
+
+function show(answer) {
+  const graph = answer.graph && typeof answer.graph === "object" ? answer.graph : null, problem = answer.error;
+  const temporary = answer.mode === "temporary";
+  if (problem) {
+    const text = typeof problem === "object" ? one(problem.message, 1000) : one(problem, 1000);
+    status("error", text || "Jarvis could not answer this request.", problem.code ? "Code: " + one(problem.code, 100) : "");
+    return;
+  }
+  const before = world, focus = root.contains(document.activeElement) && document.activeElement.id === "search", inGraph = Boolean(ui && ui.svg.contains(document.activeElement));
+  const next = graph ? read(graph) : null;
+  world = null; ui = null;
+  root.replaceChildren(make("h1", "", "Research graph"));
+  const summary = make("p", "muted");
+  summary.id = "host-status";
+  summary.setAttribute("role", "status");
+  root.append(summary);
+  if (temporary) banner("Temporary mode: personal notes are neither read nor saved, in any chat or client, until the mode is changed. None are shown here.");
+  const missing = Array.isArray(answer.missing) ? answer.missing.filter(Boolean) : [];
+  if (missing.length) {
+    const element = make("details", "banner bad"), list = make("ul");
+    element.open = missing.length <= 3;
+    missing.slice(0, 100).forEach((text) => list.append(make("li", "small", one(text, 600))));
+    if (missing.length > 100) list.append(make("li", "small", "and " + (missing.length - 100) + " more"));
+    element.append(make("summary", "", "Not complete: " + count(missing.length, "thing") + " could not be read or shown"), list);
+    root.append(element);
+  }
+  if (next && next.unread) banner(count(next.unread, "entry", "entries") + " of this answer could not be read and " + (next.unread === 1 ? "is" : "are") + " left out.", true);
+  if (!next || !next.all.length) {
+    summary.textContent = "No records in this answer.";
+    root.append(make("p", "small muted", graph ? "Nothing that is recorded fits this request. Other words or fewer conditions may find more." : "This answer holds no graph."));
+    if (one(answer.note, 500)) root.append(make("p", "small muted", one(answer.note, 500)));
+    document.documentElement.dataset.viewState = "empty";
+    notifySize();
+    return;
+  }
+  world = next;
+  const total = Number.isSafeInteger(graph.total) && graph.total > world.records ? graph.total : 0;
+  const notes = world.notes = world.all.filter((node) => !node.gone && node.kind === "memory").length, findings = world.findings = world.all.filter((node) => node.finding && !node.gone).length, records = world.records - notes - findings;
+  summary.textContent = count(records, "record") + (findings ? ", " + count(findings, "finding") + " from invented data" : "") + (notes ? ", " + count(notes, "note") : "") + (total ? " shown of " + total + " in all," : "") + " and " + count(world.lines.length, "connection") + (graph.truncated === true || total ? ". The rest was left out: narrow the question to see it." : ".");
+  if (world.undrawn) banner("The picture holds the first " + world.drawn.length + " entries and " + world.drawnLines.length + " lines. The lists below hold everything.");
+
+  ui = {rows: new Map(), svg: draw("svg", {id: "graph", role: "group", "aria-label": "Graph of the records. The same content follows as text."}), moved: draw("g", {}), scene: draw("g", {}), tips: draw("path", {class: "tip", d: ""}),
+    stage: make("div", "stage"), panel: make("section", "panel"), legend: make("div", "legend"), lists: make("div", "lists"), filterBox: make("details", "filters"), found: make("p", "small muted"),
+    none: make("p", "none muted", "No record fits these filters."), clear: make("button", "plain", "Show all"), recordTitle: make("h2"), lineTitle: make("h2"), width: 0, height: 0, stop: null, shownIn: null};
+  const tools = make("div", "tools"), search = make("input", "search"), zooms = make("div", "zoom"), main = make("div", "main has-graph");
+  search.type = "search"; search.id = "search"; search.placeholder = "Search in this answer"; search.value = chosen.text; search.autocomplete = "off"; search.spellcheck = false;
+  search.setAttribute("aria-label", "Search in this answer");
+  search.addEventListener("input", () => { chosen.text = search.value; chosen.node = null; chosen.edge = null; refresh(); });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && ui.hits.length) { event.preventDefault(); pick(ui.hits[(ui.hits.indexOf(chosen.node) + (event.shiftKey ? ui.hits.length - 1 : 1)) % ui.hits.length] || ui.hits[0]); }
+  });
+  [["−", "Zoom out", () => zoom(1 / 1.35)], ["+", "Zoom in", () => zoom(1.35)], ["Fit", "Fit the picture to the window", () => { fit(); placeAll(); }], ["Tidy", "Arrange all records again", () => { arrange(world.drawn, world.drawnLines, world.aspect, new Set()); fit(); placeAll(); }]].forEach(([text, name, run]) => {
+    const button = make("button", "plain", text);
+    button.type = "button"; button.title = name; button.setAttribute("aria-label", name);
+    button.addEventListener("click", run);
+    zooms.append(button);
+  });
+  ui.clear.type = "button";
+  ui.clear.addEventListener("click", () => {
+    chosen.kinds.clear(); chosen.states.clear(); chosen.text = ""; search.value = "";
+    ui.filterBox.querySelectorAll(".chip").forEach((chip) => chip.setAttribute("aria-pressed", "false"));
+    refresh(); if (!camera.touched) { fit(); placeAll(); } search.focus();
+  });
+  ui.found.setAttribute("role", "status"); ui.found.setAttribute("aria-live", "polite");
+  tools.append(search, zooms, ui.clear, ui.found);
+  filters();
+  ui.filterBox.open = root.clientWidth >= 620;
+  ui.panel.setAttribute("aria-label", "Details"); ui.panel.id = "details";
+  ui.moved.append(ui.scene, ui.tips);
+  ui.svg.append(ui.moved);
+  legend();
+  ui.stage.append(ui.svg, ui.none, ui.legend);
+  const side = make("div", "side");
+  side.append(ui.panel);
+  main.append(ui.stage, side);
+  root.append(tools, ui.filterBox, main, ui.lists);
+  if (one(answer.note, 500)) { const note = make("p", "small muted banner", one(answer.note, 500)); root.append(note); }
+  measure();
+  world.aspect = ui.width / ui.height;
+
+  // Records that stay keep their place, and the selection stays with them.
+  const keep = new Set();
+  if (before) world.drawn.forEach((node) => { const old = before.nodes.get(node.id); if (old && old.placed) { node.x = old.x; node.y = old.y; keep.add(node); } });
+  arrange(world.drawn, world.drawnLines, world.aspect, keep);
+  world.drawn.forEach((node) => { node.placed = true; });
+  world.room = roomBetween(world.drawn);
+  chosen.node = chosen.node && world.nodes.get(chosen.node.id) || null;
+  chosen.edge = chosen.edge && world.edges.get(chosen.edge.id) || null;
+  buildScene();
+  lists();
+  if (!keep.size || !camera.touched) fit();
+  world.drawnLines.forEach(placeLine);
+  refresh();
+  if (!camera.touched) fit();
+  placeAll();
+  pointers();
+  if (focus) search.focus(); else if (inGraph && ui.stop) ui.nodes.get(ui.stop).focus({preventScroll: true});
+  if (sizer) sizer.observe(ui.stage);
+  document.documentElement.dataset.viewState = "ready";
+  notifySize();
+}
+
+function resized() {
+  if (!ui || !ui.svg || !ui.stage.clientWidth || Math.max(240, ui.stage.clientWidth) === ui.width) return;
+  const old = ui.width, narrow = old < 620;
+  measure();
+  if (narrow !== ui.width < 620) { buildScene(); world.drawnLines.forEach(placeLine); refresh(); }
+  if (camera.touched) camera.x += (ui.width - old) / 2; else fit();
+  placeAll();
+}
+
+// ---- Pointer and keyboard --------------------------------------------------------------------------------------
+
+function pointers() {
+  const svg = ui.svg, downs = new Map();
+  let grabbed = null, moved = false, origin = null, spread = 0;
+  const at = (event) => { const place = svg.getBoundingClientRect(); return [event.clientX - place.left, event.clientY - place.top]; };
+  const nodeOf = (event) => { const group = event.target instanceof Element ? event.target.closest(".node") : null; return group ? world.drawn[Number(group.dataset.n)] : null; };
+  const lineAt = ([x, y]) => {
+    let best = null, least = 9;
+    const px = x - camera.x, py = y - camera.y, k = camera.k;
+    world.drawnLines.forEach((edge) => {
+      if (!edge.shown || edge.faded) return;
+      // Two straight pieces over the middle of the line are close enough also for a bent one.
+      [[edge.start.x * k, edge.start.y * k], [edge.end.x * k, edge.end.y * k]].forEach(([ax, ay]) => {
+        const dx = edge.mx - ax, dy = edge.my - ay, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1))), far = Math.hypot(px - ax - t * dx, py - ay - t * dy);
+        if (far < least) { least = far; best = edge; }
+      });
+    });
+    return best;
+  };
+  svg.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    const point = at(event);
+    downs.set(event.pointerId, point);
+    if (downs.size === 1) { grabbed = nodeOf(event); moved = false; origin = point; }
+    if (downs.size === 2) { const [a, b] = [...downs.values()]; spread = Math.hypot(a[0] - b[0], a[1] - b[1]); grabbed = null; moved = true; }
+    try { svg.setPointerCapture(event.pointerId); } catch (error) { /* The pointer is gone already. */ }
+  });
+  svg.addEventListener("pointermove", (event) => {
+    const point = at(event), last = downs.get(event.pointerId);
+    if (!last) { svg.classList.toggle("on-edge", !nodeOf(event) && Boolean(lineAt(point))); return; }
+    if (!moved && Math.hypot(point[0] - origin[0], point[1] - origin[1]) < 5) return;
+    const start = moved ? last : origin;
+    moved = true;
+    downs.set(event.pointerId, point);
+    svg.classList.add("moving");
+    if (downs.size >= 2) {
+      const [a, b] = [...downs.values()], now = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (spread > 0 && now > 0) zoom(now / spread, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+      spread = now;
+    } else if (grabbed) nudge(grabbed, (point[0] - start[0]) / camera.k, (point[1] - start[1]) / camera.k);
+    else { camera.x += point[0] - start[0]; camera.y += point[1] - start[1]; camera.touched = true; later(placeCamera); }
+  });
+  const up = (event) => {
+    if (!downs.delete(event.pointerId)) return;
+    if (!downs.size) svg.classList.remove("moving");
+    if (event.type === "pointercancel" || moved || downs.size) return;
+    if (grabbed) { roving(grabbed); ui.nodes.get(grabbed).focus({preventScroll: true}); pick(grabbed); return; }
+    const edge = lineAt(at(event));
+    pick(edge, Boolean(edge));
+    if (ui.stop) ui.nodes.get(ui.stop).focus({preventScroll: true});
+  };
+  svg.addEventListener("pointerup", up);
+  svg.addEventListener("pointercancel", up);
+  svg.addEventListener("wheel", (event) => {
+    // Without a click on the graph, the wheel scrolls the page around it.
+    if (!event.ctrlKey && !event.metaKey && !svg.contains(document.activeElement)) return;
+    event.preventDefault();
+    const [x, y] = at(event), step = Math.max(-120, Math.min(120, event.deltaMode ? event.deltaY * 30 : event.deltaY));
+    zoom(Math.exp(-step * (event.ctrlKey ? 0.008 : 0.0022)), x, y);
+  }, {passive: false});
+  svg.addEventListener("focusin", (event) => { const node = nodeOf(event); if (node) { ui.focused = node; roving(node); later(placeLabels); } });
+  svg.addEventListener("focusout", () => { if (ui) ui.focused = null; });
+  svg.addEventListener("keydown", keys);
+}
+
+function nudge(node, dx, dy) {
+  node.x += dx; node.y += dy;
+  later(() => { if (!ui.nodes.has(node)) return; placeNode(node); node.edges.forEach((edge) => { if (ui.lines.has(edge)) placeLine(edge); }); placeTips(); placeLabels(); });
+}
+
+function keys(event) {
+  const node = ui.stop, way = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[event.key];
+  if (event.altKey || event.ctrlKey || event.metaKey || !node) return;
+  if (way && event.shiftKey) { nudge(node, way[0] * 14 / camera.k, way[1] * 14 / camera.k); bring(node); }
+  else if (way) {
+    let best = null, least = Infinity;
+    world.drawn.forEach((other) => {
+      if (!other.shown || other === node) return;
+      const dx = other.x - node.x, dy = other.y - node.y, along = dx * way[0] + dy * way[1], aside = Math.abs(dx * way[1]) + Math.abs(dy * way[0]);
+      if (along > 0 && along + 2.2 * aside < least) { least = along + 2.2 * aside; best = other; }
+    });
+    if (best) go(best);
+  } else if (event.key === "Home" || event.key === "End") {
+    const shown = world.drawn.filter((other) => other.shown);
+    go(shown[event.key === "Home" ? 0 : shown.length - 1]);
+  } else if (event.key === "Enter" || event.key === " ") pick(node);
+  else if (event.key === "Escape") pick(null);
+  else if (event.key === "+" || event.key === "=") zoom(1.35);
+  else if (event.key === "-") zoom(1 / 1.35);
+  else if (event.key === "0") { fit(); placeAll(); }
+  else return;
+  event.preventDefault();
+}
+
+function go(node) { roving(node); ui.nodes.get(node).focus({preventScroll: true}); bring(node); }
+
+// ---- The host --------------------------------------------------------------------------------------------------
+
+function post(message) { if (embedded) window.parent.postMessage(message, "*"); }
+
+function reply(id, result, error) { post(error ? {jsonrpc: "2.0", id, error} : {jsonrpc: "2.0", id, result: result == null ? {} : result}); }
+
+function notifySize() {
+  if (!initialized) return;
+  const height = Math.ceil(document.body.getBoundingClientRect().height), width = Math.ceil(document.documentElement.clientWidth), key = width + "x" + height;
+  if (key === lastSize) return;
+  lastSize = key;
+  post({jsonrpc: "2.0", method: "ui/notifications/size-changed", params: {width, height}});
+}
+
+function sendInitialize() {
+  const id = rpcId++;
+  pending.set(id, (message) => {
+    if (message.error || !message.result || typeof message.result !== "object") { status("error", "The host did not complete initialization.", message.error && message.error.message || ""); return; }
+    if (initialized) return;
+    initialized = true;
+    applyHost(message.result.hostContext);
+    post({jsonrpc: "2.0", method: "ui/notifications/initialized"});
+    notifySize();
+  });
+  post({jsonrpc: "2.0", id, method: "ui/initialize", params: {protocolVersion: PROTOCOL, appInfo: {name: "Jarvis Research Graph", version: "0.8.0"}, appCapabilities: {}}});
+}
+
+function applyHost(context) {
+  if (context && typeof context === "object" && (context.theme === "dark" || context.theme === "light")) document.documentElement.setAttribute("data-theme", context.theme);
+}
+
+function parsed(params) {
+  const fits = (value) => value && typeof value === "object" && !Array.isArray(value) && ("graph" in value || "error" in value || "mode" in value);
+  if (fits(params.structuredContent)) return params.structuredContent;
+  for (const block of Array.isArray(params.content) ? params.content : []) {
+    try { const value = JSON.parse(block.text); if (fits(value)) return value; } catch (error) { /* The next block may be JSON. */ }
+  }
+  return null;
+}
+
+function result(params) {
+  clearTimeout(resultTimer);
+  const answer = parsed(params);
+  if (params.isError && !(answer && answer.error)) {
+    const text = (Array.isArray(params.content) ? params.content : []).map((block) => block && typeof block.text === "string" ? block.text.trim() : "").filter(Boolean).join(" ");
+    status("error", "The host reported an error for this call.", text);
+  } else if (!answer) status("error", "This answer holds nothing that this page can show.", "");
+  else {
+    try { show(answer); } catch (error) { status("error", "This answer could not be drawn.", "Ask for the same records as text."); }
+  }
+}
+
+function notification(message) {
+  const params = message.params && typeof message.params === "object" ? message.params : {}, reason = typeof params.reason === "string" ? params.reason : "";
+  if (message.method === "ui/notifications/tool-input") {
+    clearTimeout(resultTimer);
+    resultTimer = setTimeout(() => { if (document.documentElement.dataset.viewState === "waiting") status("timeout", "The host has not returned a result yet.", "The page shows it as soon as it arrives."); }, CALL_WAIT_MS);
+  } else if (message.method === "ui/notifications/tool-result") result(params);
+  else if (message.method === "ui/notifications/tool-cancelled") { clearTimeout(resultTimer); status("cancelled", "The host cancelled this call.", reason); }
+  else if (message.method === "ui/notifications/host-context-changed") applyHost(params);
+}
+
+function received(message) {
+  if (message.jsonrpc !== "2.0") return;
+  if (typeof message.method === "string") {
+    if (message.id == null) notification(message);
+    else if (message.method === "ping") reply(message.id, {});
+    else if (message.method === "ui/resource-teardown") { clearTimeout(resultTimer); status("teardown", "The host closed this view.", ""); reply(message.id, {}); }
+    else reply(message.id, null, {code: -32601, message: "Method not found"});
+    return;
+  }
+  const handler = pending.get(message.id);
+  if (!handler || !("result" in message || "error" in message)) return;
+  pending.delete(message.id);
+  handler(message);
+}
+
+window.addEventListener("message", (event) => {
+  const message = event.data;
+  if (message && typeof message === "object" && embedded && event.source === window.parent) received(message);
+});
+
+document.addEventListener("securitypolicyviolation", (event) => {
+  post({jsonrpc: "2.0", method: "notifications/message", params: {level: "error", logger: "jarvis.graph", data: "CSP " + (event.violatedDirective || "") + " blocked " + (event.blockedURI || "")}});
+});
+
+document.documentElement.dataset.viewState = "waiting";
+const sizer = typeof ResizeObserver === "function" ? new ResizeObserver(() => { resized(); notifySize(); }) : null;
+if (sizer) sizer.observe(document.body);
+sendInitialize();
+if (window.__JARVIS_VIEW__) result({structuredContent: window.__JARVIS_VIEW__});
+</script>
+</body>
+</html>

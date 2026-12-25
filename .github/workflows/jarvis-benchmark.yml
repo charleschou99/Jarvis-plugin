@@ -17,7 +17,7 @@ jobs:
   checks:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -44,8 +44,10 @@ jobs:
         run: python -B release/checks.py identity --output ../reports/identity.json
       - name: Install uv
         run: python -m pip install uv
+      - name: Install Chromium
+        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
       - name: Plugin and review tests without the benchmark
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/checks.py suite tests --output ../reports/plugin.json
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 --with playwright==1.66.0 python -B release/checks.py suite tests --output ../reports/plugin.json
       - name: Behavior tests without the benchmark
         run: python -B release/checks.py suite behavior_tests --output ../reports/behavior.json
       - name: Rebuild the Claude extension
@@ -58,8 +60,6 @@ jobs:
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_mcp.py clients/claude/jarvis.mcpb --compare ../reports/contracts.json
       - name: Resume a daily briefing across MCP launches
         run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_daily_clients.py
-      - name: Install Chromium
-        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
       - name: Browser, fuzz and served resource checks
         run: uv run --no-project --python python --with playwright==1.66.0 python -B tests/check_view_host.py --report ../reports/view.json
       - name: Resolve the pinned benchmark tag

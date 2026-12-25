@@ -89,6 +89,18 @@ def required_ids(directory):
     return set(ids)
 
 
+def may_skip(directory):
+    """{test ID: the only reason for which it may be skipped}. A mandatory test is never in this list."""
+    require(directory in SUITES.values(), f"Unknown suite: {directory}")
+    lines = [line.split("\t") for line in (PLUGIN / "release/may-skip.txt").read_text(encoding="utf-8").splitlines()]
+    require(lines == sorted(lines) and all(len(line) == 3 and all(line) and line[0] in SUITES.values() for line in lines)
+            and len({(suite_dir, test) for suite_dir, test, _ in lines}) == len(lines), "Invalid list of tests that may be skipped")
+    found = {test: reason for suite_dir, test, reason in lines if suite_dir == directory}
+    both = required_ids(directory).intersection(found)
+    require(not both, f"Mandatory tests may not be skipped: {sorted(both)}")
+    return found
+
+
 def test_ids(tests):
     for test in tests:
         if isinstance(test, unittest.TestSuite):
@@ -103,6 +115,9 @@ def validate_suite(directory, report):
             and all(isinstance(item, str) and item for item in ids)
             and type(report.get("passed")) is int and report["passed"] == len(ids) == len(set(ids)),
             f"Invalid suite evidence: {directory}")
+    not_run, allowed = report.get("not_run"), may_skip(directory)
+    require(isinstance(not_run, dict) and not set(not_run).intersection(ids) and all(allowed.get(test) == reason for test, reason in not_run.items()),
+            f"Tests were skipped that may not be: {directory}")
     missing = required_ids(directory).difference(ids)
     require(not missing, f"Missing mandatory tests in {directory}: {sorted(missing)}")
 
@@ -124,12 +139,16 @@ def suite(directory):
     directory = Path(directory).as_posix()
     expected = sorted(test_ids(tests))
     result = unittest.TextTestRunner(verbosity=2, resultclass=RecordedResult).run(tests)
-    require(expected and result.testsRun == len(expected) and sorted(result.passed) == expected
-            and result.wasSuccessful()
-            and not result.skipped and not result.expectedFailures,
+    skipped = [(test.id(), reason) for test, reason in result.skipped]
+    wrong = sorted(test for test, reason in skipped if may_skip(directory).get(test) != reason)
+    require(not wrong, f"These tests in {directory} may not be skipped for this reason: {wrong}")
+    require(result.passed and result.testsRun == len(expected) and sorted(result.passed + [test for test, _ in skipped]) == expected
+            and result.wasSuccessful() and not result.expectedFailures,
             f"Incomplete or unsuccessful test run: {directory}")
-    report = {"directory": directory, "passed": result.testsRun, "test_ids": expected}
+    report = {"directory": directory, "passed": len(result.passed), "test_ids": sorted(result.passed), "not_run": dict(skipped)}
     validate_suite(directory, report)
+    for test, reason in sorted(skipped):
+        print(f"NOT RUN {test}: {reason}", file=sys.stderr)
     return report
 
 

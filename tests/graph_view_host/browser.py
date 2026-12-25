@@ -5,6 +5,7 @@ The page runs in a sandboxed frame (allow-scripts only) under the content securi
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import sys
 import threading
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,7 +16,8 @@ CSP = "; ".join(["default-src 'none'", "script-src 'unsafe-inline'", "style-src 
 
 def shell():
     """The browser that is on this computer. Nothing is downloaded."""
-    base = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright")
+    usual = {"win32": Path(os.environ.get("LOCALAPPDATA", "")), "darwin": Path.home() / "Library/Caches"}.get(sys.platform, Path.home() / ".cache")
+    base = Path(os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or usual / "ms-playwright")
     found = sorted(base.glob("chromium_headless_shell-*/*/chrome-headless-shell*"), key=lambda path: int(path.parts[-3].rsplit("-", 1)[1]))
     return next((str(path) for path in reversed(found) if path.name in ("chrome-headless-shell.exe", "chrome-headless-shell")), None)
 

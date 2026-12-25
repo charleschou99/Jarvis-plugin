@@ -1,0 +1,19 @@
+tests	test_evaluate_exposure.Exposure.test_every_formula_meets_the_same_benchmark_and_no_later_price	Set LAB_TEST_PYTHON to the Python with Qlib.
+tests	test_evaluate_exposure.Exposure.test_late_coins_and_more_risk_in_good_years_do_not_look_like_skill	Set LAB_TEST_PYTHON to the Python with Qlib.
+tests	test_evaluate_exposure.Exposure.test_what_is_left_after_market_exposure	Set LAB_TEST_PYTHON to the Python with Qlib.
+tests	test_graph_view.Source.test_browser_part_with_the_playwright_of_this_computer	The browser part runs below.
+tests	test_lab_control.Versions.test_a_job_of_the_earlier_version_goes_on_here	Set LAB_TEST_EARLIER to a copy of the version before background jobs.
+tests	test_lab_control.Versions.test_the_earlier_version_reads_what_this_one_wrote	Set LAB_TEST_EARLIER to a copy of the version before background jobs.
+tests	test_lab_mcp.SharedJob.test_a_real_calculation_started_in_one_client_and_read_in_another	Set LAB_TEST_PYTHON to a Python with Qlib for the real calculation.
+tests	test_m2_acceptance.Acceptance.test_one_run_survives_closed_clients_and_a_killed_worker_and_counts_each_attempt_once	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON for the whole run with RD-Agent and Qlib.
+tests	test_m3_acceptance.Surface.test_the_toolsets	Needs the versions of M1 and M2 beside this one.
+tests	test_worker.RealLoop.test_a_killed_child_continues_and_nothing_is_done_twice	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_killed_supervisor_leaves_nothing_running	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_model_that_misbehaves	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_pause_keeps_the_running_result_and_a_damaged_session_costs_nothing	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_stop_during_a_calculation	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_whole_job_and_what_the_next_one_learns	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_the_limit_of_model_calls_is_exact	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_which_session_is_continued	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.Supervisor.test_a_worker_killed_before_the_child_has_its_job_leaves_nothing	Only Windows starts the child frozen.
+tests	test_worker.Supervisor.test_the_memory_of_a_child_is_limited	The memory is limited on Windows only.

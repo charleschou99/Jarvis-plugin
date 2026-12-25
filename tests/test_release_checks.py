@@ -52,6 +52,53 @@ class ReleaseChecks(unittest.TestCase):
                     patch.object(sys, "path", sys.path.copy()), redirect_stderr(io.StringIO()), self.assertRaises(ValueError):
                 checks.suite("tests")
 
+    def run_suite(self, tests, listed):
+        """The report of these tests, with a list of what may be skipped."""
+        (self.root / "release").mkdir(exist_ok=True)
+        (self.root / "release/may-skip.txt").write_text("".join("\t".join(line) + "\n" for line in listed), encoding="utf-8")
+        with patch.object(checks, "PLUGIN", self.root), patch.object(checks, "required_ids", return_value={"mandatory"}), \
+                patch.object(checks.RecordedResult, "addSuccess", lambda result, test: result.passed.append(test.id())), \
+                patch.object(unittest.defaultTestLoader, "discover", return_value=unittest.TestSuite(tests)), \
+                patch.object(sys, "path", sys.path.copy()), redirect_stderr(io.StringIO()):
+            return checks.suite("tests")
+
+    def test_only_a_listed_test_may_be_skipped_and_only_for_its_reason(self):
+        class Named(unittest.TestCase):
+            def __init__(self, name, reason=None):
+                super().__init__("runTest")
+                self.name, self.reason = name, reason
+
+            def id(self):
+                return self.name
+
+            def runTest(self):
+                if self.reason:
+                    self.skipTest(self.reason)
+
+        def tests(name="extra", reason="No Qlib."):
+            return [Named("mandatory"), Named("other"), Named(name, reason)]
+        listed = [("tests", "extra", "No Qlib.")]
+        report = self.run_suite(tests(), listed)
+        self.assertEqual((report["test_ids"], report["passed"], report["not_run"]), (["mandatory", "other"], 2, {"extra": "No Qlib."}))
+        self.assertEqual(self.run_suite(tests(reason=None), listed)["not_run"], {})
+        for name, given, allowed in (("not listed", tests(), []), ("another reason", tests(reason="No time."), listed), ("another test", tests("other test"), listed),
+                                     ("another suite", tests(), [("behavior_tests", "extra", "No Qlib.")]), ("mandatory", tests(), [*listed, ("tests", "mandatory", "No Qlib.")]),
+                                     ("twice", tests(), [listed[0], ("tests", "extra", "Other.")]), ("no reason", tests(), [("tests", "extra", "")]),
+                                     ("everything", [Named("extra", "No Qlib.")], listed)):
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.run_suite(given, allowed)
+
+    def test_the_list_names_tests_that_exist_and_can_skip_for_that_reason(self):
+        root = Path(checks.__file__).resolve().parents[1]
+        allowed = checks.may_skip("tests")
+        self.assertEqual({checks.may_skip(name) == {} for name in ("behavior_tests", "benchmark/tests")}, {True})
+        for test, reason in allowed.items():
+            module, _, name = test.split(".")
+            text = (root / "tests" / f"{module}.py").read_text(encoding="utf-8")
+            with self.subTest(test):
+                self.assertIn(f"def {name}(", text)
+                self.assertIn(json.dumps(reason), text)
+
     def test_removed_module_cannot_be_replaced_by_another_green_test(self):
         class Replacement(unittest.TestCase):
             def test_success(self):
@@ -72,7 +119,11 @@ class ReleaseChecks(unittest.TestCase):
             self.assertTrue(ids)
             for changed in (ids[1:], ids + [ids[0]], ["renamed"] + ids[1:]):
                 with self.subTest(directory=directory), self.assertRaises(ValueError):
-                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed})
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed, "not_run": {}})
+            checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": {}})
+            for not_run in (None, [], {"extra": "No time."}, {ids[0]: "No time."}):
+                with self.subTest(directory=directory, not_run=not_run), self.assertRaisesRegex(ValueError, "skipped that may not be"):
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": not_run})
 
     def test_verifier_requires_the_pin_and_propagates_rejected_scores(self):
         report = self.root / "retrieval.json"
@@ -91,7 +142,7 @@ class ReleaseChecks(unittest.TestCase):
         identity = {"candidate": "c", "bundle_sha256": "bundle"}
         reports = {
             "identity": identity, "evaluator": {"benchmark_sha256": "pin"},
-            **{name: {"directory": path, "passed": 1, "test_ids": ["mandatory"], "made_from": {"candidate": "c"}} for name, path in checks.SUITES.items()},
+            **{name: {"directory": path, "passed": 1, "test_ids": ["mandatory"], "not_run": {}, "made_from": {"candidate": "c"}} for name, path in checks.SUITES.items()},
             "view": valid_view(),
             "contracts": {"tools": [{"name": "test"}]},
             "retrieval": {"no_research_writes": True, "reproduction": {"pass": True}, "packs": {
@@ -129,6 +180,7 @@ class ReleaseChecks(unittest.TestCase):
                 (reports["benchmark"], {"directory": "tests"}),
                 (reports["evaluator"], {"benchmark_sha256": "different"}),
                 (reports["behavior"], {"passed": 0}),
+                (reports["behavior"], {"not_run": {"extra": "No time."}}),
                 (reports["behavior"], {"made_from": {"candidate": "an earlier one"}}),
                 (reports["benchmark"], {"made_from": None}),
             ):

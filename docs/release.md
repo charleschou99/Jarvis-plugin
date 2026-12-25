@@ -18,16 +18,18 @@ To upgrade the benchmark, review the change separately, including any changes to
 
 ## Local rehearsal
 
-Use Python 3.11 or 3.14, Git and uv. The examples start at the plugin root. Keep disposable state and generated reports outside both source trees. Set `UV_PYTHON` to a working interpreter if needed. The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, skips or expected failures.
+Use Python 3.11 or 3.14, Git and uv. The examples start at the plugin root. Keep disposable state and generated reports outside both source trees. Set `UV_PYTHON` to a working interpreter if needed. The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, expected failures or a skip that [release/may-skip.txt](../release/may-skip.txt) does not name.
 
-The reviewed inventories in [release](../release/) list mandatory plugin, behavior and benchmark test IDs. Every discovered test must succeed. When adding or renaming a required test, review its new ID against the old coverage and update the corresponding sorted `*-tests.txt` file in the same change. CI never regenerates these lists. The final check matches each suite's successful IDs and count against its inventory. The browser inventory records group, width, payload and check names, with `-` for an ungrouped row and `both` for both widths. Review changes to that coverage alongside the browser harness.
+That list holds the suite, the test and the exact reason. Its tests need Qlib, RD-Agent, an earlier version of the plugin or another operating system, or repeat a part that runs anyway. The report names each one under `not_run`, and the log shows `NOT RUN`. They count as untested, so run them on a computer that has what they need before a release. A mandatory test can never be in the list. The browser tests are not in it: without Chromium the suite fails.
+
+The reviewed inventories in [release](../release/) list mandatory plugin, behavior and benchmark test IDs. Every discovered test must succeed, except the skips named above. When adding or renaming a required test, review its new ID against the old coverage and update the corresponding sorted `*-tests.txt` file in the same change. CI never regenerates these lists. The final check matches each suite's successful IDs and count against its inventory. The browser inventory records group, width, payload and check names, with `-` for an ungrouped row and `both` for both widths. Review changes to that coverage alongside the browser harness.
 
 ```powershell
 $plugin = (Get-Location).Path
 $evaluator = (Resolve-Path ../Jarvis-benchmark).Path
 $reports = Join-Path $env:TEMP ("jarvis-release-" + [guid]::NewGuid())
 python -B release/checks.py check-pin $evaluator
-uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/checks.py suite tests
+uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 --with playwright==1.66.0 python -B release/checks.py suite tests
 python -B release/checks.py suite behavior_tests
 $env:JARVIS_PLUGIN_ROOT = $plugin
 Push-Location $evaluator
@@ -51,7 +53,7 @@ All four combinations of Ubuntu and Windows with Python 3.11 and 3.14 must pass.
 
 | Check | Acceptance |
 | --- | --- |
-| Plugin and behavior suites | All tests in `tests/` and `behavior_tests/` pass without the benchmark present. These cover approval, holdouts, evidence, research methods, memory, cache safety, daily work and views. |
+| Plugin and behavior suites | All tests in `tests/` and `behavior_tests/` pass without the benchmark present, except those that `may-skip.txt` allows to be skipped. These cover approval, holdouts, evidence, research methods, memory, cache safety, daily work and views. |
 | Package and client contracts | The committed bundle matches the rebuilt artifact byte for byte. Manifests, launchers and version agree. `check_mcp.py` passes for source and bundle with matching contracts. `check_daily_clients.py` preserves the saved briefing across launchers. |
 | Research view | Both widths pass all 12 seeded payloads and at least 200 distinct fuzz cases each. All 699 fixed and six checks per fuzz case per width must pass. The served resource must match and the server process must record the same Python version as the driver and final validator. |
 | Evaluator | Pinned checkout and historical baseline available. All evaluator tests pass, including the three-pack duplicate decision test. |

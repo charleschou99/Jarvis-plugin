@@ -231,7 +231,7 @@ class DailyFeasibilityTests(unittest.TestCase):
 
     def test_unfamiliar_question_does_not_become_executable(self):
         question = "How do synthetic single-name credit spreads move after a rating watch?"
-        profile = self.create({"question": question, "hypothesis": "A watch is associated with a spread change."}, "credit")
+        profile = self.create({"question": question, "hypothesis": "A watch is associated with a spread change.", "market": ["equities"]}, "credit")
         result = self.assess(profile)
         self.assertEqual(result["profile"]["question"], question)
         self.assertFalse(result["reviewable"])

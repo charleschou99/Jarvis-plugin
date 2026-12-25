@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -24,15 +25,60 @@ def digest(value):
     return hashlib.sha256(encode(value).encode()).hexdigest()
 
 
+# An escape: a whole pair, half of one, or any other.
+_ESCAPES = re.compile(r"\\(?:u[dD][89abAB]..\\u[dD][c-fC-F]..|(u[dD][89a-fA-F])|.)", re.DOTALL)
+
+
+def loads(text, **options):
+    """JSON. A record with too many lists inside each other or with half a character is none, like any other that was damaged: nothing can save or send it."""
+    try:
+        value = json.loads(text, **options)
+    except RecursionError:
+        raise json.JSONDecodeError("Too deeply nested", "", 0) from None
+    if isinstance(text, str) and ("\\ud" in text or "\\uD" in text) and any(found[1] for found in _ESCAPES.finditer(text)):
+        raise json.JSONDecodeError("Half a character", "", 0)
+    return value
+
+
 def read(path):
     def finite_float(token):
         value = float(token)
         if not math.isfinite(value):
-            raise ValueError(f"Non-finite JSON number in {path}.")
+            raise ValueError(f"Non-finite JSON number in {Path(path).name}.")
         return value
 
-    return json.loads(Path(path).read_text(encoding="utf-8-sig"),
-                      parse_float=finite_float, parse_constant=finite_float)
+    return loads(Path(path).read_text(encoding="utf-8-sig"), parse_float=finite_float, parse_constant=finite_float)
+
+
+# What Python raises when a stored record lacks a field, holds another type or is no JSON.
+MALFORMED = (KeyError, IndexError, TypeError, AttributeError, RecursionError, json.JSONDecodeError, UnicodeError)
+
+
+class Unreadable(ValueError):
+    """A stored record does not have the form it was written with."""
+
+
+def forgiving(db):
+    """A letter that is no longer Unicode damages its own record, not every record that is read with it."""
+    db.text_factory = lambda raw: raw.decode("utf-8", "replace")
+    return db
+
+
+def told(exc):
+    """What a person is told about an error. Python's own words for a damaged record, such as 'revisit', say nothing to them."""
+    if isinstance(exc, MALFORMED) or isinstance(exc, sqlite3.OperationalError) and any(words in str(exc) for words in ("malformed JSON", "Could not decode")):
+        return ("Jarvis stopped, because a stored record that this needs, or a value in the request, does not have the expected form "
+                f"({type(exc).__name__}). Nothing may rely on it. Check the request. If it is right, restore the state folder from a backup.")
+    return clean(str(exc))
+
+
+def cause(exc):
+    """The same beside the name of the record that cannot be read. It holds no path and none of Python's own words."""
+    if isinstance(exc, MALFORMED):
+        return "It does not have the form it was written with. Restore the state folder from a backup."
+    if isinstance(exc, OSError):
+        return f"The file cannot be opened ({type(exc).__name__})."
+    return clean(str(exc))
 
 
 settings = ContextVar("jarvis_settings")
@@ -57,16 +103,33 @@ def clean(value, secrets=None):
     return value
 
 
+TRACE_ISSUE = {"detector": "telemetry", "stage": "trace", "expected": "Trace delivery",
+               "observed": "Tracing initialization or export failed", "affected": "Trace evidence", "status": "open"}
+
+
+def damaged_runs(conn):
+    """The rows of the journal that no list can show, because an ID or another plain field is missing or of another kind."""
+    wrong = " OR ".join([*(f"typeof({name})<>'text'" for name in ("id", "factory", "action", "created", "status", "input", "telemetry")), "id=''",
+                         "typeof(parent) NOT IN ('text', 'null')", "typeof(output) NOT IN ('text', 'null')"])
+    return [{"record": f"row {number} of the journal", "run_id": run_id if isinstance(run_id, str) and run_id else None,
+             "what": "This run cannot be read, so it counts for nothing here. Restore the state folder from a backup."}
+            for number, run_id in conn.execute(f"SELECT rowid, id FROM runs WHERE {wrong} ORDER BY rowid")]
+
+
 class Journal:
     def __init__(self, directory, *, timeout=None):
         self.timeout = timeout
+        self.replays = None
+        from . import gate
+        gate.entered()
         self.deadline = monotonic() + timeout if timeout is not None else None
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(directory / "journal.sqlite3", timeout=0.05 if timeout else 15)
+        self.db = forgiving(sqlite3.connect(directory / "journal.sqlite3", timeout=0.05 if timeout else 15))
         self.db.row_factory = sqlite3.Row
+        from . import archive, attempts, standing
         try:
-            self._wait(self.db.executescript, """
+            self._wait(self.db.executescript, archive.SCHEMA + attempts.SCHEMA + standing.SCHEMA + """
             CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY, factory TEXT NOT NULL, action TEXT NOT NULL,
                 created TEXT NOT NULL, parent TEXT, status TEXT NOT NULL,
@@ -98,13 +161,15 @@ class Journal:
     @classmethod
     def reader(cls, directory, *, snapshot=None):
         """Open an existing journal without creating or modifying any files."""
+        from . import gate
+        gate.entered()
         instance = cls.__new__(cls)
-        instance.timeout = instance.deadline = None
+        instance.timeout = instance.deadline = instance.replays = None
         if snapshot is not None:
             from .warm import memory_database
             instance.db = memory_database(snapshot)
             return instance
-        instance.db = sqlite3.connect((Path(directory) / 'journal.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)
+        instance.db = forgiving(sqlite3.connect((Path(directory) / 'journal.sqlite3').resolve().as_uri() + '?mode=ro', uri=True))
         instance.db.row_factory = sqlite3.Row
         return instance
 
@@ -142,7 +207,7 @@ class Journal:
             if required:
                 raise ValueError("Unknown trial prompt. Use the same factory and --state as trial-prompt.")
             return None
-        return json.loads(row["task"])
+        return loads(row["task"])
 
     def start(self, factory, action, parent, payload, telemetry):
         run_id = uuid.uuid4().hex
@@ -151,6 +216,10 @@ class Journal:
                 self.get(parent)
             self.db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?)",
                             (run_id, factory, action, now(), parent, "running", encode(clean(payload)), None, encode(telemetry)))
+            if action == "study":
+                # In the same transaction, so there is no study without an attempt on record.
+                from . import attempts
+                attempts.register(self, run_id, parent, payload.get("arguments") or {})
         return run_id
 
     def event(self, run_id, kind, details):
@@ -171,13 +240,25 @@ class Journal:
                                "expected": "Operation satisfies its checks", "observed": output["error"],
                                "affected": "This run and its requested output", "status": "open"})
             if telemetry["status"] == "error":
-                issues.append({"detector": "telemetry", "stage": "trace", "expected": "Trace delivery",
-                               "observed": "Tracing initialization or export failed", "affected": "Trace evidence",
-                               "status": "open"})
+                issues.append(TRACE_ISSUE)
             self.db.executemany("INSERT INTO events(at,run_id,kind,details) VALUES (?,?,?,?)",
                                 [(now(), run_id, "issue", encode(clean(item))) for item in issues])
-            from . import outcomes
+            from . import attempts, outcomes
+            attempts.close(self, run_id, status)
+            outcomes.archive_study(self, run_id)
             outcomes.index_run(self, run_id)
+
+    def trace_finished(self, run_id, telemetry):
+        """Store how trace delivery ended, after the output itself was recorded."""
+        from . import outcomes
+        with self.write():
+            reported = self.get(run_id)["telemetry"]["status"] == "error"
+            # The receipt covers the telemetry, so the two change together.
+            with outcomes.resealed(self, run_id):
+                self.db.execute("UPDATE runs SET telemetry=? WHERE id=?", (encode(clean(telemetry)), run_id))
+            if telemetry["status"] == "error" and not reported:
+                self.db.execute("INSERT INTO events(at,run_id,kind,details) VALUES (?,?,?,?)",
+                                (now(), run_id, "issue", encode(TRACE_ISSUE)))
 
     def contains(self, run_id):
         return self._wait(self.db.execute, "SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is not None
@@ -187,16 +268,29 @@ class Journal:
         if row is None:
             raise ValueError("Unknown run ID.")
         result = dict(row)
+        if not all(isinstance(result[key], str) for key in ("factory", "action", "created", "status")) or not isinstance(result["parent"], str | None):
+            raise Unreadable(f"The run {run_id} cannot be read. Nothing may rely on this run. Restore the state folder from a backup.")
         for key in ("input", "output", "telemetry"):
-            result[key] = json.loads(result[key]) if result[key] else None
+            try:
+                result[key] = loads(result[key]) if result[key] else None
+            except MALFORMED:
+                raise Unreadable(f"The {key} of the run {run_id} cannot be read. Nothing may rely on this run. Restore the state folder from a backup.") from None
         return result
 
-    def entries(self, run_id=None):
+    def entries(self, run_id=None, tolerant=False):
+        """The events in order. With ``tolerant`` an event that cannot be read says so, for a list that shows the rest."""
         query = """SELECT e.*,r.factory,r.telemetry FROM events e JOIN runs r ON r.id=e.run_id"""
         rows = self.db.execute(query + (" WHERE e.run_id=?" if run_id else "") + " ORDER BY seq",
                                (run_id,) if run_id else ())
         for row in rows:
             record = dict(row)
-            record["trace_id"] = json.loads(record.pop("telemetry")).get("trace_id")
-            record["details"] = json.loads(record["details"])
+            telemetry = record.pop("telemetry")
+            try:
+                shown = {"trace_id": loads(telemetry).get("trace_id"), "details": loads(record["details"])}
+                encode({**record, **shown})
+            except MALFORMED:
+                if not tolerant:
+                    raise Unreadable(f"Event {record['seq']} of the journal, or the run it belongs to, cannot be read. Restore the state folder from a backup.") from None
+                record, shown = {name: value for name, value in record.items() if not isinstance(value, bytes)}, {"trace_id": None, "details": None, "unreadable": True}
+            record.update(shown)
             yield record

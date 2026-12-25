@@ -1,0 +1,362 @@
+{
+  "study": {
+    "draft": {
+      "run_id": "13dd08738f92419aabc1a983da03e4f5",
+      "brief_sha256": "1feba8f410323c962ff115e0e1be055c60951bd9fb01939145db65b3ddfeb55a",
+      "profile_id": "5f7d9044acdd5d6d9079a56c0649c3ac"
+    },
+    "approval": "6ed8264745ab4591851ae1883789f01f",
+    "order": "52f379bb96ae48ad87fc0830c7a22365",
+    "training": "6212296ed64d4954b1aa51b54d081284",
+    "holdout": "0f372ddd67c440e0be70288c15bf1661"
+  },
+  "order": {
+    "draft": {
+      "run_id": "7ace7f362ce54570b22577231c5ff560",
+      "brief_sha256": "0b811aa5063bb8db3e88e50aa37d6fe3897b51ce107b35b53e9cf3c8f8c5869b",
+      "profile_id": "21522a809a74525ab0346fb0faeba2d6"
+    },
+    "approval": "38e2e80bfd334af78045b590ca55ceb2",
+    "order": "216357ff261e43ae90d5b1737ee470bb"
+  },
+  "approval": {
+    "draft": {
+      "run_id": "3c3a4bacbc9845128f62cdb1687cbdd1",
+      "brief_sha256": "84e910d87af4cf77e924f0c7df2567f1494053582e5f370ce826854e29e79415",
+      "profile_id": "fbb1cdede7f45e4b8593f7b539b19160"
+    },
+    "approval": "96993f9032674f118e28da52fca7e7d7"
+  },
+  "draft": {
+    "draft": {
+      "run_id": "e81c4965bea04cac828f2d209f09042d",
+      "brief_sha256": "3203f28fcb2c0e003d8d5dbb0b2de40d4458668cd57215fbd84bcce975065129",
+      "profile_id": "3ca2241d61b7544f9ee8a9cae2da488c"
+    }
+  },
+  "themes": {
+    "draft": {
+      "run_id": "88068f4da203407192d086f54c99a237",
+      "brief_sha256": "a6f0a0425503a4338927b86ba6d6be97d9ac2eabd6b182ec979b61f7920fc5b3",
+      "profile_id": "0abc89e6e47355d0a8767aab32d6d733"
+    }
+  },
+  "dividend": {
+    "draft": {
+      "run_id": "54978cdce54f4fa0b4f2b2a4db140885",
+      "brief_sha256": "fff6e3044e218bccb7b4fca97d3331a4c06c01a7217139f0a949e6b1c63041b7",
+      "profile_id": "a1a16c55fd525649aef7c352ba659165"
+    }
+  },
+  "expected": {
+    "findings": [
+      {
+        "run_id": "0f372ddd67c440e0be70288c15bf1661",
+        "created": "2026-12-23T16:28:12.695067+00:00",
+        "status": "ok",
+        "order_run_id": "52f379bb96ae48ad87fc0830c7a22365",
+        "approval_run_id": "6ed8264745ab4591851ae1883789f01f",
+        "draft_run_id": "13dd08738f92419aabc1a983da03e4f5",
+        "brief_sha256": "1feba8f410323c962ff115e0e1be055c60951bd9fb01939145db65b3ddfeb55a",
+        "evidence_sha256": "9fe4a31d7610f41eea17439332f407378df197e6f11cd5e97ea68adbb3daeade",
+        "question": "Does variant B improve conversion compared with variant A?",
+        "hypothesis": "Variant B increases conversion compared with variant A.",
+        "universe": "Experiment participants",
+        "window": "During the experiment",
+        "benchmark": {
+          "column": "variant",
+          "control": "A",
+          "kind": "control_group",
+          "treatment": "B"
+        },
+        "metric": "conversion rate",
+        "dataset_id": "synthetic-software-ab",
+        "partition": "holdout",
+        "result": {
+          "groups": {
+            "A": {
+              "conversion_rate": "0.1052631578947368421052631579",
+              "conversions": 2,
+              "count": 19
+            },
+            "B": {
+              "conversion_rate": "0.3684210526315789473684210526",
+              "conversions": 7,
+              "count": 19
+            }
+          },
+          "input_provenance": {
+            "observations": {
+              "dataset_id": "synthetic-software-ab",
+              "evidence": "synthetic",
+              "kind": "observations",
+              "partition_id": "f45b33483743b315451de5eb6525d58072bfd137e0110d05f9695746d2a0a6e9",
+              "partition_sha256": "86a8e2ac723b1a432ee05a29201a6db2790808843214299a0467d86107e336ca",
+              "role": "holdout",
+              "row_count": 38,
+              "sha256": "a9d574ca5e1e0746005667cbf2b9f3eefc4223c12529f1460628c099c3c1827e",
+              "source": "Jarvis bundled example/software-ab.csv",
+              "split_rule": {
+                "kind": "user_hash",
+                "training_percent": 70,
+                "user_column": "user_id"
+              },
+              "version": "2"
+            }
+          },
+          "limitations": [
+            "Descriptive results; random assignment and causal validity are not verified.",
+            "Confirm user assignment and outcome measurement before interpreting results."
+          ],
+          "metrics": [
+            {
+              "key": "control_conversion_rate",
+              "label": "Control conversion rate",
+              "unit": "proportion",
+              "value": "0.1052631578947368421052631579"
+            },
+            {
+              "key": "treatment_conversion_rate",
+              "label": "Treatment conversion rate",
+              "unit": "proportion",
+              "value": "0.3684210526315789473684210526"
+            },
+            {
+              "key": "conversion_difference",
+              "label": "Treatment minus control",
+              "unit": "percentage points",
+              "value": "26.31578947368421052631578947"
+            }
+          ],
+          "n": 38,
+          "question": "Does variant B improve conversion compared with variant A?",
+          "training_run_id": "6212296ed64d4954b1aa51b54d081284",
+          "unit": "percentage points"
+        },
+        "sample_size": 38,
+        "unit": "percentage points",
+        "limitations": [
+          "Descriptive results; random assignment and causal validity are not verified.",
+          "Confirm user assignment and outcome measurement before interpreting results."
+        ],
+        "revisit": "Specify new evidence or a changed research design before revisiting.",
+        "conclusion": "inconclusive",
+        "input_provenance": {
+          "observations": {
+            "dataset_id": "synthetic-software-ab",
+            "evidence": "synthetic",
+            "kind": "observations",
+            "partition_id": "f45b33483743b315451de5eb6525d58072bfd137e0110d05f9695746d2a0a6e9",
+            "partition_sha256": "86a8e2ac723b1a432ee05a29201a6db2790808843214299a0467d86107e336ca",
+            "role": "holdout",
+            "row_count": 38,
+            "sha256": "a9d574ca5e1e0746005667cbf2b9f3eefc4223c12529f1460628c099c3c1827e",
+            "source": "Jarvis bundled example/software-ab.csv",
+            "split_rule": {
+              "kind": "user_hash",
+              "training_percent": 70,
+              "user_column": "user_id"
+            },
+            "version": "2"
+          }
+        },
+        "method": {
+          "benchmark": {
+            "column": "variant",
+            "control": "A",
+            "kind": "control_group",
+            "treatment": "B"
+          },
+          "checks": [
+            "Each user has one assignment and a binary conversion outcome.",
+            "Both groups are represented in each evaluated partition."
+          ],
+          "id": "software-ab",
+          "implementation_sha256": "90516d6884ef07f9f09204bb655d687b96bf5f102b3ef47eb88ce66414398b6c",
+          "measure": "conversion rate",
+          "method": "REVIEW_CALCULATION: conversion rate is conversions / users in each group; treatment-minus-control percentage points is 100 times the difference in rates.",
+          "module": "software_ab",
+          "name": "Compare conversion rates between control and treatment groups",
+          "outcome_column": "converted",
+          "outputs": [
+            "Control and treatment conversion rates",
+            "Treatment minus control in percentage points"
+          ],
+          "required_inputs": [
+            "user_id",
+            "variant",
+            "converted"
+          ],
+          "user_column": "user_id"
+        },
+        "event_definition": null,
+        "round_trip_cost": null,
+        "validation_criteria": null,
+        "partition_id": "f45b33483743b315451de5eb6525d58072bfd137e0110d05f9695746d2a0a6e9",
+        "coverage": {
+          "start": null,
+          "end": null
+        },
+        "source_run_id": "0f372ddd67c440e0be70288c15bf1661",
+        "error": null,
+        "profile_id": "5f7d9044acdd5d6d9079a56c0649c3ac",
+        "revision": 1,
+        "profile_sha256": "47fe21d341178537f1a8646aaef4c5b27deec74f6433f22fd2f5c8e5813f7bac",
+        "evidence_status": "verified"
+      },
+      {
+        "run_id": "6212296ed64d4954b1aa51b54d081284",
+        "created": "2026-12-23T16:28:12.666631+00:00",
+        "status": "ok",
+        "order_run_id": "52f379bb96ae48ad87fc0830c7a22365",
+        "approval_run_id": "6ed8264745ab4591851ae1883789f01f",
+        "draft_run_id": "13dd08738f92419aabc1a983da03e4f5",
+        "brief_sha256": "1feba8f410323c962ff115e0e1be055c60951bd9fb01939145db65b3ddfeb55a",
+        "evidence_sha256": "17589cd2e641e581399f90e868103cc8196660beabd232cab7aceb7663e745ba",
+        "question": "Does variant B improve conversion compared with variant A?",
+        "hypothesis": "Variant B increases conversion compared with variant A.",
+        "universe": "Experiment participants",
+        "window": "During the experiment",
+        "benchmark": {
+          "column": "variant",
+          "control": "A",
+          "kind": "control_group",
+          "treatment": "B"
+        },
+        "metric": "conversion rate",
+        "dataset_id": "synthetic-software-ab",
+        "partition": "training",
+        "result": {
+          "groups": {
+            "A": {
+              "conversion_rate": "0.2580645161290322580645161290",
+              "conversions": 8,
+              "count": 31
+            },
+            "B": {
+              "conversion_rate": "0.2903225806451612903225806452",
+              "conversions": 9,
+              "count": 31
+            }
+          },
+          "input_provenance": {
+            "observations": {
+              "dataset_id": "synthetic-software-ab",
+              "evidence": "synthetic",
+              "kind": "observations",
+              "partition_id": "bfc31bb57a7c2d36aced612133ebfabfac9d0f73ea3aa932cb78c9a524516486",
+              "partition_sha256": "caa6ac799ecf13600e6328770ff1e8bd136688bc17c9d327e0d28a8ed38cfe06",
+              "role": "training",
+              "row_count": 62,
+              "sha256": "a9d574ca5e1e0746005667cbf2b9f3eefc4223c12529f1460628c099c3c1827e",
+              "source": "Jarvis bundled example/software-ab.csv",
+              "split_rule": {
+                "kind": "user_hash",
+                "training_percent": 70,
+                "user_column": "user_id"
+              },
+              "version": "2"
+            }
+          },
+          "limitations": [
+            "Descriptive results; random assignment and causal validity are not verified.",
+            "Confirm user assignment and outcome measurement before interpreting results."
+          ],
+          "metrics": [
+            {
+              "key": "control_conversion_rate",
+              "label": "Control conversion rate",
+              "unit": "proportion",
+              "value": "0.2580645161290322580645161290"
+            },
+            {
+              "key": "treatment_conversion_rate",
+              "label": "Treatment conversion rate",
+              "unit": "proportion",
+              "value": "0.2903225806451612903225806452"
+            },
+            {
+              "key": "conversion_difference",
+              "label": "Treatment minus control",
+              "unit": "percentage points",
+              "value": "3.225806451612903225806451613"
+            }
+          ],
+          "n": 62,
+          "question": "Does variant B improve conversion compared with variant A?",
+          "unit": "percentage points"
+        },
+        "sample_size": 62,
+        "unit": "percentage points",
+        "limitations": [
+          "Descriptive results; random assignment and causal validity are not verified.",
+          "Confirm user assignment and outcome measurement before interpreting results."
+        ],
+        "revisit": "Specify new evidence or a changed research design before revisiting.",
+        "conclusion": "inconclusive",
+        "input_provenance": {
+          "observations": {
+            "dataset_id": "synthetic-software-ab",
+            "evidence": "synthetic",
+            "kind": "observations",
+            "partition_id": "bfc31bb57a7c2d36aced612133ebfabfac9d0f73ea3aa932cb78c9a524516486",
+            "partition_sha256": "caa6ac799ecf13600e6328770ff1e8bd136688bc17c9d327e0d28a8ed38cfe06",
+            "role": "training",
+            "row_count": 62,
+            "sha256": "a9d574ca5e1e0746005667cbf2b9f3eefc4223c12529f1460628c099c3c1827e",
+            "source": "Jarvis bundled example/software-ab.csv",
+            "split_rule": {
+              "kind": "user_hash",
+              "training_percent": 70,
+              "user_column": "user_id"
+            },
+            "version": "2"
+          }
+        },
+        "method": {
+          "benchmark": {
+            "column": "variant",
+            "control": "A",
+            "kind": "control_group",
+            "treatment": "B"
+          },
+          "checks": [
+            "Each user has one assignment and a binary conversion outcome.",
+            "Both groups are represented in each evaluated partition."
+          ],
+          "id": "software-ab",
+          "implementation_sha256": "90516d6884ef07f9f09204bb655d687b96bf5f102b3ef47eb88ce66414398b6c",
+          "measure": "conversion rate",
+          "method": "REVIEW_CALCULATION: conversion rate is conversions / users in each group; treatment-minus-control percentage points is 100 times the difference in rates.",
+          "module": "software_ab",
+          "name": "Compare conversion rates between control and treatment groups",
+          "outcome_column": "converted",
+          "outputs": [
+            "Control and treatment conversion rates",
+            "Treatment minus control in percentage points"
+          ],
+          "required_inputs": [
+            "user_id",
+            "variant",
+            "converted"
+          ],
+          "user_column": "user_id"
+        },
+        "event_definition": null,
+        "round_trip_cost": null,
+        "validation_criteria": null,
+        "partition_id": "bfc31bb57a7c2d36aced612133ebfabfac9d0f73ea3aa932cb78c9a524516486",
+        "coverage": {
+          "start": null,
+          "end": null
+        },
+        "source_run_id": "6212296ed64d4954b1aa51b54d081284",
+        "error": null,
+        "profile_id": "5f7d9044acdd5d6d9079a56c0649c3ac",
+        "revision": 1,
+        "profile_sha256": "47fe21d341178537f1a8646aaef4c5b27deec74f6433f22fd2f5c8e5813f7bac",
+        "evidence_status": "verified"
+      }
+    ]
+  }
+}

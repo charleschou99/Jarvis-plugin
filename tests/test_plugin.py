@@ -55,7 +55,7 @@ class PluginTest(unittest.TestCase):
 
         with TemporaryDirectory() as state, patch.dict(os.environ, {"JARVIS_STATE_DIR": state}, clear=True), \
                 patch("dotenv.dotenv_values", return_value=defaults), patch.object(model.urllib.request, "urlopen", response):
-            result = server.jarvis_discover(packet)
+            result = server.jarvis_discover(packet, topic="index-options")
             self.assertEqual(result["output"]["candidates"]["lead"]["thesis"], "[REDACTED]")
             self.assertNotIn("JARVIS_API_KEY", store.settings.get(os.environ))
             self.assertNotIn(b"fixture-only-value", (Path(state) / "journal.sqlite3").read_bytes())
@@ -204,7 +204,8 @@ class PluginTest(unittest.TestCase):
             replay = await call("jarvis_replay_discovery")
             self.assertEqual(replay["output"]["mode"], "synthetic replay")
 
-            partial = await call("jarvis_frame_brief", request={"question": "What should we measure?"})
+            partial = await call("jarvis_frame_brief", topic="equity-events",
+                                 request={"question": "Which stock return should we measure?"})
             self.assertEqual(partial["output"]["readiness"], "clarify")
             refused = await client.call_tool("jarvis_approve_brief", {
                 "draft_id": partial["run_id"], "brief_sha256": partial["output"]["brief_sha256"]})
@@ -322,10 +323,10 @@ class PluginTest(unittest.TestCase):
         self.assertNotEqual(fresh["output"]["profile_id"], profile_id)
         self.assertEqual(fresh["run_id"], retry["run_id"])
         generic = await call("jarvis_create_topic", topic_id="market-structure", name="Market structure",
-                             scope="Liquidity and execution quality")
+                             scope="Liquidity and execution quality", market=["equities"])
         self.assertEqual(generic["defaults"], {})
         idea = await call("jarvis_create_profile", topic="market-structure",
-                          request={"question": "Does liquidity improve after the open?"}, operation_id="liquidity-idea")
+                          request={"question": "Does stock market liquidity improve after the open?"}, operation_id="liquidity-idea")
         resumed = await call("jarvis_frame_brief", profile_id=idea["profile_id"], revision=1,
                              operation_id="liquidity-draft")
         self.assertEqual(resumed["output"]["readiness"], "clarify")
@@ -372,7 +373,13 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(provenance["partition_sha256"], split["partitions"]["training"]["sha256"])
         self.assertNotIn("weight-holdout", report["output"]["by_event"])
 
+        # The split kept the holdout out of the journal, so opening it needs the original file.
+        missing = await client.call_tool("jarvis_freeze_training", {"training_run_id": report["run_id"]})
+        self.assertTrue(missing.is_error)
+        self.assertIn("still sealed", missing.content[0].text)
+        self.snapshot.write_bytes(original)
         await call("jarvis_freeze_training", training_run_id=report["run_id"])
+        self.snapshot.unlink()
         holdout = await call("jarvis_run_study", **args, partition="holdout")
         self.assertEqual(holdout["output"]["training_run_id"], report["run_id"])
         self.assertEqual(list(holdout["output"]["by_event"]), ["weight-holdout"])

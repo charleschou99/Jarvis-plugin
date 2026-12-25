@@ -1,4 +1,5 @@
 """Synthetic software experiment and immutable user split regression tests."""
+import json
 import os
 import tempfile
 import unittest
@@ -6,28 +7,37 @@ from unittest.mock import patch
 
 import server
 from mcp.server.mcpserver.exceptions import ToolError
-from kit import datasets, engine, validation
+from kit import datasets, engine, outcomes, validation
 from kit.store import Journal
 from recipes import software_ab
+from tests.fixtures import history
+
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
 
 
 class SoftwareABTests(unittest.TestCase):
     def test_end_to_end_and_immutable_split(self):
+        """A finished A/B study saved before Jarvis became finance-only still reads and verifies as it did."""
         with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, {"JARVIS_STATE_DIR": state}):
-            example = server.jarvis_get_example(topic="software-ab")
-            draft = server.jarvis_frame_brief(request=server.ResearchRequest(**example["request"]), topic="software-ab")
-            self.assertEqual(draft["output"]["readiness"], "review")
-            approval = server.jarvis_approve_brief(draft["run_id"], draft["output"]["brief_sha256"], reviewer="SYNTHETIC TEST")
-            order = server.jarvis_create_work_order(approval["approval_id"])
-            split = server.jarvis_split_dataset(example["dataset_id"], **example["split"])
-            self.assertEqual(split, server.jarvis_split_dataset(example["dataset_id"], **example["split"]))
-            with self.assertRaises(ToolError):
-                server.jarvis_split_dataset(example["dataset_id"], user_column="user_id", training_percent=60)
-            with self.assertRaises(ToolError):
-                server.jarvis_run_study(order["run_id"], example["dataset_id"], partition="holdout")
-            train = server.jarvis_run_study(order["run_id"], example["dataset_id"])
-            server.jarvis_freeze_training(train["run_id"])
-            holdout = server.jarvis_run_study(order["run_id"], example["dataset_id"], partition="holdout")
+            ids = history.restore(state)
+            old = ids["study"]
+            train, holdout = ({"run_id": old[name], "output": server.jarvis_get_run(old[name])["output"]} for name in ("training", "holdout"))
+            found = json.loads(json.dumps(outcomes.findings(state, profile_id=old["draft"]["profile_id"])))
+            # These studies predate the method archive. The finding now also says that the installed code reproduced them.
+            self.assertEqual([item.pop("replay") for item in found], [{"runtime": "installed", "archive": None}] * 2)
+            self.assertEqual(found, ids["expected"]["findings"])
+            for refused in (lambda: server.jarvis_run_study(old["order"], "synthetic-software-ab"),
+                            lambda: server.jarvis_run_study(old["order"], "synthetic-software-ab", partition="holdout"),
+                            lambda: server.jarvis_freeze_training(old["training"]),
+                            lambda: server.jarvis_split_dataset("synthetic-software-ab", **history.SPLIT)):
+                with self.assertRaisesRegex(ToolError, "finance-only scope"):
+                    refused()
+            reader = Journal.reader(state)
+            try:
+                split = datasets.split_record(reader, "synthetic-software-ab")
+            finally:
+                reader.db.close()
             finding = server.jarvis_recall(run_id=holdout["run_id"])["findings"][0]
             self.assertEqual(finding["evidence_status"], "verified")
             self.assertEqual(finding["result"], holdout["output"])
@@ -45,8 +55,13 @@ class SoftwareABTests(unittest.TestCase):
             finally:
                 db.db.close()
         with tempfile.TemporaryDirectory() as state:
-            again = engine.operate(state, "split-dataset", dataset_id="synthetic-software-ab", user_column="user_id", training_percent=70)
-            self.assertEqual(split["partitions"], again["partitions"])
+            # The splitting rule itself is kept for a future cataloged method. It is immutable and repeatable.
+            with patch.object(datasets.scope, "check_split"):
+                again = engine.operate(state, "split-dataset", dataset_id="synthetic-software-ab", **history.SPLIT)
+                self.assertEqual(split["partitions"], again["partitions"])
+                self.assertEqual(again, engine.operate(state, "split-dataset", dataset_id="synthetic-software-ab", **history.SPLIT))
+                with self.assertRaisesRegex(ValueError, "immutable split"):
+                    engine.operate(state, "split-dataset", dataset_id="synthetic-software-ab", user_column="user_id", training_percent=60)
 
     def test_invalid_observations(self):
         method = {"user_column": "user_id", "outcome_column": "converted", "benchmark": {"column": "variant", "control": "A", "treatment": "B"}}

@@ -11,10 +11,11 @@ import sqlite3
 import subprocess
 import sys
 
-from kit import lessons, profiles, trials
+from kit import attempts, blind, exposure, gate, lessons, monitoring, profiles, standing, trials
+from kit.authority import LOCAL
 from kit.cli_output import write_json_result
 from kit.engine import FACTORY, ROOT, TRIALS, evidence, operate
-from kit.store import Journal, clean, encode, read
+from kit.store import Journal, clean, encode, read, told
 from kit.trace_tools import readback
 
 
@@ -22,7 +23,7 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--state", type=Path, default=ROOT / "var")
     p.add_argument("--profile", help="Research profile ID, revision JSON file, or legacy configuration file")
-    p.add_argument("--topic", help="Topic ID for discovery or a new research idea")
+    p.add_argument("--topic", help="Financial topic ID for discovery or a new research idea")
     p.add_argument("--revision", type=int, help="Research profile revision")
     p.add_argument("--config", type=Path, default=ROOT / "factories.json")
     p.add_argument("--env-file", type=Path)
@@ -67,7 +68,7 @@ def parser():
                      help="Have the configured model independently review a complete brief before approval")
     cmd.add_argument("--distinct-from", action="append", default=argparse.SUPPRESS, help="Saved profile ID this idea is distinct from; name each profile the refusal lists")
     sub.add_parser("list-topics")
-    cmd = sub.add_parser("create-topic")
+    cmd = sub.add_parser("create-topic", help="Save a financial topic, or declare the market of an older one")
     cmd.add_argument("definition", type=Path)
     sub.add_parser("list-profiles")
     sub.add_parser("get-profile")
@@ -108,7 +109,82 @@ def parser():
     cmd.add_argument("--ledger", type=Path)
     cmd.add_argument("--marks", type=Path)
     cmd.add_argument("--partition", choices=("training", "holdout"), default="training")
+    cmd.add_argument("--variation-reason", default=argparse.SUPPRESS, help="Why this attempt differs from the one before it")
     cmd.add_argument("--unverified-source", choices=("local_csv", "inline_mcp_rows"), help=argparse.SUPPRESS)
+    cmd = sub.add_parser("assess-family", help="Count every attempt in a research family and judge it against its locked protocol")
+    source = cmd.add_mutually_exclusive_group(required=True)
+    source.add_argument("--idea", help="Research profile ID")
+    source.add_argument("--run", help="Study run ID")
+    cmd.add_argument("--returns", type=Path, help="JSON file with comparable net return series of the attempts")
+    cmd.add_argument("--all", action="store_true", help="List every attempt and not only the latest 50")
+    cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
+    cmd = sub.add_parser("declare-attempts", help="Count attempts made outside Jarvis, such as in a notebook")
+    cmd.add_argument("idea", help="Research profile ID")
+    cmd.add_argument("--count", required=True, type=lambda text: None if text == "unknown" else int(text), help="A number, or unknown")
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--note", required=True, help="What was tried, where and when")
+    cmd = sub.add_parser("link-attempts", help="Say that two attempts belong to one research family. This cannot be undone")
+    cmd.add_argument("first")
+    cmd.add_argument("second")
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--note", required=True)
+    cmd = sub.add_parser("note-attempt", help="Say that an attempt was discarded or used to choose. It stays counted")
+    cmd.add_argument("attempt")
+    cmd.add_argument("--kind", required=True, choices=attempts.NOTES)
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--note", required=True)
+    cmd = sub.add_parser("row-trace", help="Show how each input row led to a study's reported number")
+    cmd.add_argument("run")
+    cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
+    cmd = sub.add_parser("blind-packet", help="Export a study's specification and rows for an independent calculation, without its results")
+    cmd.add_argument("run")
+    cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
+    cmd = sub.add_parser("blind-compare", help="Compare an independent answer with the recorded result and keep the outcome")
+    cmd.add_argument("answer", type=Path, help="JSON answer in the packet's answer_format")
+    cmd = sub.add_parser("blind-resolve", help="Record a person's decision about a failed comparison")
+    cmd.add_argument("run")
+    cmd.add_argument("--decision", required=True, choices=blind.DECISIONS)
+    cmd.add_argument("--reviewer", required=True)
+    cmd.add_argument("--note", required=True, help="What explains the difference")
+    cmd = sub.add_parser("withdraw", help="Stop the use of a dataset, method, model configuration, build or run. Nothing is deleted")
+    cmd.add_argument("kind", choices=standing.KINDS)
+    cmd.add_argument("subject", help="Dataset ID, method module or SHA-256, configuration SHA-256, build SHA-256 or run ID")
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--reason", required=True)
+    cmd.add_argument("--suspend", action="store_true", help="Stop it for now instead of withdrawing it")
+    cmd.add_argument("--caused-by", help="Who caused the problem. That person cannot lift this item either")
+    cmd.add_argument("--lifted-when", help="What has to be shown before it can be used again")
+    cmd.add_argument("--replaces", help="ID of an entry that is missing because an older journal was put back")
+    cmd = sub.add_parser("lift-standing", help="End one withdrawal or suspension. Needs a person who did not cause it")
+    cmd.add_argument("item")
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--reason", required=True)
+    cmd = sub.add_parser("standing", help="List what is withdrawn or suspended, or everything one item reaches")
+    cmd.add_argument("item", nargs="?")
+    cmd = sub.add_parser("preflight", help="Check whether a study may start. Changes nothing")
+    cmd.add_argument("order", help="Work order run ID")
+    cmd.add_argument("--dataset-id", required=True, action="append", help="Name each dataset of the study")
+    cmd.add_argument("--partition", choices=("training", "holdout"), default="training")
+    cmd = sub.add_parser("monitor", help="Count failures and breaches in a time window. Changes nothing")
+    cmd.add_argument("--days", type=int)
+    cmd = sub.add_parser("record-alerts", help="Write an alert for each breach and suspend what the host marked")
+    cmd.add_argument("--days", type=int)
+    cmd = sub.add_parser("acknowledge-alert", help="Take on an open alert")
+    cmd.add_argument("alert")
+    cmd.add_argument("--by", required=True)
+    cmd.add_argument("--reason", required=True)
+    cmd = sub.add_parser("incident", help="Open an incident, list what it affects, record steps and close it")
+    cmd.add_argument("step", choices=("open", "show", "step", "close"))
+    cmd.add_argument("target", nargs="+", help="KIND SUBJECT to open, otherwise the incident ID")
+    cmd.add_argument("--by", default="")
+    cmd.add_argument("--reason", default="", help="Why it is opened or closed, or what was done in this step")
+    cmd.add_argument("--caused-by")
+    cmd.add_argument("--affected", action="append", default=[], help="Affected item this step settles, as listed in without_outcome")
+    cmd.add_argument("--outcome", help="What was decided about these items")
+    sub.add_parser("add-looks", help="Add the earlier looks of this records folder to the shared register. Run it once for each folder")
+    cmd = sub.add_parser("remove-policy-mark", help="Open a state folder to programs without an access policy again, when the policy no longer applies to it")
+    cmd.add_argument("--by", required=True, help="Your name")
+    cmd.add_argument("--reason", required=True, help="Why the policy no longer applies to this folder")
     cmd = sub.add_parser("engineering")
     cmd.add_argument("--repo", type=Path, required=True)
     cmd.add_argument("--ticket", required=True)
@@ -194,18 +270,25 @@ def inspect_run(args, db):
                              "lesson_id": task.get("lesson", {}).get("lesson_id"),
                              "harness": arguments["harness"], "model": arguments.get("model"),
                              "verdict": verdict, "human_review": reviews[-1] if reviews else None,
-                             "trace": run["telemetry"]["status"], "url": run["telemetry"].get("url")})
+                             "trace": run["telemetry"]["status"], "url": run["telemetry"].get("url"), **standing.notes(args.state, run["id"])})
         print(json.dumps(attempts, ensure_ascii=False, indent=2))
         return 0
     if args.action == "journal":
-        for item in db.entries(args.run):
-            print(encode(item))
+        if gate.governed():
+            print(encode(gate.covered({})))
+        with standing.Standing(args.state, db) as held:
+            for item in gate.readable(db.entries(args.run, tolerant=True), lambda item: [item["run_id"]]):
+                if gate.governed() and item["kind"] != "issue":
+                    del item["seq"]  # A gap would show that hidden events exist. Only resolve needs a number from here.
+                print(encode({**item, **held.notes(item["run_id"])}))
         return 0
     if args.action == "resolve":
         issue = db.db.execute("SELECT * FROM events WHERE seq=? AND kind='issue'", (args.issue,)).fetchone()
+        gate.record(args.verified_by_run)
         checked = db.get(args.verified_by_run)
         if not issue or checked["status"] != "ok":
             raise ValueError("Reference the issue and a successful verification run.")
+        gate.record(issue["run_id"])
         original = db.get(issue["run_id"])
         if json.loads(issue["details"]).get("stage") == "trace":
             if checked["telemetry"]["status"] != "verified":
@@ -219,6 +302,7 @@ def inspect_run(args, db):
         db.event(original["id"], "resolution", {"issue":args.issue, "verification_run":checked["id"],
                  "correction":args.correction, "reviewer":args.reviewer})
         return 0
+    gate.record(args.run)
     stored = db.get(args.run)
     checks, fingerprint = evidence(db, stored)
     if args.action == "draft-lesson":
@@ -253,9 +337,48 @@ def inspect_run(args, db):
     raise ValueError("Unknown inspection command.")
 
 
+def standing_command(args):
+    """(answer, exit code) of the commands about standing, monitoring and incidents."""
+    state, action = args.state, args.action
+    if action == "withdraw":
+        return standing.withdraw(state, args.kind, args.subject, reason=args.reason, by=args.by, suspend=args.suspend, caused_by=args.caused_by,
+                                 lifted_when=args.lifted_when, replaces=args.replaces), 0
+    if action == "lift-standing":
+        return standing.lift(state, args.item, reason=args.reason, by=args.by), 0
+    if action == "standing":
+        return standing.affected(state, args.item) if args.item else standing.listed(state), 0
+    if action == "preflight":
+        result = monitoring.preflight(state, args.order, args.dataset_id, args.partition)
+        return result, int(not result["may_start"])
+    if action == "monitor":
+        result = monitoring.report(state, days=args.days)
+        return result, int(result["overall"] != monitoring.WITHIN)
+    if action == "record-alerts":
+        result = monitoring.record_alerts(state, days=args.days)
+        return result, int(bool(result["failed"]))
+    if action == "acknowledge-alert":
+        return monitoring.acknowledge(state, args.alert, reason=args.reason, by=args.by), 0
+    if len(args.target) != 1 + (args.step == "open"):
+        raise ValueError("Give KIND and SUBJECT to open an incident, and the incident ID for everything else.")
+    if args.step == "open":
+        return standing.open_incident(state, *args.target, reason=args.reason, by=args.by, caused_by=args.caused_by), 0
+    if args.step == "show":
+        return standing.show_incident(state, args.target[0]), 0
+    if args.step == "step":
+        return standing.step_incident(state, args.target[0], note=args.reason, by=args.by, affected_items=args.affected, outcome=args.outcome), 0
+    return standing.close_incident(state, args.target[0], reason=args.reason, by=args.by), 0
+
+
 def main(argv=None):
     args = parser().parse_args(argv)
+    return gate.command(args.state, "cli:" + args.action, lambda: command(args),
+                        study=vars(args) if args.action == "study" else None)
+
+
+def command(args):
     db = None
+    if getattr(args, "reviewer", None) is not None:
+        args.reviewer = gate.person(args.reviewer)
     try:
         if args.action in ("list-topics", "create-topic", "list-profiles", "get-profile", "create-profile", "revise-profile"):
             if args.action == "list-topics":
@@ -263,7 +386,7 @@ def main(argv=None):
             elif args.action == "create-topic":
                 result = profiles.create_topic(args.state, **read(args.definition))
             elif args.action == "list-profiles":
-                result = {"profiles": profiles.list_profiles(args.state, args.topic)}
+                result = gate.covered({"profiles": profiles.list_profiles(args.state, args.topic)})
             elif args.action == "get-profile":
                 result = profiles.get_profile(args.state, args.profile, args.revision)
             elif args.action == "create-profile":
@@ -274,12 +397,44 @@ def main(argv=None):
                 related = profiles.related_candidates(args.state, result)
                 if related:
                     result = {**result, "related_candidates": related}
+                result = gate.covered(result)
             else:
                 result = profiles.revise_profile(args.state, args.profile, read(args.changes), args.expected_revision, args.operation_id)
+            print(json.dumps(standing.marked(args.state, gate.distinct_shown(result)), ensure_ascii=False, indent=2))
+            return 0
+        if args.action == "add-looks":
+            result = exposure.add_earlier(args.state)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(not result["complete"])
+        if args.action == "remove-policy-mark":
+            print(json.dumps(gate.remove_mark(args.state, by=args.by, reason=args.reason), ensure_ascii=False, indent=2))
+            return 0
+        if args.action in ("withdraw", "lift-standing", "standing", "preflight", "monitor", "record-alerts", "acknowledge-alert", "incident"):
+            result, code = standing_command(args)
+            print(json.dumps(gate.covered(result) if "cli:" + args.action in gate.FILTERED and not code else result, ensure_ascii=False, indent=2))
+            return code
+        if args.action == "assess-family":
+            write_json_result(gate.covered(standing.marked(args.state, attempts.assess(args.state, profile_id=args.idea, run_id=args.run, returns=read(args.returns) if args.returns else None,
+                                                           **({"shown": 10 ** 9} if args.all else {})))),
+                              args.output, what="assess-family", run_id=args.run, state=args.state)
+            return 0
+        if args.action in ("declare-attempts", "link-attempts", "note-attempt"):
+            result = (attempts.declare(args.state, args.idea, args.count, args.by, args.note) if args.action == "declare-attempts" else
+                      attempts.link(args.state, args.first, args.second, args.by, args.note) if args.action == "link-attempts" else
+                      attempts.note(args.state, args.attempt, args.kind, args.by, args.note))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
+        if args.action in ("row-trace", "blind-packet"):
+            result = (blind.row_trace if args.action == "row-trace" else blind.packet)(args.state, args.run)
+            write_json_result({**result, **standing.shown(args.state, args.run)}, args.output, what=args.action, run_id=args.run, state=args.state)
+            return 0
+        if args.action in ("blind-compare", "blind-resolve"):
+            result = (blind.compare(args.state, read(args.answer)) if args.action == "blind-compare"
+                      else blind.resolve(args.state, args.run, args.decision, args.reviewer, args.note))
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(result["blind_check"]["state"] in ("disagreed", "reject_primary"))
         if args.action == "list-datasets":
-            print(json.dumps(operate(**vars(args)), indent=2))
+            print(json.dumps(gate.covered(operate(**vars(args), session=gate.current())), indent=2))
             return 0
         path = args.env_file or ROOT / ".env"
         needs_env = args.env_file or args.action == "verify-trace" or (
@@ -289,15 +444,16 @@ def main(argv=None):
             from dotenv import load_dotenv
             if not path.is_file():
                 raise ValueError("Environment file unavailable.")
-            load_dotenv(path, override=False, interpolate=False)
+            with gate.host_settings():
+                load_dotenv(path, override=False, interpolate=False)
         if args.action in FACTORY or args.action in ("split-dataset", "freeze-training", "approval-request", "show"):
             if args.profile and Path(args.profile).is_file():
                 args.profile = Path(args.profile)
             if getattr(args, "legacy_session", None):
                 args.legacy_order = legacy_order
-            result = operate(**vars(args))
+            result = operate(**vars(args), session=gate.current())
             if args.action == "approval-request":
-                write_json_result(result, args.output)
+                write_json_result(result, args.output, what="approval-request", run_id=args.draft_id, state=args.state)
             elif args.action == "show" and args.markdown:
                 print(markdown(result))
             else:
@@ -313,11 +469,12 @@ def main(argv=None):
             return 0
         if args.action in ("show-lesson", "approve-lesson", "adopt-lesson"):
             result = lessons.get_lesson(db, args.lesson_id) if args.action == "show-lesson" else lessons.decide(db, args)
-            print(json.dumps(result, ensure_ascii=False, indent=2))
+            print(json.dumps({**result, "approval_identity": LOCAL, **standing.notes(args.state, result["source_run_id"])}, ensure_ascii=False, indent=2))
             return 0
         return inspect_run(args, db)
-    except (ImportError, OSError, ValueError, KeyError, TypeError, csv.Error, subprocess.TimeoutExpired, sqlite3.Error) as exc:
-        print(clean(str(exc)), file=sys.stderr)
+    except (ImportError, OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, csv.Error, subprocess.TimeoutExpired, sqlite3.Error) as exc:
+        # A ValueError can be about the person's own file, for example no JSON, and then says where.
+        print(clean(str(exc)) if isinstance(exc, ValueError) else told(exc), file=sys.stderr)
         return 1
     finally:
         if db:

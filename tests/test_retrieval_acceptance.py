@@ -169,12 +169,12 @@ class RetrievalAcceptance(unittest.IsolatedAsyncioTestCase):
         async with stdio_client(self.params()) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
-                await call(session, "jarvis_create_topic", {"topic_id": "synthetic-controls", "name": "Synthetic controls", "scope": "Synthetic only"})
+                await call(session, "jarvis_create_topic", {"topic_id": "synthetic-controls", "name": "Synthetic controls", "scope": "Synthetic only", "market": ["equities"]})
                 question = "Does the synthetic opening gap predict the next session return?"
                 profiles = []
                 for index, control in enumerate(("sector matched control", "market matched control")):
                     profiles.append(await call(session, "jarvis_create_profile", {"topic": "synthetic-controls", "operation_id": f"create-{index}",
-                        "request": {"question": question, "hypothesis": "A synthetic opening gap predicts returns.", "benchmark_description": control}}))
+                        "request": {"question": question, "hypothesis": "A synthetic opening gap predicts returns.", "market": ["equities"], "benchmark_description": control}}))
                 before = self.counts()
                 result = await call(session, "jarvis_search_studies", {"query": question})
                 found = [c for c in result["candidates"] if c["profile_id"] in {p["profile_id"] for p in profiles}]

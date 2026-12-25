@@ -1,18 +1,22 @@
 """Journaled research operations shared by MCP, the demo and the developer CLI."""
+from contextlib import suppress
 import csv
 import json
 from pathlib import Path
+from functools import partial
+import sqlite3
 from types import SimpleNamespace
 import uuid
 
-from . import approval, datasets, profiles, research, study
-from .store import Journal, clean, digest, encode, read
+from . import approval, blind, datasets, exposure, gate, monitoring, profiles, research, scope, specification, standing, study
+from .store import MALFORMED, Journal, Unreadable, clean, digest, encode, loads, read, told
 from .telemetry import Trace
 
 ROOT = Path(__file__).resolve().parents[1]
 TRIALS = {"trial-discovery": "discovery", "trial-study": "study"}
 FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing", "order": "study",
            "study": "study", "engineering": "engineering", "recipe-review": "engineering", **TRIALS}
+SCOPED = ("discovery", "framing", "approve", "order", "study", "recipe-review")
 
 
 def completed(db, run_id, action):
@@ -42,7 +46,7 @@ def saved_profile(args, db, request):
     return profiles.get_profile(args.state, brief.get("profile_id"), brief.get("revision"))
 
 
-def study_inputs(args, db, order):
+def study_inputs(args, db, order, run_id):
     if any(path is not None for path in (args.data, args.ledger, args.marks)):
         raise ValueError("Unverified CSV inputs cannot bypass splitting. Register the snapshots and record their splits.")
     if args.dataset_id is None or (args.ledger_dataset_id is None) != (args.marks_dataset_id is None):
@@ -66,6 +70,8 @@ def study_inputs(args, db, order):
             raise ValueError("Split P&L inputs on their accounting date column.")
 
     training_ids = {kind: record["partitions"]["training"]["partition_id"] for kind, record in records.items()}
+    with db.db:
+        exposure.update_lineage(db)
     freezes = [datasets.frozen_training(db, identifiers[kind]) for kind in records]
     matches = [receipt is not None and receipt["order_id"] == args.parent
                and receipt["training_partitions"] == training_ids for receipt in freezes]
@@ -73,6 +79,11 @@ def study_inputs(args, db, order):
         raise ValueError("Freeze a successful training run for this work order and these exact inputs before holdout.")
     if any(receipt and not matches[index] for index, receipt in enumerate(freezes)):
         raise ValueError("Training choices for these datasets have already been frozen.")
+    for kind, receipt in zip(records, freezes):
+        datasets.require_intervals(db, catalog, method, records[kind])
+        if receipt is None and (other := datasets.frozen_alias(db, catalog, identifiers[kind], method)):
+            raise ValueError(gate.about_other(other, f"{identifiers[kind]} holds the same data as {other}, whose training choices have "
+                             "already been frozen. Another dataset ID does not reopen the training or the holdout."))
 
     payload = {}
     if args.partition == "holdout":
@@ -83,16 +94,20 @@ def study_inputs(args, db, order):
         payload["training_run_id"] = receipt["training_run_id"]
         if "fitted_parameters" in training:
             payload["fitted_parameters"] = training["fitted_parameters"]
-    provenance = {}
-    for kind, record in records.items():
-        partition = record["partitions"][args.partition]
-        payload["rows" if kind == "observations" else kind] = datasets.partition_rows(db, partition)
-        provenance[kind] = datasets.partition_provenance(record, args.partition)
+        gate.release_holdout()
+    provenance = {kind: datasets.partition_provenance(record, args.partition) for kind, record in records.items()}
+    selected = {kind: datasets.partition_rows(db, record["partitions"][args.partition]) for kind, record in records.items()}
+    gate.same_study()
+    # The look is on disk before any row goes further. Whatever happens next, the holdout stays used.
+    looked = datasets.compare(db, records, selected, args.partition, look=run_id)
+    if args.partition == "holdout":
+        db.event(run_id, "holdout_opened", looked)
+    payload.update({"rows" if kind == "observations" else kind: rows for kind, rows in selected.items()})
     if args.partition == "holdout" and method.get("prior_session_reference") is True:
         selected = datasets.partition_rows(db, records["observations"]["partitions"]["training"])
         anchor = selected[-1]
         payload["prior_session_reference"] = {name: anchor[name] for name in method["required_inputs"]}
-    return {**payload, "input_provenance": provenance}
+    return {**payload, "input_provenance": provenance, "exposure": looked}
 
 
 def verified_order(args, db, desk):
@@ -112,9 +127,14 @@ def execute(args, db, desk, trace, payload):
     if action in TRIALS:
         from . import trials
         return trials.check_answer(payload["case"], payload["answer"])
+    # scope_check() leaves records it cannot read to this point, so each branch decides scope again here.
     if action == "discovery":
+        decide_scope(args, db, None, desk)
+        if not args.fixture:
+            monitoring.require_model(args.state, lambda: research.discovery_configuration(research.provider()))
         return research.discovery(payload["packet"], trace, read(args.fixture) if args.fixture else None, topic=desk)
     if action == "framing":
+        profiles.check_scope(args.state, payload["profile_snapshot"])
         result = profiles.frame(payload["profile_snapshot"])
         if args.live and result["readiness"] == "review":
             review = research.cold_review(research.provider(), trace, payload["profile_snapshot"]["research"],
@@ -125,19 +145,25 @@ def execute(args, db, desk, trace, payload):
         return result
     if action == "approve":
         approval.require_current_review(args.state, args.parent)
+        gate.require_authors(args.state, args.parent, "engine:approve")
         request = approval.review_request(args.parent, completed(db, args.parent, "framing"))
-        return approval.record(request, args.hash, args.reviewer, saved_profile(args, db, request))
+        decide_scope(args, db, args.parent, desk)
+        return approval.record(request, args.hash, gate.person(args.reviewer), saved_profile(args, db, request))
     if action == "order":
-        if args.legacy_session:
-            return args.legacy_order(args.legacy_session, desk)
+        gate.require_authors(args.state, args.parent, "engine:order")
         approved = require_approval(db, args.parent)
+        decide_scope(args, db, args.parent, desk)
         return research.work_order(approved, saved_profile(args, db, approved) or desk)
     if action == "study":
         order = verified_order(args, db, desk)
+        decide_scope(args, db, args.parent, desk)
+        if "specification" in order["approved"]:
+            specification.check_split(order["approved"]["specification"], datasets.split_record(db, args.dataset_id)["rule"])
         result = study.analyze(order, payload["rows"], payload.get("ledger"), payload.get("marks"),
                                prior_session_reference=payload.get("prior_session_reference"),
-                               partition=args.partition, fitted_parameters=payload.get("fitted_parameters"))
-        return {**result, **{key: payload[key] for key in ("input_provenance", "training_run_id") if key in payload}}
+                               partition=args.partition, fitted_parameters=payload.get("fitted_parameters"),
+                               input_provenance=payload.get("input_provenance"), report_overlap=True)
+        return {**result, **{key: payload[key] for key in ("input_provenance", "training_run_id", "exposure") if key in payload}}
     if action == "recipe-review":
         if not args.profile or args.revision is None:
             raise ValueError("Select a saved idea with --profile and --revision before recipe verification.")
@@ -148,7 +174,8 @@ def execute(args, db, desk, trace, payload):
     if action != "engineering" or not args.ticket.strip():
         raise ValueError("The engineering ticket is empty.")
     from . import engineering
-    change = engineering.collect_change(args.repo, args.file, args.check)
+    catalog = datasets.registry(ROOT, bundled_only=args.bundled_only)
+    change = engineering.collect_change(args.repo, args.file, args.check, partial(datasets.require_no_sealed_rows, db, catalog))
     return {"ticket": args.ticket, **engineering.verify_change(args.repo, change)}
 
 
@@ -169,17 +196,120 @@ def load_context(args, db, parent):
             return source["desk"]
     if args.topic:
         return profiles.get_topic(args.state, args.topic)
-    if args.action == "framing" and getattr(args, "request", None) is not None:
-        try:
-            request = args.request if isinstance(args.request, dict) else read(args.request)
-        except (OSError, ValueError, TypeError):
-            # The normal input phase records malformed requests with their trace.
-            request = None
+    # A framing from a discovery run takes the run's topic.
+    if args.action in ("discovery", "framing") and not getattr(args, "from_run", None):
+        request = getattr(args, "request", None)
+        if request is not None and not isinstance(request, dict):
+            try:
+                request = read(request)
+            except (OSError, ValueError):
+                return {}  # run() reads it again and records why it is unusable.
         return profiles.get_topic(args.state, profiles.select_default_topic(args.state, request))
-    return profiles.get_topic(args.state, "general")
+    # The other actions take their context from the record they name, or need none.
+    return {}
 
 
-def prepare_profile(args, db, context, request):
+def scope_check(args, db, parent):
+    """Refuse work outside the finance scope before anything is journaled.
+
+    Any other problem with the inputs is left alone. The normal run reports and records it.
+    """
+    if args.action not in SCOPED:
+        return
+    try:
+        with scope.guard(args.state, args.action, run_id=parent, topic_id=args.topic, profile_id=args.profile,
+                         dataset_id=getattr(args, "dataset_id", None)):
+            decide_scope(args, db, parent, load_context(args, db, parent))
+    except scope.ScopeError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # execute() asks again without this exception list, so an unreadable record is never let through.
+        return
+
+
+def decide_scope(args, db, parent, context):
+    if args.action == "discovery":
+        if context.get("schema_version") != 2:
+            context = profiles.topic_from_legacy(profiles.context_topic_id(context), context)
+        profiles.assets_for(args.state, context["topic_id"], context)
+        packet = args.packet if isinstance(args.packet, dict) else read(args.packet)
+        scope.check_theme(packet["theme"])
+    elif args.action == "framing":
+        request = args.request if isinstance(args.request, dict) or args.request is None else read(args.request)
+        profile, new = plan_framing(args, db, context, request)
+        if profile is None:
+            topic, design, _ = profiles.plan_profile(args.state, new[0], new[1], *new[3:5])
+            profile = {"topic_id": new[0], "topic_snapshot": topic, "research": design}
+        profiles.check_scope(args.state, profile)
+    elif args.action == "recipe-review":
+        recipe_review_scope(args.state, context, read(ROOT / "recipes" / args.recipe))
+    elif getattr(args, "legacy_session", None):
+        raise scope.ScopeError("method", "An imported framing session names no cataloged financial method.",
+                               "Frame the question under a supported topic instead.")
+    else:
+        entry = approved_scope(args.state, db, parent, args.action, context)
+        if args.action == "study":
+            catalog = datasets.registry(ROOT, bundled_only=args.bundled_only)
+            scope.check_source(entry, catalog[args.dataset_id]["evidence"])
+            assets = approved_assets(args.state, db, parent, context)
+            for name in filter(None, (args.dataset_id, getattr(args, "ledger_dataset_id", None), getattr(args, "marks_dataset_id", None))):
+                scope.check_data(name, catalog.get(name, {}).get("asset_class"), assets)
+
+
+def recipe_review_scope(state, profile, candidate):
+    method = profiles.bind_method(candidate)
+    return profiles.check_scope(state, {**profile, "research": {**profile["research"], "analysis_method": method}}, executing=True)
+
+
+def approved_scope(state, db, run_id, action, context=None):
+    """Decide the design behind a draft, an approval or a work order. Work past approval must be executable."""
+    draft_id = run_id
+    for _ in range(("approve", "order", "study").index(action)):
+        draft_id = db.get(draft_id)["parent"]
+    draft = db.get(draft_id)
+    brief = draft["output"]["brief"]
+    profile = draft["input"].get("profile_snapshot")
+    executing = action != "approve"
+    if "profile_sha256" in brief:
+        if not isinstance(profile, dict) or profile.get("profile_sha256") != brief["profile_sha256"]:
+            profile = profiles.get_profile(state, brief["profile_id"], brief["revision"])
+        # An order for a method nobody has installed yet gets the readiness check's own answer.
+        planned = action == "order" and scope.module_name(profile["research"].get("analysis_method") or {}) is None
+        return profiles.check_scope(state, profile, executing=executing and not planned)
+    # Briefs from before saved profiles carry their settings in the desk configuration.
+    desk = draft["input"].get("desk") or context
+    topic = profiles.topic_from_legacy(profiles.context_topic_id(desk), desk)
+    design = {**topic["defaults"], **{key: value for key, value in brief.items() if value}}
+    return scope.check(design, profiles.assets_for(state, topic["topic_id"], topic), defaults=topic["defaults"], executing=executing)
+
+
+def approved_assets(state, db, order_id, context=None):
+    """The market that the topic behind a work order covers."""
+    draft = db.get(db.get(db.get(order_id)["parent"])["parent"])
+    brief, profile = draft["output"]["brief"], draft["input"].get("profile_snapshot")
+    if "profile_sha256" in brief:
+        if not isinstance(profile, dict) or profile.get("profile_sha256") != brief["profile_sha256"]:
+            profile = profiles.get_profile(state, brief["profile_id"], brief["revision"])
+        return profiles.assets_for(state, profile["topic_id"], profile["topic_snapshot"])
+    desk = draft["input"].get("desk") or context
+    topic = profiles.topic_from_legacy(profiles.context_topic_id(desk), desk)
+    return profiles.assets_for(state, topic["topic_id"], topic)
+
+
+def brief_scope(state, brief):
+    """Decide the exact brief a review shows, which may be all the caller has."""
+    try:
+        topic = profiles.get_profile(state, brief["profile_id"], brief["revision"])["topic_snapshot"]
+    except (ValueError, OSError, KeyError):
+        topic = None
+    topic_id = brief.get("topic_id") or next((slug for slug in profiles.BUILT_INS if profiles.get_topic(state, slug)["name"] == brief.get("desk")), "unknown")
+    if topic is None:
+        topic = profiles.get_topic(state, topic_id)
+    return scope.check(brief, profiles.assets_for(state, topic_id, topic), defaults=topic.get("defaults"))
+
+
+def plan_framing(args, db, context, request):
+    """Decide what a framing request means, without saving: (saved profile, None) or (None, creation arguments)."""
     discovery = None
     if bool(args.from_run) != bool(args.candidate):
         raise ValueError("Select a discovery run and a specific candidate together.")
@@ -196,7 +326,7 @@ def prepare_profile(args, db, context, request):
             stated["analysis_method"] = profiles.bind_method(stated["analysis_method"])
         if any(context["research"].get(key) != value for key, value in stated.items()):
             raise ValueError("Revise the profile before framing changed research settings.")
-        return context
+        return context, None
     if request is None:
         if not saved:
             raise ValueError("Supply a research question or select an existing profile.")
@@ -228,20 +358,31 @@ def prepare_profile(args, db, context, request):
     else:
         topic = profiles.topic_from_legacy(args.topic or profiles.context_topic_id(context), context)
         source_override = topic
-    return profiles.create_profile(args.state, topic["topic_id"], request, args.operation_id,
-                                   selected, source_override, getattr(args, "distinct_from", None))
+    return None, (topic["topic_id"], request, args.operation_id, selected, source_override, getattr(args, "distinct_from", None))
+
+
+def prepare_profile(args, db, context, request):
+    saved, new = plan_framing(args, db, context, request)
+    return saved or profiles.create_profile(args.state, *new)
 
 
 def run(args, db):
     factory = FACTORY[args.action]
     parent = getattr(args, "parent", None) or getattr(args, "from_run", None)
     stored_parent = parent if parent and db.contains(parent) else None
+    if gate.governed():
+        if getattr(args, "legacy_session", None):
+            gate.unavailable("boundary:import_legacy_session")
+        if args.trace == "on":
+            gate.unavailable("boundary:write_external_trace")
+        args.trace = "off"
+    scope_check(args, db, stored_parent)
     arguments = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
                  if k not in ("env_file", "state", "profile", "config", "check", "legacy_order", "bundled_only")}
     for field in ("packet", "request"):
         if isinstance(arguments.get(field), dict):
             arguments[field] = "inline"
-    identifiers = {"arguments": arguments}
+    identifiers = {"arguments": arguments, **({"host_identity": who} if (who := gate.identity()) else {})}
     try:
         config = read(args.config)[factory]
         research.required_text(config, ("trace_name", "environment", "credentials_prefix"))
@@ -252,7 +393,7 @@ def run(args, db):
         info = {"status": "off", "factory": factory}
         rid = db.start(factory, args.action, stored_parent,
                        {**identifiers, "profile": str(args.profile), "config": str(args.config)}, info)
-        output = {"error": clean(str(exc)), "type": "configuration"}
+        output = {"error": told(exc), "type": "configuration"}
         db.finish(rid, "failed", output, info, {"criteria": args.action + "/v1", "verdict": "provisional_fail"})
         return {"run_id": rid, "factory": factory, "status": "failed", "trace": "off", "output": output}
     if args.action in TRIALS:
@@ -260,7 +401,7 @@ def run(args, db):
     trace = Trace(factory, args.action, config, args.trace)
     # Keep the identifying arguments as evidence even when the full input cannot be recorded.
     rid = db.start(factory, args.action, stored_parent, identifiers, trace.info)
-    payload = {"desk": desk, "arguments": dict(arguments)}
+    payload = {**identifiers, "desk": desk, "arguments": dict(arguments)}
     input_error = None
     try:
         if parent and stored_parent is None:
@@ -283,7 +424,9 @@ def run(args, db):
             payload.pop("desk")
             payload["profile_snapshot"] = desk
         if args.action == "study":
-            payload.update(study_inputs(args, db, verified_order(args, db, desk)))
+            order = verified_order(args, db, desk)
+            monitoring.before_study(args, db, rid)
+            payload.update(study_inputs(args, db, order, rid))
         with db.write():
             db.db.execute("UPDATE runs SET input=? WHERE id=?", (encode(clean(payload)), rid))
     except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
@@ -300,12 +443,32 @@ def run(args, db):
     except Exception as exc:
         db.remaining()
         status = "failed"
-        output = {"error": clean(str(exc)), "type": type(exc).__name__}
+        output = {"error": told(exc), "type": type(exc).__name__}
         checks = {"criteria": args.action + "/v1", "verdict": "provisional_fail", "failure": output}
-    trace.finish(output, checks, status)
-    db.finish(rid, status, output, trace.info, checks)
+    recorded = encode(clean(trace.info))
+    try:
+        db.finish(rid, status, output, trace.info, checks)
+    except Exception as exc:
+        # Nothing was recorded, so nothing is exported or returned. Close the run as failed if that is possible.
+        trace.stack.close()
+        with suppress(Exception):
+            if db.get(rid)["status"] == "running":
+                failure = {"error": told(exc), "type": type(exc).__name__}
+                db.finish(rid, "failed", failure, trace.info, {
+                    "criteria": args.action + "/v1", "verdict": "provisional_fail", "failure": failure})
+        raise
+    noted = standing.notes(args.state, rid)
+    # A withdrawal during the run: the result is on record and does not leave for the trace service.
+    trace.finish({"withheld": noted["standing"]["note"]} if noted else output, checks, status)
+    if encode(clean(trace.info)) != recorded:
+        # The output is already recorded and exported. A lost delivery status must not turn it into an error.
+        with suppress(sqlite3.Error, TimeoutError):
+            db.trace_finished(rid, trace.info)
+    if gate.current() and gate.current().refused:
+        raise gate.current().refused  # The run is on record as failed. The caller gets the refusal itself.
     return {"run_id":rid, "factory":FACTORY[args.action], "status":status, "trace":trace.info["status"],
-            "trace_url":trace.info.get("url"), "output":output}
+            "trace_url":trace.info.get("url"), "output":output,
+            **standing.shown(args.state, rid), **(monitoring.model_change(db, rid) if args.action in ("discovery", "framing") else {})}
 
 
 def frame_once(args, db):
@@ -323,12 +486,12 @@ def frame_once(args, db):
                              "json_extract(input, '$.arguments.operation_id')=? ORDER BY created",
                              (args.operation_id,)).fetchall()
         for row in rows:
-            recorded = json.loads(row["input"])["arguments"].get("operation_signature")
+            recorded = loads(row["input"])["arguments"].get("operation_signature")
             if recorded != signature:
                 raise ValueError("This operation ID was used for different framing settings.")
             if row["status"] == "ok":
                 return {"run_id": row["id"], "factory": row["factory"], "status": "ok",
-                        "trace": json.loads(row["telemetry"])["status"], "output": json.loads(row["output"])}
+                        "trace": loads(row["telemetry"])["status"], "output": loads(row["output"]), **standing.shown(args.state, row["id"])}
         args.operation_signature = signature
         return run(args, db)
 
@@ -338,15 +501,59 @@ def evidence(db, run):
     return checks, digest({"input":run["input"], "output":run["output"], "checks":checks})
 
 
-def show(db, run_id):
+def show(db, run_id, state=None):
+    try:
+        return _show(db, run_id, state)
+    except (Unreadable, *MALFORMED):
+        found = _readable_part(db, run_id)
+        if not found["unreadable"]:
+            raise
+        return found
+
+
+def _readable_part(db, run_id):
+    """What can still be read of a damaged run, to look at. It has no evidence hash, so nothing can be recorded or approved on it."""
+    row = dict(db.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
+    damaged, parts = [], {}
+    for name in ("input", "output", "telemetry"):
+        try:
+            value = loads(row[name]) if row[name] else None
+            if not (isinstance(value, dict) or value is None and name == "output" and row["status"] != "ok"):
+                raise TypeError
+            encode(value).encode()
+            parts[name] = value
+        except MALFORMED:
+            damaged.append(name)
+    damaged += [name for name in ("factory", "action", "created", "status", "parent") if not isinstance(row[name], str) and (name != "parent" or row[name] is not None)]
+    events = []
+    for event in db.db.execute("SELECT seq, at, kind, details FROM events WHERE run_id=? ORDER BY seq", (run_id,)):
+        try:
+            details = loads(event["details"])
+            encode([event["at"], event["kind"], details]).encode()
+            if not isinstance(details, dict):
+                raise TypeError
+            events.append({**dict(event), "details": details})
+        except MALFORMED:
+            damaged.append(f"event {event['seq']}")
+    return {"run_id": run_id, "status": "unreadable", "output": parts.get("output"), "eval": None, "evidence_sha256": None,
+            "events": events, "unreadable": [{"record": name, "what": "This part of the record cannot be read."} for name in damaged],
+            "note": "Parts of this record cannot be read, so nothing may rely on any of it. Restore the state folder from a backup."}
+
+
+def _show(db, run_id, state):
     stored = db.get(run_id)
     checks, fingerprint = evidence(db, stored)
     events = list(db.entries(run_id))
     resolved = {e["details"]["issue"] for e in events if e["kind"] == "resolution"}
     result = {"run_id":run_id, "status":stored["status"], "factory":stored["factory"], "output":stored["output"],
-              "eval":checks, "evidence_sha256":fingerprint, "trace":stored["telemetry"]["status"],
+              "eval":checks, "evidence_sha256":fingerprint, "trace":stored["telemetry"].get("status"),
               "open_issues":[e for e in events if e["kind"] == "issue" and e["seq"] not in resolved],
               "human_reviews":[{"event_id": e["seq"], **e["details"]} for e in events if e["kind"] == "human_review"]}
+    if stored["action"] == "approve" or result["human_reviews"]:
+        result["approval_identity"] = gate.approval_identity(stored if stored["action"] == "approve" else None)
+    if stored["action"] == "study" and stored["status"] == "ok":
+        result.update(blind.notes(db, run_id, stored["output"]))
+    result.update(standing.shown(state or scope.folder(db), run_id))
     if stored["action"] in TRIALS:
         result["trial"] = stored["input"]
         result["lesson_ids"] = [e["seq"] for e in events if e["kind"] == "lesson_draft"]
@@ -354,11 +561,17 @@ def show(db, run_id):
 
 
 def operate(state, action, *, topic=None, profile=None, revision=None, trace="off", bundled_only=False,
-            config=ROOT / "factories.json", timeout=None, **options):
-    """Execute one operation with a private connection; never share it across MCP requests."""
+            config=ROOT / "factories.json", timeout=None, session=None, **options):
+    """Execute one operation with a private connection; never share it across MCP requests.
+
+    Under a policy, `session` is the operation the tool or command opened. See kit/gate.py.
+    """
+    gate.engine(session, state, action, options)
+    for run_id in filter(None, (options.get("parent"), options.get("from_run"), options.get("draft_id"))):
+        gate.record(run_id)
     if action == "list-datasets":
-        catalog = datasets.registry(ROOT, bundled_only=bundled_only)
-        return {"datasets": [datasets.metadata(key, entry) for key, entry in catalog.items()]}
+        catalog = gate.datasets_shown(datasets.registry(ROOT, bundled_only=bundled_only))
+        return {"datasets": standing.catalog(state, [datasets.metadata(key, entry) for key, entry in catalog.items()])}
     # Omitted options are part of historical journal inputs and their evidence digests.
     if action == "study":
         options = dict(data=None, ledger=None, marks=None, unverified_source=None, partition="training",
@@ -387,13 +600,26 @@ def operate(state, action, *, topic=None, profile=None, revision=None, trace="of
             return (datasets.split_users(db, catalog, args.dataset_id, user_column, args.training_percent)
                     if user_column else datasets.split(db, catalog, args.dataset_id, args.date_column, args.training_through))
         if action == "freeze-training":
-            return datasets.freeze_training(db, db.get(args.run))
+            gate.record(args.run)
+            run_record = db.get(args.run)
+            if run_record["action"] == "study" and run_record["parent"]:
+                # Freezing opens the holdout, so it is new work on the order.
+                with scope.guard(state, action, run_id=args.run):
+                    approved_scope(state, db, run_record["parent"], "study")
+            standing.require(state, args.run)
+            monitoring.require_build(state)
+            return datasets.freeze_training(db, run_record, lambda: datasets.registry(ROOT, bundled_only=bundled_only))
         if action == "show":
+            gate.record(args.run)
             return show(db, args.run)
         if action == "approval-request":
             return approval.review_request(args.draft_id, completed(db, args.draft_id, "framing"))
         if action == "framing":
             return frame_once(args, db)
-        return run(args, db)
+        result = run(args, db)
+        if action in ("approve", "order") and result["status"] == "ok":
+            approved = result["run_id"] if action == "approve" else args.parent
+            return {**result, "approval_identity": gate.approval_identity(db.get(approved) if approved else None)}
+        return {**result, **blind.notes(db, result["run_id"], result["output"])} if action == "study" and result["status"] == "ok" else result
     finally:
         db.db.close()

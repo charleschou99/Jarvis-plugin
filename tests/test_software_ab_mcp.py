@@ -1,24 +1,25 @@
 import asyncio
+import json
 import sys
 import tempfile
 import unittest
 import zipfile
 from clients.claude.build_bundle import build
 from pathlib import Path
+from contextlib import closing
+import sqlite3
+from tests.fixtures import history
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 ROOT = Path(__file__).resolve().parents[1]
+AB_REQUEST = json.loads((ROOT/'examples/software-ab-request.json').read_text(encoding='utf-8'))
 
 class SoftwareABAcceptance(unittest.TestCase):
 
     def test_old_profile_brief_remains_bound(self):
         from kit import profiles
         with tempfile.TemporaryDirectory() as root:
-            request = {'question': 'What themes recur?', 'hypothesis': 'Shared themes recur.',
-                       'universe': 'Interviews', 'window': 'During interviews', 'metric': 'Theme frequency',
-                       'benchmark_description': 'Compare participants', 'test': 'Code transcripts',
-                       'deliverable': 'Themes'}
-            profile = profiles.create_profile(root, 'general', request, 'old-profile')
+            profile = profiles.get_profile(root, history.restore(root)['themes']['draft']['profile_id'])
             old_brief = profiles.frame(profile, legacy=True)['brief']
             self.assertEqual(profiles.bound_profile(profile, old_brief), profile)
             altered = {**old_brief, 'question': 'A different question'}
@@ -26,7 +27,15 @@ class SoftwareABAcceptance(unittest.TestCase):
                 profiles.bound_profile(profile, altered)
 
     def test_stdio_workflow(self):
+        """The saved A/B study reads as before over MCP, from source and from the bundle. New work is refused."""
         async def run(root, server_root):
+            state = Path(root)/'state'
+            ids = history.restore(state)
+            old = ids['study']
+            def rows():
+                with closing(sqlite3.connect(state/'journal.sqlite3')) as db:
+                    return [db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in ('runs', 'events', 'dataset_splits')]
+            before = rows()
             params = StdioServerParameters(command=sys.executable, args=['-B', str(server_root/'server.py')], cwd=root,
                                             env={'JARVIS_STATE_DIR':str(Path(root)/'state')})
             async with Client(params) as client:
@@ -34,29 +43,30 @@ class SoftwareABAcceptance(unittest.TestCase):
                     response = await client.call_tool(name, args)
                     self.assertFalse(response.is_error, response.content)
                     return response.structured_content
-                example = await call('jarvis_get_example', topic='software-ab')
-                draft = await call('jarvis_frame_brief', request=example['request'])
-                self.assertEqual(draft['output']['brief']['topic_id'], 'software-ab')
-                neutral = await call('jarvis_frame_brief', request={'question':'What themes occur in these interviews?', 'hypothesis':'Participants describe common themes.', 'universe':'Interview transcripts', 'deliverable':'A thematic summary'})
-                self.assertEqual(neutral['output']['brief']['topic_id'], 'general')
-                self.assertEqual(neutral['output']['execution_readiness'], 'Analysis method needs implementation.')
-                self.assertFalse(neutral['output']['brief']['test_calculation'].get('open_choices'))
-                self.assertEqual(draft['output']['readiness'], 'review', draft)
-                self.assertEqual(draft['output']['execution_readiness'], 'ready', draft)
-                decision = await call('jarvis_approve_brief', draft_id=draft['run_id'], brief_sha256=draft['output']['brief_sha256'], reviewer='SYNTHETIC FIXTURE DECISION')
-                invalid = await client.call_tool('jarvis_split_dataset', {'dataset_id':example['dataset_id'], 'user_column':'user_id','training_through':'2020-01-01'})
-                self.assertTrue(invalid.is_error)
+                async def refused(name, **args):
+                    response = await client.call_tool(name, args)
+                    self.assertTrue(response.is_error, name)
+                    return response.content[0].text
+                await refused('jarvis_get_example', topic='software-ab')
+                for request in (AB_REQUEST, history.THEMES):
+                    self.assertIn('finance-only scope', await refused('jarvis_frame_brief', request=request))
+                    for topic in ('software-ab', 'general', 'equity-events'):
+                        self.assertIn('finance-only scope', await refused('jarvis_frame_brief', request=request, topic=topic))
+                draft = ids['draft']['draft']
+                self.assertIn('finance-only scope', await refused('jarvis_approve_brief', draft_id=draft['run_id'], brief_sha256=draft['brief_sha256']))
+                self.assertIn('finance-only scope', await refused('jarvis_create_work_order', approval_id=ids['approval']['approval']))
+                self.assertIn('finance-only scope', await refused('jarvis_run_study', order_id=ids['order']['order'], dataset_id='synthetic-software-ab'))
+                self.assertIn('finance-only scope', await refused('jarvis_split_dataset', dataset_id='synthetic-software-ab', **history.SPLIT))
+                await refused('jarvis_split_dataset', dataset_id='synthetic-software-ab', user_column='user_id', training_through='2020-01-01')
                 for percentage in ('70', True, 0, 100):
-                    bad = await client.call_tool('jarvis_split_dataset', {'dataset_id': example['dataset_id'], 'user_column': 'user_id', 'training_percent': percentage})
-                    self.assertTrue(bad.is_error, percentage)
-                await call('jarvis_split_dataset', dataset_id=example['dataset_id'], **example['split'])
-                order = await call('jarvis_create_work_order', approval_id=decision['approval_id'])
-                training = await call('jarvis_run_study', order_id=order['run_id'], dataset_id=example['dataset_id'])
-                await call('jarvis_freeze_training', training_run_id=training['run_id'])
-                holdout = await call('jarvis_run_study', order_id=order['run_id'], dataset_id=example['dataset_id'], partition='holdout')
+                    await refused('jarvis_split_dataset', dataset_id='synthetic-software-ab', user_column='user_id', training_percent=percentage)
+                self.assertEqual(rows(), before)
+                async def shown(run_id):
+                    return {'run_id': run_id, 'output': (await call('jarvis_get_run', run_id=run_id))['output']}
+                training, holdout = await shown(old['training']), await shown(old['holdout'])
                 self.assertEqual(training['output']['unit'], 'percentage points')
                 self.assertEqual(holdout['output']['unit'], 'percentage points')
-                profile = draft['output']['profile_id']
+                profile = old['draft']['profile_id']
                 recall = await call('jarvis_recall', profile_id=profile)
                 self.assertEqual({f['run_id'] for f in recall['findings']}, {training['run_id'], holdout['run_id']})
                 self.assertTrue(all(f['evidence_status'] == 'verified' for f in recall['findings']))

@@ -1,11 +1,31 @@
 """Build local briefings and resolve follow-ups without running research."""
 from pathlib import Path
 
-from kit import profiles, interpretations
+from kit import attempts, gate, profiles, interpretations, standing
+from kit.store import MALFORMED, Unreadable
 from . import agenda, feasibility, memory
 
 
+def _settle(state):
+    """Finish what a stopped process left half forgotten, before anything is read or copied."""
+    if not gate.configured():
+        from graph import personal
+        personal.settle(state)
+
+
+def _hidden(state):
+    reason = memory.private(state)
+    return {"personal_memory": reason} if reason else {}
+
+
+def preferences(state):
+    """The person's current notes. In temporary mode, or while a forgetting is unfinished, only the priorities of ideas, and it says so."""
+    _settle(state)
+    return {"preferences": memory.notes(state), **_hidden(state)}
+
+
 def remember(state: Path, *, operation_id, kind, key, value, profile_id=None):
+    _settle(state)
     if profile_id is not None:
         profiles.get_profile(state, profile_id)
     return memory.remember(state, operation_id=operation_id, kind=kind, key=key,
@@ -13,7 +33,7 @@ def remember(state: Path, *, operation_id, kind, key, value, profile_id=None):
 
 
 def _priorities(notes):
-    return {n["profile_id"]: n["value"] for n in notes if n["kind"] == "priority"}
+    return {n["profile_id"]: n["value"] for n in notes if n["kind"] == "priority" and "unreadable" not in n}
 
 
 def _rank(item):
@@ -21,6 +41,32 @@ def _rank(item):
     priority = {"high": 0, "normal": 1, "low": 2}
     attention = {"review_conflict": 0, "changes_requested": 1, "pending": 2}
     return priority[item["priority"]], attention.get(item["status"], 3)
+
+
+_IDENTITY = ("profile_id", "revision", "profile_sha256", "topic_id", "question", "status", "priority")
+
+
+def _shown(items):
+    """A saved briefing may describe results this request may not use now. Such an item keeps its place and its idea only."""
+    if gate.current() is None:
+        return items
+    items = [item for item in items if gate.idea_open(item["profile_id"])]
+    kept = {id(item) for item in gate.readable(items, gate.mentioned)}
+    return [item if id(item) in kept else {key: item[key] for key in _IDENTITY if key in item} for item in items]
+
+
+def _briefing(state, briefing):
+    """A saved briefing as this request may see it. Whoever saved it may have been allowed more."""
+    if briefing is not None and memory.private(state):
+        briefing = {**briefing, "notes": memory.shown(state, briefing["notes"]), **_hidden(state)}
+    if briefing is None or gate.current() is None:
+        return briefing
+    briefing = attempts.shown(state, briefing)
+    return {**briefing, "items": _shown(briefing["items"]), "notes": _notes(briefing["notes"])}
+
+
+def _notes(notes):
+    return [note for note in notes if gate.idea_open(note["profile_id"])]
 
 
 def _profile(state, item):
@@ -53,6 +99,12 @@ def _with_readiness(item, priority, assessment):
             **{key: assessment[key] for key in fields}}
 
 
+def _settled(item):
+    """Without the note on a missing conclusion, which briefings of an earlier version do not have."""
+    outcome = item.get("latest_outcome")
+    return {**item, "latest_outcome": {key: value for key, value in outcome.items() if key != "conclusion_note"}} if isinstance(outcome, dict) else item
+
+
 def _changes(previous, snapshot):
     """Compare content, not timestamps, retry counters or incidental list order."""
     before = {item["profile_id"]: item for item in previous["items"]}
@@ -62,7 +114,7 @@ def _changes(previous, snapshot):
         old = before.pop(pid, None)
         if old is None:
             changes.append({"profile_id": pid, "kind": "added"})
-        elif old != item:
+        elif _settled(old) != _settled(item):
             # Current values are in items; keep the prior evidence for comparison.
             changed = {k: old.get(k) for k in sorted(old.keys() | item.keys())
                        if old.get(k) != item.get(k)}
@@ -83,6 +135,8 @@ def _changes(previous, snapshot):
 
 def daily(state: Path, *, operation_id):
     """A retry must not re-rank the ideas or advance the comparison point."""
+    _settle(state)
+
     def build_items(notes):
         priorities = _priorities(notes)
         items = []
@@ -95,22 +149,37 @@ def daily(state: Path, *, operation_id):
                 continue
             _profile(state, item)
             view = _with_readiness(item, priority, item)
+            view.pop("standing", None)  # A saved briefing gets the standing of the day it is read.
             items.append(view)
         return sorted(items, key=_rank)
 
     from . import reflection
-    snapshot = memory.publish(state, operation_id=operation_id, build_items=build_items,
-                              context=lambda: reflection.latest_change(state))
+
+    def latest_change():
+        try:
+            return reflection.latest_change(state)
+        except (Unreadable, *MALFORMED):
+            return {"unreadable": "The latest research review cannot be read, so its changes are not shown. Restore the state folder from a backup."}
+
+    snapshot = memory.publish(state, operation_id=operation_id, build_items=build_items, context=latest_change)
+    snapshot = _briefing(state, snapshot)
+    snapshot = {**snapshot, "items": standing.marked(state, snapshot["items"])}
+    if "reflection" in snapshot and not gate.readable([snapshot["reflection"]], gate.mentioned):
+        snapshot.pop("reflection")
     previous_id = snapshot["previous_id"]
-    previous = memory.briefing(state, previous_id) if previous_id else None
-    changes = _changes(previous, snapshot) if previous else []
+    try:
+        previous = _briefing(state, memory.briefing(state, previous_id)) if previous_id else None
+        changes = _changes({**previous, "items": standing.marked(state, previous["items"])}, snapshot) if previous else []
+    except (Unreadable, *MALFORMED):
+        changes = []
+        snapshot["unreadable"] = [*snapshot.get("unreadable", ()), {"record": f"briefing {previous_id}", "what": "The briefing before this one cannot be read, so no changes since then are shown."}]
     if "reflection" in snapshot:
         changes.append({"kind": "reflection", "summary": snapshot["reflection"]})
     return {**snapshot, "changes": changes}
 
 
 def investigate(state: Path, *, position, briefing_id=None):
-    snapshot = memory.briefing(state, briefing_id)
+    snapshot = _briefing(state, memory.briefing(state, briefing_id))
     if snapshot is None:
         raise ValueError("No matching briefing. Use the displayed briefing ID or request a morning briefing.")
     if type(position) is not int or not 1 <= position <= len(snapshot["items"]):
@@ -127,9 +196,13 @@ def investigate(state: Path, *, position, briefing_id=None):
     assessment = feasibility.assess(state, profile)
     notes = [n for n in memory.notes(state) if n["profile_id"] in (None, pid)]
     view = _with_readiness(current, _priorities(notes).get(pid, "normal"), assessment)
+    if view.get("evidence") and view["evidence"] == presented.get("evidence"):
+        view = {**{key: value for key, value in view.items() if key != "evidence"}, "left_out": {"evidence": "the same as in presented"}}
+    which = {} if briefing_id is not None else {"briefing_note": f"No briefing_id was given, so this is number {position} of the newest briefing, saved at {snapshot['created']}. "
+                                                                 "Another chat may have asked for it. If the person means an earlier one, pass its briefing_id."}
     return {
-        "briefing_id": snapshot["briefing_id"], "position": position, "presented": presented,
+        "briefing_id": snapshot["briefing_id"], "position": position, "presented": standing.marked(state, presented),
         "current": view,
         "profile_changed": profile["profile_sha256"] != presented["profile_sha256"],
-        "notes": notes, "feasibility": assessment,
+        "notes": notes, "feasibility": assessment, **which, **_hidden(state),
     }

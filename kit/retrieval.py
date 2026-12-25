@@ -5,7 +5,8 @@ from pathlib import Path
 import json
 import re
 
-from . import design as designs, interpretations, profiles, warm
+from . import design as designs, gate, interpretations, profiles, standing, warm
+from .store import MALFORMED
 
 _FIELDS = ('question', 'hypothesis', 'universe', 'population', 'event_definition',
            'window', 'metric', 'unit', 'benchmark', 'benchmark_description', 'analysis_method', 'round_trip_cost',
@@ -196,16 +197,17 @@ def _collect(state, *, paused='keep'):
     revisions, problems = [], []
     if root.is_dir():
         for directory in sorted(root.iterdir()):
-            if not directory.is_dir() or not wanted(directory.name):
+            if not directory.is_dir() or not wanted(directory.name) or not gate.idea_open(directory.name):
                 continue
             for path in sorted(directory.glob('*.json')):
                 if not path.stem.isdecimal():
                     continue
                 try:
                     revisions.append(profiles.get_profile(state, directory.name, int(path.stem)))
-                except (OSError, ValueError, KeyError, TypeError):
+                except MALFORMED + (OSError, ValueError):
                     problems.append({'profile_id': directory.name, 'revision': int(path.stem)})
     notes = memory.notes(state)
+    corrected = {note['seq'] for note in memory.corrections(state, notes)}
     recalled = interpretations.recall(state)
     findings = [f for f in recalled['findings'] if (wanted(f['profile_id']) if f.get('profile_id') else paused != 'only')]
 
@@ -236,7 +238,7 @@ def _collect(state, *, paused='keep'):
     notes_by_profile = {}
     for note in notes:
         notes_by_profile.setdefault(note['profile_id'], []).append(note)
-    candidates = []
+    candidates, untested = [], gate.limited('untested', gate.NO_STUDY)
     for profile in revisions + list(recovered.values()):
         research = profile['research']
         design = {key: research.get(key) for key in _FIELDS if research.get(key) not in (None, '', [], {})}
@@ -249,15 +251,19 @@ def _collect(state, *, paused='keep'):
                          'question': research.get('question'), 'design': dict(design),
                          'profile_sha256': profile['profile_sha256'],
                          'rationale': finding.get('rationale') if verified else None,
-                         'conclusion': finding.get('conclusion') if finding else 'untested',
+                         'conclusion': finding.get('conclusion') if finding else untested,
                          'limitations': finding.get('limitations') if verified else None,
                          'revisit': finding.get('revisit') if finding else None,
                          'evidence_sha256': finding.get('evidence_sha256') if finding else None,
                          'evidence_status': finding.get('evidence_status') if finding else None,
-                         'study_status': finding.get('status') if finding else 'untested',
+                         'study_status': finding.get('status') if finding else untested,
                          'priority': next((n['value'] for n in profile_notes if n['kind'] == 'priority'), None),
-                         'corrections': [n for n in profile_notes if n['kind'] == 'correction'],
+                         'corrections': [n for n in profile_notes if n['seq'] in corrected],
                          'differences': []}
+            if finding and 'conclusion_note' in finding:
+                candidate['conclusion_note'] = finding['conclusion_note']
+            if finding and 'attempts_note' in finding:
+                candidate['attempts_note'] = finding['attempts_note']
             if finding:
                 candidate['design']['dataset_id'] = finding.get('dataset_id')
                 candidate['design']['partition'] = finding.get('partition')
@@ -278,11 +284,16 @@ def _collect(state, *, paused='keep'):
                 'unreadable_revisions': problems, 'orphaned_findings': orphan_count,
                 'unmatched_revisions': len(orphan_keys) - len(recovered),
                 'paused_left_out': 0,
-                'scope': 'Saved local profile revisions and verified journal findings; external or unsaved work is not searched.'}
+                'scope': gate.limited(
+                    'Saved local profile revisions and verified journal findings; external or unsaved work is not searched.',
+                    'Saved local profile revisions and verified journal findings that this request may use, also in every count here; '
+                    'external or unsaved work is not searched.')}
     if paused == 'drop':
         saved = {f.get('profile_id') for f in recalled['findings']}
-        saved |= {d.name for d in root.iterdir() if d.is_dir()} if root.is_dir() else set()
+        saved |= {d.name for d in root.iterdir() if d.is_dir() and gate.idea_open(d.name)} if root.is_dir() else set()
         coverage['paused_left_out'] = len(saved & paused_ids)
+        if unsure := memory.unsure_ideas(state, saved - {None}):
+            coverage['priority_unreadable'] = sorted(unsure)
     return candidates, coverage
 
 
@@ -1128,6 +1139,7 @@ def _sibling(snapshot):
             'partition': (snapshot.get('design') or {}).get('partition'),
             'study_status': snapshot.get('study_status'), 'conclusion': snapshot.get('conclusion'),
             'evidence_status': snapshot.get('evidence_status'),
+            **({'attempts_note': snapshot['attempts_note']} if 'attempts_note' in snapshot else {}),
             'differences': list(snapshot.get('differences') or [])}
 
 
@@ -1229,6 +1241,8 @@ def _warnings(coverage):
     unavailable = coverage.get('unavailable_findings') or 0
     if unavailable:
         warnings.append(f'{unavailable} finding(s) are not verified; their results stay withheld.')
+    if unsure := coverage.get('priority_unreadable'):
+        warnings.append(f"A note about priority cannot be read or names an idea that is not here, so these ideas may be paused: {', '.join(unsure[:5])}{', and more' if len(unsure) > 5 else ''}. Ask the researcher.")
     unread = coverage.get('unreadable_revisions') or []
     if unread:
         warnings.append(f'{len(unread)} profile revision(s) could not be read.')
@@ -1271,9 +1285,9 @@ def _paused_pointers(candidates, query, design):
     pointers = []
     for _score_value, _hits, row in rows[:10]:
         verified = row.get('evidence_status') == 'verified'
-        conclusion = row.get('conclusion') if verified else ('untested' if not row.get('run_id') else 'unverified')
+        conclusion = row.get('conclusion') if verified else (gate.limited('untested', gate.NO_STUDY) if not row.get('run_id') else row['conclusion'] if row.get('evidence_status') in standing.HELD else 'unverified')
         pointers.append({'profile_id': row.get('profile_id'), 'question': row.get('question'),
-                         'conclusion': conclusion})
+                         'conclusion': conclusion, **({'attempts_note': row['attempts_note']} if 'attempts_note' in row else {})})
     return pointers
 
 
@@ -1298,8 +1312,11 @@ def search(state, *, query, design=None, reproduce=False, include_paused=False):
             # Include paused candidates even when the visible list is unchanged.
             key = warm.digest("search", query, design, reproduce, include_paused,
                               candidates, coverage, paused_candidates)
+            if gate.governed():
+                key = warm.digest("limited", key)  # The words differ under a policy.
             hit = warm.get(key)
             if hit is not None:
+                gate.cached()  # The key holds the findings this request may see. This asks that it still may.
                 return hit
         result = _answer(query, design, reproduce, include_paused, candidates, coverage, paused_candidates)
         if key:
@@ -1335,11 +1352,12 @@ def _answer(query, design, reproduce, include_paused, candidates, coverage, paus
             break
     warnings = _warnings(coverage)
     unknown = coverage.get('unknown_profile_findings') or 0
+    none_found = gate.limited('no saved matching design was found.', 'no matching design that this request may use was found.')
     if not selected:
         match = 'new'
         differences = []
-        response = _RESPONSES['new']
-        next_step = 'Continue research intake; no saved matching design was found.'
+        response = gate.limited(_RESPONSES['new'], 'No supported match found in the history that this request may use.')
+        next_step = 'Continue research intake; ' + none_found
     else:
         differences = [] if leaders else list(related[0][2]['differences'])
         match = _leader_class(query, design, leaders) if leaders else 'related'
@@ -1362,11 +1380,13 @@ def _answer(query, design, reproduce, include_paused, candidates, coverage, paus
         match = 'reproduction'
         response = _RESPONSES['reproduction']
     elif warnings and match == 'new':
-        next_step = 'Review coverage warnings, then continue research intake; no saved matching design was found.'
+        next_step = 'Review coverage warnings, then continue research intake; ' + none_found
     elif warnings:
         next_step = next_step + ' Review coverage warnings before relying on a withheld result.'
     if selected and match in ('exact', 'equivalent', 'reproduction'):
-        if selected[0].get('evidence_status') != 'verified':
+        if selected[0].get('evidence_status') in standing.HELD:
+            next_step = 'Design match only. This idea was studied, and that study is not in good standing. Do not rely on its result.'
+        elif selected[0].get('evidence_status') != 'verified':
             next_step = 'Design match only. Recover and verify the source before relying on a result.'
         elif selected[0].get('result_conflict'):
             next_step = 'Recall all conflicting runs. Report their scopes separately before drawing a conclusion.'

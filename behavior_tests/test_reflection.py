@@ -20,6 +20,9 @@ from kit import profiles
 from kit import engine, interpretations
 from kit.lesson_experiment import SCOPED_CASE_ID, stable_lesson_id
 from kit.store import encode, read, settings
+from spec_support import specified
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 CONSTITUENT = 'Missing historical constituent membership; constituent data is unavailable.'
 _NO_OBSERVATION = 'No grounded observation recorded.'
@@ -186,7 +189,7 @@ def _register_panel(directory, dataset_id, rows):
     entries = json.loads(manifest.read_text(encoding='utf-8')) if manifest.is_file() else {}
     entries[dataset_id] = {
         'kind': 'observations', 'path': path.name, 'source': 'probe ' + dataset_id,
-        'version': '1', 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        'version': '1', 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'asset_class': 'listed-options'}
     manifest.write_text(json.dumps(entries), encoding='utf-8')
     return manifest
 
@@ -422,10 +425,15 @@ class ReflectionTests(unittest.TestCase):
         _assert_grounded(self, self.state, result)
 
     def test_review_rechecks_validation_without_rewriting_past_sources(self):
-        manifest = _register_panel(self.state, 'panel', _panel_rows('evt', 'test', '3'))
-        with patch.dict(os.environ, {'JARVIS_DATASETS_FILE': str(manifest)}):
+        # Only data that identifies its events can be shown to be new, and so be validated.
+        rows = [{**row, 'instrument': 'SYN' + row['event_id'], 'event_type': 'addition', 'available_at': row['date'] + 'T13:30:00Z'}
+                for row in _panel_rows('evt', 'test', '3')]
+        manifest = _register_panel(self.state, 'panel', rows)
+        self.enterContext(patch.dict(os.environ, {'JARVIS_DATASETS_FILE': str(manifest), 'JARVIS_EXPOSURE_FILE': str(Path(self.enterContext(TemporaryDirectory())) / 'shared.sqlite3')}))
+        with patch.dict(os.environ):
             request = read(ROOT / 'examples/index-request.json')
             request['validation_criteria'] = {'min_sample_size': 2, 'mean_excess_above': '0.1'}
+            request = specified(request, '2025-01-03')
             draft = _operate(self.state, 'framing', topic='index-options', request=request, operation_id='frame')
             approved = _operate(self.state, 'approve', parent=draft['run_id'],
                                 hash=draft['output']['brief_sha256'], reviewer='TEST ONLY')
@@ -544,7 +552,7 @@ class ReflectionTests(unittest.TestCase):
 
     def test_review_does_not_change_research_records(self):
         profile = profiles.create_profile(
-            self.state, 'index-options', {'question': 'Are gaps priced in?'}, 'idea')
+            self.state, 'index-options', {'question': 'Are gaps priced in?', 'market': ['equities']}, 'idea')
         _journal(self.state, [(
             'run-failed', 'study', '2026-12-01T00:00:00+00:00', None, 'failed',
             encode({'profile_id': profile['profile_id']}), encode({'error': 'Closed without a result.'}),

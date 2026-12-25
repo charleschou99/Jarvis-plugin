@@ -7,6 +7,7 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 
+from kit import gate
 from kit.store import digest, encode
 
 _DB = "colleague.sqlite3"
@@ -82,4 +83,5 @@ def _iso_day(day: dict) -> str:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
+    gate.unavailable("boundary:run_colleague_preview")
     return sqlite3.connect(path, timeout=30, isolation_level=None)

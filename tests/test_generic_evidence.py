@@ -97,10 +97,10 @@ class GeneralResearchRetrievalTests(unittest.TestCase):
 
     def test_real_custom_topic_recall_keeps_scientific_vocabulary(self):
         import tempfile
-        from kit import profiles, retrieval
+        from kit import retrieval
+        from tests.fixtures import history
         with tempfile.TemporaryDirectory() as state:
-            profiles.create_topic(state, "battery", "Battery science", "Battery reliability")
-            profiles.create_profile(state, "battery", {"question": "Does humidity affect battery performance gap?", "metric": "performance gap"}, "battery-idea")
+            history.restore(state)  # holds a battery topic saved before Jarvis became finance-only
             result = retrieval.search(state, query="Have we studied whether humidity affects battery performance gap?")
             self.assertEqual(len(result["candidates"]), 1)
             self.assertEqual(result["candidates"][0]["differences"], [])

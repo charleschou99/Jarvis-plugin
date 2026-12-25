@@ -10,10 +10,14 @@ import re
 import secrets
 from urllib.parse import parse_qs
 
+from kit import protocol, specification
+from kit.authority import LOCAL
 from kit.calculations import FIELDS as CALCULATION_FIELDS
 from review_queue import ReviewConflict
 
 UI_PORT = 8772
+# What the name on the page is worth. Only a signed decision, checked elsewhere, is more than a claim.
+IDENTITY_NOTE = {LOCAL: "typed name, unauthenticated_local", "host_supplied": "name supplied by the host"}
 TIMEOUT = 10
 REVIEW_PATH = re.compile(r"/review/([a-f0-9]{32})(/brief\.json)?")
 RECIPE_PATH = re.compile(r"/recipe-review/([a-f0-9]{32})(?:/(configuration\.json|implementation\.py|change\.diff))?")
@@ -143,6 +147,10 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                     rendered = display(item)
                 details.append(f'<dt>{escape(name.replace("_", " ").capitalize())}</dt><dd>{rendered}</dd>')
             return f"<dt>{label}</dt><dd><p>{display(value)}</p><dl>{''.join(details)}</dl></dd>"
+        if key in ("specification", "protocol") and isinstance(value, dict):
+            stated = specification if key == "specification" else protocol
+            clauses = "".join(f"<dt>{escape(name)}</dt><dd>{escape(words)}</dd>" for name, words in stated.lines(value))
+            return f"<dt>{label}</dt><dd><dl>{clauses}</dl></dd>"
         if key == "analysis_method" and isinstance(value, dict):
             # Jarvis writes an installed method's name and description from the module that runs.
             installed = bool(value.get("implementation_sha256"))
@@ -164,8 +172,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                 return f"<dt>{label}</dt><dd>Matched control · {display(value.get('name'))}<br>Column · {display(value.get('column'))}</dd>"
         return f"<dt>{label}</dt><dd>{display(value)}</dd>"
 
-    primary = ("topic_id", "profile_id", "revision", "question", "hypothesis", "population", "universe",
-               "window", "metric", "benchmark", "analysis_method", "test", "risk", "deliverable",
+    primary = ("topic_id", "profile_id", "revision", "question", "hypothesis", "population", "universe", "market",
+               "window", "metric", "benchmark", "analysis_method", "test", "specification", "protocol", "risk", "deliverable",
                "implementation_requirements", "open_questions")
     fields = "".join(field(key) for key in primary if key in brief)
     provenance = "".join(field(key) for key in brief if key not in primary and key != "test_calculation")
@@ -201,7 +209,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     status = escape(data["status"].replace("_", " ").capitalize())
     error_banner = f'<p class="error" role="alert">{escape(error)}</p>' if error else ""
     return page("Review research brief",
-                f'<h1>Review research brief</h1><p>{status} · Reviewer {escape(reviewer)}</p>'
+                f'<h1>Review research brief</h1><p>{status} · Reviewer {escape(reviewer)} ({IDENTITY_NOTE[data.get("approval_identity", LOCAL)]})</p>'
                 f'<p>Draft <code>{escape(request["draft_id"])}</code></p>{error_banner}'
                 f'<section><h2>Stored brief</h2><dl>{fields}</dl>'
                 f'<p>SHA-256 <code>{escape(request["brief_sha256"])}</code></p>'

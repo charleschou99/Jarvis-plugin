@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, redirect_stdout, redirect_stderr
 from copy import deepcopy
+import os
 import io
 import json
 from pathlib import Path
@@ -12,11 +13,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from kit import profiles, research
+from kit import profiles, research, scope
 from kit.store import Journal, digest, encode, read
 from run import main
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 
 class ProfileTests(unittest.TestCase):
@@ -39,16 +45,16 @@ class ProfileTests(unittest.TestCase):
     def test_distinct_ideas_defaults_and_revision_files(self):
         topic = profiles.create_topic(self.state, "earnings", "Earnings", "Issuer earnings",
                                        ["Use point-in-time data"], {"risk": "Sector overlap"})
-        one = profiles.create_profile(self.state, "earnings", {"question": "Original question", "risk": "Timing"}, "one")
-        two = profiles.create_profile(self.state, "earnings", {"question": "Another question"}, "two")
+        one = profiles.create_profile(self.state, "earnings", {"question": "Original stock returns question", "risk": "Timing"}, "one")
+        two = profiles.create_profile(self.state, "earnings", {"question": "Another stock returns question"}, "two")
         self.assertNotEqual(one["profile_id"], two["profile_id"])
         self.assertEqual(one["research"]["risk"], "Timing")
         self.assertEqual(two["research"]["risk"], "Sector overlap")
         topic["defaults"]["risk"] = "New default"
         (self.state / "topics/topic-earnings.json").write_text(encode(topic))
-        retry = profiles.create_profile(self.state, "earnings", {"question": "Another question"}, "two")
+        retry = profiles.create_profile(self.state, "earnings", {"question": "Another stock returns question"}, "two")
         self.assertEqual(retry, two)
-        three = profiles.create_profile(self.state, "earnings", {"question": "Third question"}, "three")
+        three = profiles.create_profile(self.state, "earnings", {"question": "Third stock returns question"}, "three")
         self.assertEqual(three["research"]["risk"], "New default")
         for profile in (one, two, three):
             self.assertTrue((self.state / "profiles" / profile["profile_id"] / "1.json").is_file())
@@ -175,7 +181,8 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profiles.frame(saved)["brief"]["analysis_method"], bound)
         # Rebinding a replacement module under the same name requires its own formula.
         replacement = {**profiles.implementation(bound), "implementation_sha256": "0" * 64}
-        with patch("kit.profiles.implementation", return_value=replacement):
+        with (patch("kit.profiles.implementation", return_value=replacement),
+              patch.dict(scope.METHODS["paired_event_change"], implementations=("0" * 64,))):
             revised = profiles.revise_profile(self.state, saved["profile_id"], {}, 1, "same-module")
             self.assertNotIn("latex", profiles.frame(revised)["brief"]["test_calculation"])
             self.assertIn("latex", profiles.frame(saved)["brief"]["test_calculation"])
@@ -213,19 +220,19 @@ class ProfileTests(unittest.TestCase):
         (topics / "topic-My_Notes.json").write_text("{}")
         (topics / "topic-broken.json").write_text("not json")
         (topics / "topic-handmade.json").write_text(json.dumps(
-            {"schema_version": 2, "topic_id": "handmade", "name": "Handmade", "scope": "Anything"}))
+            {"schema_version": 2, "topic_id": "handmade", "name": "Handmade", "scope": "Anything", "market": ["equities"]}))
         listed = profiles.list_topics(self.state)
         self.assertEqual(listed["earnings"], good)
         self.assertEqual((listed["handmade"]["rules"], listed["handmade"]["defaults"]), ([], {}))
         for name in ("My_Notes", "broken"):
             self.assertIn(f"topic-{name}.json", listed[name]["error"])
-        idea = profiles.create_profile(self.state, "handmade", {"question": "A question"}, "handmade-idea")
+        idea = profiles.create_profile(self.state, "handmade", {"question": "A stock question"}, "handmade-idea")
         damaged = self.create()
         (self.state / "profiles" / damaged["profile_id"] / "1.json").write_text("{}")
         summaries = {item["profile_id"]: item for item in profiles.list_profiles(self.state)}
         self.assertEqual(summaries[idea["profile_id"]], {
             "profile_id": idea["profile_id"], "revision": 1, "topic_id": "handmade",
-            "original_question": "A question", "hypothesis": "", "profile_sha256": idea["profile_sha256"]})
+            "original_question": "A stock question", "hypothesis": "", "profile_sha256": idea["profile_sha256"]})
         self.assertIn("error", summaries[damaged["profile_id"]])
         self.assertEqual([item["profile_id"] for item in profiles.list_profiles(self.state, "handmade")],
                          [idea["profile_id"]])
@@ -321,8 +328,11 @@ class ProfileTests(unittest.TestCase):
 
     def test_framing_inherits_discovery_topic_and_rejects_conflicts(self):
         profiles.create_topic(self.state, "earnings", "Earnings", "Issuer earnings")
-        packet = ROOT / "examples/packet.json"
-        fixture = ROOT / "examples/discovery-replay.json"
+        # The shipped packet asks about index options, which an equity topic does not cover.
+        body = {**read(ROOT / "examples/packet.json"), "theme": "How might a scheduled rebalance affect constituent stock returns?"}
+        packet, fixture = self.state / "packet.json", self.state / "replay.json"
+        packet.write_text(encode(body), encoding="utf-8")
+        fixture.write_text(encode({**read(ROOT / "examples/discovery-replay.json"), "packet_sha256": digest(body)}), encoding="utf-8")
         discovery = self.cli("--topic", "earnings", "discovery", packet, "--fixture", fixture)
         selection = ("--from-run", discovery["run_id"], "--candidate", "lead")
         request = ROOT / "examples/equity-request.json"
@@ -382,7 +392,9 @@ class ProfileTests(unittest.TestCase):
         draft = profiles.frame(original)
         approved = research.approve(draft, draft["brief_sha256"], "Synthetic reviewer", original)
         changed = {**profiles.implementation(original["research"]["analysis_method"]), "implementation_sha256": "0" * 64}
-        with patch("kit.profiles.implementation", return_value=changed):
+        # The new version has been reviewed into the catalog. Without that, scope refuses the rebinding.
+        with (patch("kit.profiles.implementation", return_value=changed),
+              patch.dict(scope.METHODS["paired_event_change"], implementations=("0" * 64,))):
             self.assertEqual(profiles.frame(original)["execution_readiness"], profiles.IMPLEMENTATION_CHANGED)
             with self.assertRaisesRegex(ValueError, "no longer matches its installed implementation"):
                 research.work_order(approved, original)

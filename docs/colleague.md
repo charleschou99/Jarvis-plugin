@@ -7,14 +7,18 @@ not a scheduled service, live-model evaluation, approval or study execution.
 
 ## Try it in PowerShell
 
-Use Python 3.11+ from the repository root of a clone that has the tag
-`jarvis-0.4.2-baseline` (`82bb593c4bb6803c13ca5ec2a20c0c44e4bdeb8f`, Jarvis 0.4.2). No provider or
-plugin installation is needed. The quick, disposable run is `python -B -m benchmark.week`.
-To keep a journal and inspect the evidence after the run:
+Start in the Jarvis-plugin checkout with Python 3.11+, a sibling Jarvis-benchmark checkout and the plugin tag `jarvis-0.4.2-baseline` (`82bb593c4bb6803c13ca5ec2a20c0c44e4bdeb8f`). The runner creates a temporary journal unless you supply `--state`. No provider or installed plugin is needed.
 
 ```powershell
-$trial = "var/week-$([guid]::NewGuid())"
-python -B -m benchmark.week --state $trial --report "$trial.json"
+$plugin = (Get-Location).Path
+$trial = Join-Path $env:TEMP ("jarvis-week-" + [guid]::NewGuid())
+Push-Location ../Jarvis-benchmark
+try {
+    python -B -m benchmark.week --plugin-root $plugin --state $trial --report "$trial.json"
+    if ($LASTEXITCODE) { throw "Replay failed" }
+} finally {
+    Pop-Location
+}
 python -B -m colleague --state $trial show
 python -B -m colleague --state $trial show iv
 python -B -m colleague --state $trial --json show gaps

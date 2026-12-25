@@ -8,11 +8,11 @@ from unittest.mock import patch
 from daily import service
 from kit import interpretations, profiles, retrieval
 
-BATTERY = 'Does humidity affect battery capacity?'
-GARDEN = 'Does shade reduce soil temperature in urban gardens?'
-RESERVOIR = 'Do rainfall events change reservoir levels?'
+DIVIDEND = 'Does a special dividend lower turnover among utility companies?'
+DELETION = 'Does index deletion widen bid-ask spreads for small caps?'
+UPGRADE = 'Do analyst upgrades lift airline stock prices?'
 GAPS = 'Do US equity overnight gaps fill by the next close?'
-SCOPES = (BATTERY, GARDEN, RESERVOIR, GAPS)
+SCOPES = (DIVIDEND, DELETION, UPGRADE, GAPS)
 POINTER_KEYS = {'profile_id', 'question', 'conclusion'}
 
 
@@ -26,7 +26,7 @@ def build(state, ideas, skip=()):
         # aside here so the saved profiles stay exactly as this file's equivalence checks expect.
         with patch.object(profiles, 'find_duplicates', return_value=[]):
             created = profiles.create_profile(state, 'equity-events',
-                                              {'question': idea['question'], **idea.get('design', {})}, idea['key'])
+                                              {'question': idea['question'], 'market': ['equities'], **idea.get('design', {})}, idea['key'])
         pid = pids[idea['key']] = created['profile_id']
         for revision in range(2, idea.get('revisions', 1) + 1):
             profiles.revise_profile(state, pid, {'window': f'window {revision}'}, revision - 1, f"{idea['key']}-r{revision}")
@@ -88,19 +88,19 @@ def idea(key, question, *runs, **extra):
 RUN = {}
 JOURNALS = {
     'paused idea is the exact match': (
-        [idea('battery', BATTERY, RUN, priority='paused'), idea('garden', GARDEN, RUN)], 'battery'),
+        [idea('dividend', DIVIDEND, RUN, priority='paused'), idea('deletion', DELETION, RUN)], 'dividend'),
     'paused idea has sibling runs and revisions': (
-        [idea('battery', BATTERY, RUN, {'partition': 'holdout'}, {'revision': 2, 'conclusion': 'promising'},
+        [idea('dividend', DIVIDEND, RUN, {'partition': 'holdout'}, {'revision': 2, 'conclusion': 'promising'},
               revisions=2, priority='paused'),
-         idea('garden', GARDEN, RUN), idea('res', RESERVOIR, RUN)], 'battery'),
+         idea('deletion', DELETION, RUN), idea('upgrade', UPGRADE, RUN)], 'dividend'),
     'paused near-duplicate of an active idea': (
         [idea('gaps', GAPS, RUN), idea('gaps-copy', GAPS, {'conclusion': 'promising'}, priority='paused')], 'gaps-copy'),
     'paused idea with only unverified and no runs': (
-        [idea('battery', BATTERY, {'verified': False}, priority='paused'), idea('garden', GARDEN),
-         idea('res', RESERVOIR, RUN)], 'battery'),
+        [idea('dividend', DIVIDEND, {'verified': False}, priority='paused'), idea('deletion', DELETION),
+         idea('upgrade', UPGRADE, RUN)], 'dividend'),
     'two paused ideas': (
-        [idea('battery', BATTERY, RUN, priority='paused'), idea('garden', GARDEN, RUN, priority='paused'),
-         idea('res', RESERVOIR, RUN)], 'battery'),
+        [idea('dividend', DIVIDEND, RUN, priority='paused'), idea('deletion', DELETION, RUN, priority='paused'),
+         idea('upgrade', UPGRADE, RUN)], 'dividend'),
 }
 
 
@@ -162,22 +162,22 @@ class PausedLeavesSearch(unittest.TestCase):
     def test_exact_match_that_is_paused_becomes_new_with_a_pointer_not_a_candidate(self):
         ideas, _ = JOURNALS['paused idea is the exact match']
         journal = Journal(self, ideas)
-        found = journal.search(BATTERY)
+        found = journal.search(DIVIDEND)
         self.assertEqual(found['match_class'], 'new')
         self.assertEqual(found['candidates'], [])
         self.assertEqual(found['coverage']['paused_left_out'], 1)
         self.assertEqual(len(found['paused_matches']), 1)
         self.assertTrue(any('include_paused' in w for w in found['warnings']))
-        self.assertEqual(journal.search(BATTERY, include_paused=True)['match_class'], 'exact')
+        self.assertEqual(journal.search(DIVIDEND, include_paused=True)['match_class'], 'exact')
 
     def test_pointer_list_holds_three_fields_and_only_real_matches(self):
         ideas, _ = JOURNALS['paused idea has sibling runs and revisions']
         journal = Journal(self, ideas)
-        found = journal.search(BATTERY)
+        found = journal.search(DIVIDEND)
         pointer, = found['paused_matches']
         self.assertEqual(set(pointer), POINTER_KEYS)
-        self.assertEqual(pointer['profile_id'], journal.pid['battery'])
-        self.assertEqual(pointer['question'], BATTERY)
+        self.assertEqual(pointer['profile_id'], journal.pid['dividend'])
+        self.assertEqual(pointer['question'], DIVIDEND)
         self.assertIsInstance(pointer['conclusion'], str)
         flattened = repr(found['paused_matches'])
         for leaked in ('synthetic-v1', 'mean', 'hash', 'holdout', 'run0', 'window'):
@@ -200,41 +200,41 @@ class PausedLeavesSearch(unittest.TestCase):
         for value in ('high', 'normal', 'low'):
             with self.subTest(value=value):
                 journal = Journal(self, ideas)
-                self.assertEqual(journal.search(BATTERY)['candidates'], [])
-                journal.pause('battery', value)
-                back = journal.search(BATTERY)
+                self.assertEqual(journal.search(DIVIDEND)['candidates'], [])
+                journal.pause('dividend', value)
+                back = journal.search(DIVIDEND)
                 self.assertEqual(back['match_class'], 'exact')
-                self.assertEqual(back['candidates'][0]['profile_id'], journal.pid['battery'])
+                self.assertEqual(back['candidates'][0]['profile_id'], journal.pid['dividend'])
                 self.assertEqual(back['coverage']['paused_left_out'], 0)
                 self.assertEqual(back['paused_matches'], [])
                 self.assertFalse(any('paused' in w for w in back['warnings']))
-                journal.pause('battery', 'paused')
-                self.assertEqual(journal.search(BATTERY)['candidates'], [])
+                journal.pause('dividend', 'paused')
+                self.assertEqual(journal.search(DIVIDEND)['candidates'], [])
 
     def test_include_paused_must_be_boolean(self):
         journal = Journal(self, JOURNALS['two paused ideas'][0])
         with self.assertRaises(ValueError):
-            journal.search(BATTERY, include_paused='yes')
+            journal.search(DIVIDEND, include_paused='yes')
 
     def test_direct_lookups_still_reach_a_paused_idea(self):
         ideas, _ = JOURNALS['paused idea is the exact match']
         journal = Journal(self, ideas, serve_findings=False)
-        pid = journal.pid['battery']
+        pid = journal.pid['dividend']
         profile = profiles.get_profile(journal.state, pid)
-        self.assertEqual(profile['research']['question'], BATTERY)
-        def resolved(state, profile_id=None, run_id=None):
+        self.assertEqual(profile['research']['question'], DIVIDEND)
+        def resolved(state, profile_id=None, run_id=None, stored=None):
             return [(dict(f, evidence_status='verified', conclusion='unsupported'), None) for f in journal.findings
                     if profile_id in (None, f['profile_id']) and run_id in (None, f['run_id'])]
 
         with patch.object(interpretations, 'resolved_findings', side_effect=resolved):
             by_profile = interpretations.recall(journal.state, profile_id=pid)
-            by_run = interpretations.recall(journal.state, run_id='battery-run0')
-            self.assertEqual([f['run_id'] for f in by_profile['findings']], ['battery-run0'])
-            self.assertEqual([f['run_id'] for f in by_run['findings']], ['battery-run0'])
+            by_run = interpretations.recall(journal.state, run_id='dividend-run0')
+            self.assertEqual([f['run_id'] for f in by_profile['findings']], ['dividend-run0'])
+            self.assertEqual([f['run_id'] for f in by_run['findings']], ['dividend-run0'])
             self.assertIn(pid, {p['profile_id'] for p in by_profile['profiles']})
             self.assertNotIn('paused_left_out', by_profile)
             # What the server passes for a free-text query alone: paused ideas stay out, and are counted.
-            quiet = interpretations.recall(journal.state, query='battery', include_paused=False)
+            quiet = interpretations.recall(journal.state, query='dividend', include_paused=False)
             self.assertEqual(quiet['findings'], [])
             self.assertEqual(quiet['profiles'], [])
             self.assertEqual(quiet['paused_left_out'], 1)

@@ -15,7 +15,7 @@ from check_mcp import call
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from benchmark.week_baseline import _request as synthetic_gap_request
+from tests.daily_fixture import _request as synthetic_gap_request
 from clients.claude.build_bundle import build
 
 

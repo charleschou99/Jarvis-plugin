@@ -46,6 +46,8 @@ EXPECTED_STORES = {
     "jarvis_list_datasets": (True, frozenset()),
     "jarvis_list_runs": (True, frozenset()),
     "jarvis_get_run": (True, frozenset()),
+    "jarvis_assess_family": (True, frozenset()),
+    "jarvis_monitoring": (True, frozenset()),
     "jarvis_submit_review": (False, frozenset({"reviews"})),
     "jarvis_review_recipe": (False, frozenset({"reviews"})),
     "jarvis_approve_brief": (False, frozenset({"journal", "reviews"})),
@@ -66,8 +68,30 @@ EXPECTED_STORES = {
     "jarvis_frame_brief": (False, frozenset({"journal", "profiles", "reviews", "framing"})),
     "jarvis_create_work_order": (False, frozenset({"journal"})),
     "jarvis_split_dataset": (False, frozenset({"journal"})),
-    "jarvis_freeze_training": (False, frozenset({"journal"})),
-    "jarvis_run_study": (False, frozenset({"journal"})),
+    "jarvis_freeze_training": (False, frozenset({"journal", "exposure"})),
+    "jarvis_run_study": (False, frozenset({"journal", "exposure"})),
+    "jarvis_list_preferences": (True, frozenset()),
+    "jarvis_research_status": (True, frozenset()),
+    "jarvis_start_research": (False, frozenset({"research"})),
+    "jarvis_propose_experiment": (False, frozenset({"research"})),
+    "jarvis_pause_research": (False, frozenset({"research"})),
+    "jarvis_resume_research": (False, frozenset({"research"})),
+    "jarvis_stop_research": (False, frozenset({"research"})),
+    "jarvis_research_report": (True, frozenset()),
+    "jarvis_compare_experiments": (True, frozenset()),
+    "jarvis_graph_search": (True, frozenset()),
+    "jarvis_graph_expand": (True, frozenset()),
+    "jarvis_graph_explain": (True, frozenset()),
+    "jarvis_graph_connect": (True, frozenset()),
+    "jarvis_research_gaps": (True, frozenset()),
+    "jarvis_list_memory": (True, frozenset()),
+    "jarvis_graph_view": (True, frozenset()),
+    "jarvis_suggest_memory": (False, frozenset({"memory", "daily", "reflection"})),
+    "jarvis_link_records": (False, frozenset({"memory"})),
+    "jarvis_decide_memory": (False, frozenset({"memory", "daily", "reflection"})),
+    "jarvis_correct_memory": (False, frozenset({"memory", "daily", "reflection"})),
+    "jarvis_forget_memory": (False, frozenset({"memory", "daily", "reflection"})),
+    "jarvis_memory_settings": (False, frozenset({"memory"})),
 }
 
 
@@ -75,12 +99,16 @@ def bucket(path):
     name = path.rsplit("/", 1)[-1]
     if name.startswith("journal.sqlite3"):
         return "journal"
+    if name.startswith("exposure.sqlite3"):
+        return "exposure"
     if name.startswith("reviews.sqlite3"):
         return "reviews"
     if name.startswith("interpretations.sqlite3"):
         return "interpretations"
     if name.startswith("daily.sqlite3"):
         return "daily"
+    if name.startswith("memory.sqlite3"):
+        return "memory"
     if name.startswith("reflection.sqlite3"):
         return "reflection"
     if name.startswith("lesson_decisions.sqlite3"):
@@ -180,7 +208,7 @@ class AuthorityMcpTests(unittest.TestCase):
         names = [tool.name for tool in tools]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), set(EXPECTED_STORES))
-        self.assertEqual(len(EXPECTED_STORES), 39)
+        self.assertEqual(len(EXPECTED_STORES), 63)
         for tool in tools:
             readonly, _stores = EXPECTED_STORES[tool.name]
             self.assertEqual(read_only_hint(tool), readonly, tool.name)
@@ -282,6 +310,7 @@ class AuthorityMcpTests(unittest.TestCase):
             "topic_id": "authority-topic",
             "name": "Authority topic",
             "scope": "Synthetic authority checks only",
+            "market": ["equities"],
         }, require_change=True))
         self.assertEqual(created.get("topic_id") or created.get("id"), "authority-topic")
         profile = payload_of(await self._call(client, "jarvis_create_profile", {
@@ -330,7 +359,7 @@ class AuthorityMcpTests(unittest.TestCase):
         }, require_change=True))
         parked = payload_of(await self._call(client, "jarvis_frame_brief", {
             "topic": "equity-events",
-            "request": {**other_request, "question": "A third idea is waiting on requested changes.",
+            "request": {**other_request, "question": "A third stock return idea is waiting on requested changes.",
                         "hypothesis": "A third authority idea differs from the second."},
             "operation_id": "auth-frame-c",
         }, require_change=True))

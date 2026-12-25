@@ -2,15 +2,16 @@
 import json
 import sqlite3
 from pathlib import Path
+from kit import gate, identity, standing
 from kit.lesson_experiment import (
     ADOPTION_EVIDENCE, SCOPED_CASE_ID, SCOPED_CASE_SCOPE, grade_scoped_attempt, maps_to_constituent_lesson,
     same_constituent_lesson, scoped_case)
-from kit.store import digest, encode, now
+from kit.store import digest, encode, forgiving, loads, now
 
 
 def _proposals(state):
     from .reflection import proposals
-    return proposals(state)
+    return gate.readable(proposals(state), gate.mentioned)
 
 
 def _belongs(lesson_id, proposal):
@@ -50,21 +51,24 @@ def _proposal(state, lesson_id):
 
 
 def _open(state):
-    Path(state).mkdir(parents=True, exist_ok=True)
-    db=sqlite3.connect(Path(state)/'lesson_decisions.sqlite3',timeout=30)
+    identity.personal(state).mkdir(parents=True, exist_ok=True)
+    gate.entered()
+    db=forgiving(sqlite3.connect(identity.personal(state)/'lesson_decisions.sqlite3',timeout=30))
     db.row_factory=sqlite3.Row
+    db.execute('PRAGMA secure_delete=ON')
     db.execute('CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, operation_id TEXT UNIQUE NOT NULL, lesson_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
     return db
 
 
 def _events(state, lesson_id=None):
-    path=Path(state)/'lesson_decisions.sqlite3'
+    path=identity.personal(state)/'lesson_decisions.sqlite3'
     if not path.is_file(): return []
-    db=sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+    gate.entered()
+    db=forgiving(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True))
     try:
         sql='SELECT seq,operation_id,lesson_id,kind,payload FROM events'
         rows=db.execute(sql+(' WHERE lesson_id=?' if lesson_id else '')+' ORDER BY seq', (lesson_id,) if lesson_id else ())
-        return [{'seq':r[0],'operation_id':r[1],'lesson_id':r[2],'kind':r[3],**json.loads(r[4])} for r in rows]
+        return [{'seq':r[0],'operation_id':r[1],'lesson_id':r[2],'kind':r[3],**loads(r[4])} for r in rows]
     finally: db.close()
 
 
@@ -103,7 +107,32 @@ def _history(state, proposal):
 
 
 def list_lessons(state):
-    return [_state(p, _history(state, p)) for p in _proposals(state)]
+    from . import memory, reflection
+    found = [_state(p, _history(state, p)) for p in _proposals(state)]
+    reason = memory.private(state) if found else ''
+    if not reason: return found
+    def blank(value):
+        if isinstance(value, dict): return {key: None if key == 'proposal_sha256' else reflection.HIDDEN if key in ('reviewer', 'note') and item is not None else blank(item) for key, item in value.items()}
+        return [blank(item) for item in value] if isinstance(value, list) else value
+    return [{**blank(reflection.without_personal(p)), 'personal_memory': reason} for p in found]
+
+
+def forget_evidence(state, proposals):
+    """Decisions hold a digest of the lesson with its quotes. It would let somebody test a guess of a forgotten text, so it goes too."""
+    if not proposals or not (identity.personal(state)/'lesson_decisions.sqlite3').is_file(): return
+    def blank(value):
+        if isinstance(value, dict): return {key: None if key == 'proposal_sha256' else blank(item) for key, item in value.items()}
+        return value
+    db=_open(state)
+    try:
+        db.execute('BEGIN IMMEDIATE')
+        for row in db.execute('SELECT seq,lesson_id,payload FROM events').fetchall():
+            if any(_belongs(row['lesson_id'], p) for p in proposals):
+                db.execute('UPDATE events SET payload=? WHERE seq=?', (encode(blank(loads(row['payload']))), row['seq']))
+        db.commit()
+    except BaseException:
+        db.rollback(); raise
+    finally: db.close()
 
 
 def active(state, *, scope):
@@ -132,7 +161,7 @@ def _append(state, operation_id, lesson_id, kind, payload, validate):
         db.execute('BEGIN IMMEDIATE')
         existing=db.execute('SELECT lesson_id,kind,payload FROM events WHERE operation_id=?',(operation_id,)).fetchone()
         if existing:
-            saved=json.loads(existing['payload'])
+            saved=loads(existing['payload'])
             if (not same_constituent_lesson(existing['lesson_id'], lesson_id) or existing['kind'] != kind
                     or not _same_request(saved.get('request'), payload)):
                 raise ValueError('Operation ID was already used for a different decision or attempt.')
@@ -150,7 +179,7 @@ def _current(db, p):
     rows=db.execute('SELECT seq,operation_id,lesson_id,kind,payload FROM events ORDER BY seq')
     events=[]
     for r in rows:
-        event={'seq':r['seq'],'operation_id':r['operation_id'],'lesson_id':r['lesson_id'],'kind':r['kind'],**json.loads(r['payload'])}
+        event={'seq':r['seq'],'operation_id':r['operation_id'],'lesson_id':r['lesson_id'],'kind':r['kind'],**loads(r['payload'])}
         if _belongs(event['lesson_id'], p):
             events.append(event)
     return _state(p,events)
@@ -179,6 +208,7 @@ def review(state, *, operation_id, lesson_id, reviewer, decision, note, supersed
     if decision not in ('approve','adopt','challenge','retire','supersede'): raise ValueError('Unknown lesson decision.')
     if not all(isinstance(x,str) and x.strip() for x in (reviewer,note)): raise ValueError('Supply reviewer and review note.')
     payload={'proposal_sha256':digest(p),'reviewer':reviewer.strip(),'note':note.strip(),'supersedes':supersedes}
+    if decision in ('approve','adopt','supersede'): standing.require_sources(state,p['sources'])
     def validate(db):
         current=_current(db,p); status=current['status']
         if decision=='approve' and status not in ('proposed','challenged'): raise ValueError('Approve a proposed or challenged lesson.')

@@ -15,7 +15,7 @@ class DailyService(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.state = Path(temp.name)
         self.idea = profiles.create_profile(self.state, "equity-events",
-                                            {"question": "Are supplier announcements priced in?"}, "supplier")
+                                            {"question": "Are supplier announcements priced in?", "market": ["equities"]}, "supplier")
         self.pid = self.idea["profile_id"]
 
     def priority(self, operation_id, value):
@@ -54,7 +54,7 @@ class DailyService(unittest.TestCase):
         self.assertEqual(quiet["changes"], [])
 
     def test_unrelated_notes_are_not_investigation_context(self):
-        other = profiles.create_profile(self.state, "equity-events", {"question": "Unrelated?"}, "other")
+        other = profiles.create_profile(self.state, "equity-events", {"question": "Unrelated stock returns?"}, "other")
         self.priority("focus", "high")
         for key, scope in [("mine", self.pid), ("another", other["profile_id"]), ("shared", None)]:
             service.remember(self.state, operation_id=key, kind="preference", key=key,
@@ -88,7 +88,7 @@ class DailyService(unittest.TestCase):
     def test_replacement_of_original_revision_cannot_redirect_follow_up(self):
         service.daily(self.state, operation_id="initial")
         other_state = self.state / "other"
-        profiles.create_profile(other_state, "equity-events", {"question": "Different?"}, "supplier")
+        profiles.create_profile(other_state, "equity-events", {"question": "Different stock returns?"}, "supplier")
         relative = Path("profiles") / self.pid / "1.json"
         (self.state / relative).write_bytes((other_state / relative).read_bytes())
         with self.assertRaisesRegex(ValueError, "presented revision"):

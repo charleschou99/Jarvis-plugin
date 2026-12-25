@@ -9,17 +9,31 @@ codex plugin marketplace add charleschou99/Jarvis-plugin
 codex plugin add jarvis@jarvis-local
 ```
 
-Restart the ChatGPT desktop app. In a **local Work or Codex thread**, type `@`, select **Jarvis**, and ask “Use Jarvis to list my research topics.” The `jarvis_list_topics` tool includes `general`, `software-ab`, `equity-events` and `index-options` with their mandates. The plugin starts the bundled server on your PC. [OpenAI’s local plugin guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
+Restart the ChatGPT desktop app. In a **local Work or Codex thread**, type `@`, select **Jarvis**, and ask “Use Jarvis to list my research topics.” The `jarvis_list_topics` tool includes `equity-events` and `index-options` for new work, and `general` and `software-ab` for reading earlier research, with their mandates. The plugin starts the bundled server on your PC. [OpenAI’s local plugin guide](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually)
 
-Jarvis 0.7.1 discovers the ten workflow guides, including the native `jarvis-daily` guide, from `skills/` in this plugin directory. The same MCP server exposes 39 tools, including `jarvis_daily`, `jarvis_remember`, and `jarvis_investigate`. Ask “Jarvis, good morning. What should we work on today?” The saved briefing is what a later “Investigate the second idea” resolves. `jarvis_get_skill` returns that guide for a client that only has the MCP connection. `jarvis_view_evidence` exposes the MCP Apps resource `ui://jarvis/research-view.html` (`text/html;profile=mcp-app`), with a readable text and numerical fallback. Rendering inside ChatGPT is not yet verified for 0.7.1. The fallback is what is guaranteed. Resume it in Cursor or Claude with this version and the same `JARVIS_STATE_DIR`. The colleague preview remains a checkout-only replay and stays outside the `.mcpb` extension.
+Jarvis 0.8.0 discovers the ten workflow guides, including the native `jarvis-daily` guide, from `skills/` in this plugin directory. The same MCP server exposes 63 tools, including `jarvis_daily`, `jarvis_remember`, and `jarvis_investigate`. Ask “Jarvis, good morning. What should we work on today?” The saved briefing is what a later “Investigate the second idea” resolves. `jarvis_get_skill` returns that guide for a client that only has the MCP connection. `jarvis_view_evidence` exposes the MCP Apps resource `ui://jarvis/research-view.html` (`text/html;profile=mcp-app`), with a readable text and numerical fallback. Rendering inside ChatGPT is not yet verified for 0.7.1. The fallback is what is guaranteed. Resume it in Cursor or Claude with this version and the same `JARVIS_STATE_DIR`. The colleague preview remains a checkout-only replay and stays outside the `.mcpb` extension.
 
 If you use only the desktop UI, clone `https://github.com/charleschou99/Jarvis-plugin.git` and open the cloned `Jarvis-plugin` folder as a local project. Restart the app, open the Plugins directory for that project, select **Jarvis local plugins** and install **Jarvis**. [Repo marketplaces](https://developers.openai.com/plugins/build/plugins#build-your-own-curated-plugin-list)
 
 Use the [synthetic demo](../README.md#run-the-synthetic-demo) to try the workflow in a temporary journal. For chat-driven studies, review the exact brief and explicitly approve it in chat. No reviewer setup is required. Configure the [Windows launch environment](../README.md#set-the-windows-launch-environment) when sharing a journal with the optional [local review app](trusted-review.md) or approval CLI.
 
+## The same records as in Claude
+
+Set the same values as in the [settings of the Claude extension](claude.md#settings-of-the-extension). In PowerShell, with your own values:
+
+```powershell
+[Environment]::SetEnvironmentVariable('JARVIS_STATE_DIR', 'C:\path\to\records', 'User')
+[Environment]::SetEnvironmentVariable('JARVIS_PRINCIPAL', 'ana', 'User')
+[Environment]::SetEnvironmentVariable('JARVIS_WORKSPACE', 'macro', 'User')
+```
+
+Leave out what you left empty in Claude. Then quit ChatGPT completely, also in the background, and open it again. These variables hold for every program of your Windows user. If the setting in Claude has another value, Jarvis does not start there and says so.
+
+To check, ask in both apps: "Which owner, workspace and folder does Jarvis use?" The answers must be the same.
+
 ## ChatGPT on the web
 
-OpenAI’s Secure MCP Tunnel connects ChatGPT to the same 0.7.1 server over an outbound connection. `jarvis_view_evidence` returns the readable text and numerical fallback. Rendering of `ui://jarvis/research-view.html` inside ChatGPT on the web is not yet verified. The fallback is what is guaranteed. Only associate a workspace whose authorized plugin users may access the Jarvis state on the host PC. Calls use the same local account and state directory. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+OpenAI’s Secure MCP Tunnel connects ChatGPT to the same 0.8.0 server over an outbound connection. `jarvis_view_evidence` returns the readable text and numerical fallback. Rendering of `ui://jarvis/research-view.html` inside ChatGPT on the web is not yet verified. The fallback is what is guaranteed. Only associate a workspace whose authorized plugin users may access the Jarvis state on the host PC. Calls use the same local account and state directory. [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
 
 1. Create a tunnel associated with your OpenAI Platform organization and your ChatGPT workspace. Copy the tunnel ID and create a restricted runtime key with **Tunnels Read + Use**. Creating the tunnel requires **Tunnels Read + Manage**. [Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels)
 2. Download the Windows `tunnel-client` for your architecture, extract the executable and place it on `PATH`. [Official tunnel-client releases](https://github.com/openai/tunnel-client/releases/latest)

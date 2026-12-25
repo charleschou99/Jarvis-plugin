@@ -218,7 +218,7 @@ function cellText(cell) {
 
 function finite(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string" || !/^[+-]?(?:\d+\.\d+|\d+)$/.test(value)) return null;
+  if (typeof value !== "string" || !/^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }
@@ -334,7 +334,7 @@ function sendInitialize() {
     method: "ui/initialize",
     params: {
       protocolVersion: PROTOCOL,
-      appInfo: {name: "Jarvis Research Evidence", version: "0.7.1"},
+      appInfo: {name: "Jarvis Research Evidence", version: "0.8.0"},
       appCapabilities: {}
     }
   });
@@ -499,7 +499,7 @@ const metricFormat = new Intl.NumberFormat("en", {
 
 function metric(value) {
   const text = cellText(value);
-  if (!/^[+-]?\d+\.\d{5,}$/.test(text)) return text;
+  if (!/^[+-]?\d+(?:\.\d{5,}|(?:\.\d+)?[eE][+-]?\d+)$/.test(text)) return text;
   const rounded = metricFormat.format(text);
   if (rounded === "-0") return "0";
   return text.startsWith("+") && rounded !== "0" ? "+" + rounded : rounded;
@@ -880,6 +880,7 @@ function renderView(payload) {
   html += "</div>";
   if (data.preliminary || spec.preliminary) html += '<p class="preliminary">' + esc((spec.idea_card && spec.idea_card.headline) || "Preliminary evidence — no verified study run") + "</p>";
   if (warning) html += '<p class="warn" data-openui-warning>OpenUI layout unavailable. Showing the structured record. ' + esc(warning) + "</p>";
+  if (data.coverage_note) html += '<p class="muted">' + esc(data.coverage_note) + "</p>";
   html += '<div role="tablist" aria-label="Evidence views" class="tablist">';
   tabs.forEach((tab) => {
     const label = tab === "text_fallback" ? "Text / Table Fallback" : String(tab).replaceAll("_", " ");

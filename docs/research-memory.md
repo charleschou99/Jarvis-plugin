@@ -3,10 +3,43 @@
 ## Upgrade and recovery
 
 1. Close the clients sharing the journal. Copy the entire state directory to a private backup, including the SQLite files, profile revisions, topics, notes and reviews. Use a separate copy for a rehearsal. Do not point a demo at the live journal.
-2. Install the same build in each client and point each launcher at the same absolute `JARVIS_STATE_DIR`. Keep the original plugin and backup together. Older versions do not display new interpretation or reflection records.
-3. Ask **“Backfill my saved research outcomes and report any unreadable records.”** The host calls `jarvis_rebuild_memory`. The operation indexes supported historical studies in the existing local journal. It does not import another directory, recreate a missing study, infer an interpretation or change an approval. Retry after an interrupted transaction. Repeating a successful backfill adds no duplicates.
-4. Verify one older case with `jarvis_recall` and compare its evidence hash with `jarvis_get_run`. For missing or mismatched evidence, stop relying on that result. Recover the original records from a trusted backup. If only the derived projection is damaged, rerun backfill. It cannot bless altered source records that have a different receipt.
-5. To roll back, close all clients, retain a copy of the upgraded state for later investigation, restore the complete pre-upgrade backup to another directory and point the original client versions at that directory. Changes made after the backup remain in the upgraded copy. Never merge SQLite files by hand.
+2. **Before** the upgrade, ask for the backfill described in step 4 with the version you have, if it archives analysis methods (see [Results after an analysis method changes](#results-after-an-analysis-method-changes)). It saves the code behind older studies while that code is still installed.
+3. Install the same build in each client and point each launcher at the same absolute `JARVIS_STATE_DIR`. Keep the original plugin and backup together. Older versions do not display new interpretation or reflection records.
+4. Ask **“Backfill my saved research outcomes and report any unreadable records.”** The host calls `jarvis_rebuild_memory`. The operation indexes supported historical studies in the existing local journal. It does not import another directory, recreate a missing study, infer an interpretation or change an approval. Retry after an interrupted transaction. Repeating a successful backfill adds no duplicates.
+5. Verify one older case with `jarvis_recall` and compare its evidence hash with `jarvis_get_run`. For missing or mismatched evidence, stop relying on that result. Recover the original records from a trusted backup. If only the derived projection is damaged, rerun backfill. It cannot bless altered source records that have a different receipt.
+6. To roll back, close all clients, retain a copy of the upgraded state for later investigation, restore the complete pre-upgrade backup to another directory and point the original client versions at that directory. Changes made after the backup remain in the upgraded copy. Never merge SQLite files by hand.
+
+### Results after an analysis method changes
+
+A completed study keeps a copy of the code that produced it: the recipe, the calculation code that runs it and the Jarvis modules they import, with a hash for each file and the Python version. The copy is stored in the journal in the same transaction as the result. If it cannot be stored, the study does not complete.
+
+`jarvis_recall` first uses the installed code. When an upgrade changed or removed the recipe, or changed other code so that the result is no longer reproduced, it runs the saved code in a separate process and compares that result with the stored one. The `replay` field of a verified finding shows which code reproduced it: `runtime` is `installed` or `archived`, and `archive` is `study` (saved when the study ran), `backfill` (saved later) or null. If the recipe is unchanged but the installed code no longer reproduces the result, `replay.warning` says so. Look into that before you rely on new studies, because the upgrade changed how the same method calculates. A result reproduced by archived code is historical evidence. It does not approve the new method, which needs its own profile revision and approval.
+
+| `evidence_status` | Meaning |
+| --- | --- |
+| `verified` | The installed or the archived method reproduced the stored result. |
+| `mismatch` | The study, its receipt or its saved code was altered, or the result was not reproduced. |
+| `unavailable` | The method or the code around it changed and there is no saved code to run, or part of it was removed. |
+| `unverifiable` | The check did not complete, for example because the saved code crashed or took too long. Without saved code and a settled receipt, it can also mean that Jarvis cannot tell changed code from changed evidence. |
+
+Studies from before this feature have no saved code. The backfill adds it only for a study that verifies at that moment with the installed method, so run it **before** an upgrade that changes recipes. Afterwards the original code is gone and those studies are reported as `unavailable`.
+
+Saved code is run from a data file. Its hashes are tied to the approved brief and, for studies archived when they ran, to the outcome receipt, so damage and partial edits are caught before anything runs. Someone who can rewrite the whole journal can also rewrite the hashes. The separate process does not receive your credentials or settings, but it is not a sandbox. Set `JARVIS_ARCHIVED_REPLAY=0` before opening a journal from somebody whose code you would not run. Those studies are then reported as `unavailable`. Third-party packages and data files that a custom recipe reads are not saved.
+
+Studies with the same saved code share one process, and other programs can use the journal while it runs. The server reuses the calculations until it restarts. One study may take 30 seconds and one request 45 seconds in total. Studies beyond that limit are `unverifiable` with a reason, and the next request continues with them. Saved code that crashes or takes too long for a study is not tried again for that study until Jarvis restarts.
+
+### Damaged records
+
+One damaged record does not stop the others. Lists, recall, briefings, reviews and the graph show the rest, and most name what could not be read in `unreadable`. `jarvis_get_run` shows the readable parts of a damaged run with the status `unreadable` and without an evidence hash, so nothing can be recorded or approved on it.
+
+- A damaged record supports nothing. If a later conclusion about a study cannot be read, the earlier one is not used in its place. Record it again.
+- No count becomes smaller without a word. A damaged attempt is still counted, and the history is `incomplete`, so nothing in that family can be recorded as `validated`. The same holds if the status of a study in the journal does not fit the recorded ending of its attempt (`doubtful_endings`). If an entry of the exposure register was changed or is gone, no holdout is called new. For this Jarvis reads the whole register once after each change of the file, about 0.6 seconds for a million rows and events.
+- One bad item of personal memory is left out and named in `missing`, without its text. The line gives the ID and the version with which you can still forget it. If a note about priority cannot be read, it is unknown whether the idea is paused, and `jarvis_research_gaps` proposes nothing for it.
+- Where Jarvis cannot go on safely, it refuses and says so. Then restore the state folder from a backup.
+- `jarvis_review_research` writes no new review once a record that an earlier review used was changed or damaged, also if only one record is concerned. This is a check against tampering, so it does not leave the record out and go on. If the review itself is damaged, reading it and the list of lessons are refused too.
+- A request that cannot be read gets an error at once if it is one request with an `id` that Jarvis can repeat. No answer comes to a list of requests in one line, to a notification, to the answer of a client, or if the `id` is missing, damaged, a number with a decimal point such as 7.0, longer than 1,000 characters or holds characters that cannot be printed.
+
+**Known limit:** if the newest recorded conclusion is deleted from `interpretations.sqlite3`, nothing in that file shows it, and the conclusion before it is in force again. The loss of an earlier entry is noticed. In a register that several journals share, the loss of the newest look of another journal, together with its rows, is not noticed either.
 
 ## A fresh chat after an unsuccessful study
 
@@ -24,6 +57,8 @@ For a numbered item, resolve its saved position first. For a free-form question,
 
 For example, ask **“Did we ever look at what happened when stocks opened away from the previous close?”** If the journal contains both a matched-peer study and an unadjusted one, the distinction that matters is the comparator. If you say **“Matched peers, but hold for ten sessions this time,”** Jarvis should name the prior horizon and describe the extra test. It should leave the old profile and evidence intact.
 
+**Known limit:** the search also shows the holdout results of related ideas. Whoever reads one and then changes an idea on the same data has seen that holdout. Jarvis counts looks at data, not what somebody has read.
+
 1. Send the original wording to `jarvis_search_studies`. Supply only explicit `design` choices. A nested constraint such as `{"benchmark":{"kind":"matched_control"}}` checks the kind while leaving the matching column open. A named column, implementation hash, dataset ID, coverage boundary or partition ID must agree. An omitted value makes no assertion.
 2. Inspect the leading candidates, including `sibling_runs`. Compare `requested_facets`, `saved_facets` and the saved `design` with the words used. `matched_fields` lists satisfied explicit constraints. `conflicts` flags differences or unavailable requested values. `unresolved_fields` gives possible roles for unexplained wording. These are search hints. Review `unaccounted_terms` and `unstated_event` before deciding a study changed. If necessary, try a second description while retaining the original constraints.
 3. For a possible match, resolve `confirm_before_reuse`. An excess return alone leaves the comparator open. A single session may need a precise exit time. Ask only if different interpretations would change the answer. A match identifies a design and can still have evidence withheld.
@@ -34,7 +69,7 @@ The evidence scope groups verified successful runs from the same profile revisio
 
 ## Repeated lookups
 
-Jarvis 0.7.1 keeps a bounded cache in the running server. Restarting the server clears it. Upgrading from 0.6.2 or 0.6.3 requires no journal migration or external search service.
+Jarvis 0.8.0 keeps a bounded cache in the running server. Restarting the server clears it. Upgrading from 0.6.2 or 0.6.3 requires no journal migration or external search service.
 
 Each lookup takes a fresh read-only SQLite snapshot when possible. Jarvis verifies results against the same snapshot it fingerprints. A changed journal triggers fresh verification. Reuse also requires the bundled recipe source to match the shipped implementation, the same rounding and credential-masking settings, and verified results for all selected studies. A custom method, an unbound implementation or an unreadable result prevents reuse of the verification result. A study recorded as failed does not, because nothing is recomputed for it.
 

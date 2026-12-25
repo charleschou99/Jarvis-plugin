@@ -1,104 +1,119 @@
-name: Jarvis research benchmark
+name: Jarvis release checks
 
 on:
   pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      JARVIS_BENCHMARK_READ:
+        required: false
 
 permissions:
   contents: read
 
 jobs:
-  tests:
-    name: Tests (${{ matrix.os }}, Python ${{ matrix.python-version }})
+  checks:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.11", "3.14"]
+        python: ['3.11', '3.14']
+    defaults:
+      run:
+        working-directory: plugin
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      # Release builds compare with the last released plugin. PRs compare with their base.
+      BASE_SHA: ${{ github.event.pull_request.base.sha || '0553179a06650e28996f9fd569d0b395f4e759ab' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install uv
-        run: python -m pip install uv
-      - name: Plugin and review tests
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m unittest discover -s tests -v
-      - name: Behavior tests
-        run: python -B -m unittest discover -s behavior_tests -v
-      - name: Benchmark tests
-        run: python -B -m unittest discover -s benchmark/tests -v
-      - name: Build the Claude extension
-        run: python clients/claude/build_bundle.py
-      - name: Fail if the committed bundle changed
-        run: git diff --exit-code -- clients/claude/jarvis.mcpb
-      - name: Check source tool contracts
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python tests/check_mcp.py . --save contracts.json
-      - name: Check the Claude extension
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python tests/check_mcp.py clients/claude/jarvis.mcpb --compare contracts.json
-      - name: Resume a daily briefing across MCP launch configurations
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_daily_clients.py
-      - name: Install the view host browser
-        if: runner.os == 'Linux'
-        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install --with-deps chromium
-      - name: Install the view host browser
-        if: runner.os == 'Windows'
-        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install chromium
-      - name: Check the research view in a browser
-        run: uv run --no-project --python python --with playwright==1.66.0 python -B tests/check_view_host.py --report view-host.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: view-host-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: view-host.json
-      - name: Score saved-study retrieval on isolated synthetic history
-        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m benchmark.retrieval --report retrieval.json --enforce-floors
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: retrieval-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: retrieval.json
-
-  benchmark:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
+          path: plugin
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      - name: Compare base and candidate engines
+          python-version: ${{ matrix.python }}
+      - name: Verify clean candidate, version and historical baseline
+        run: python -B release/checks.py identity --output ../reports/identity.json
+      - name: Install uv
+        run: python -m pip install uv
+      - name: Install Chromium
+        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+      - name: Plugin and review tests without the benchmark
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 --with playwright==1.66.0 python -B release/checks.py suite tests --output ../reports/plugin.json
+      - name: Behavior tests without the benchmark
+        run: python -B release/checks.py suite behavior_tests --output ../reports/behavior.json
+      - name: Rebuild the Claude extension
+        run: python -B clients/claude/build_bundle.py
+      - name: Reject a stale extension
+        run: git diff --exit-code -- clients/claude/jarvis.mcpb
+      - name: Source tool contracts and synthetic workflow
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_mcp.py . --save ../reports/contracts.json
+      - name: Packaged tool contracts and synthetic workflow
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_mcp.py clients/claude/jarvis.mcpb --compare ../reports/contracts.json
+      - name: Resume a daily briefing across MCP launches
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_daily_clients.py
+      - name: Browser, fuzz and served resource checks
+        run: uv run --no-project --python python --with playwright==1.66.0 python -B tests/check_view_host.py --report ../reports/view.json
+      - name: Resolve the pinned benchmark tag
+        id: pin
+        shell: bash
+        run: python -B release/checks.py ref >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: charleschou99/Jarvis-benchmark
+          ref: ${{ steps.pin.outputs.ref }}
+          path: evaluator
+          token: ${{ secrets.JARVIS_BENCHMARK_READ || github.token }}
+          persist-credentials: false
+      - name: Verify the entire benchmark checkout before execution
+        run: python -B release/checks.py verify ../evaluator --output ../reports/evaluator.json
+      - name: Benchmark self-tests and duplicate decisions
+        working-directory: evaluator
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          JARVIS_PLUGIN_ROOT: ${{ github.workspace }}/plugin
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B ../plugin/release/checks.py suite benchmark/tests --output ../reports/benchmark.json
+      - name: Score synthetic retrieval and enforce floors
+        working-directory: evaluator
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m benchmark.retrieval --plugin-root ../plugin --packs frozen,nearmiss --report ../reports/retrieval.json --enforce-floors
+      - name: Compare the tested commit with the base and independent gold
+        working-directory: evaluator
+        shell: bash
+        run: python -B -m benchmark compare --plugin-root ../plugin --repo ../plugin --base "$BASE_SHA" --candidate "$GITHUB_SHA" --report ../reports/compare.json
+      - name: Replay ten isolated mornings
+        working-directory: evaluator
+        run: python -B -m benchmark.week --plugin-root ../plugin --report ../reports/week.json
+      - name: Require complete evidence for the original candidate and evaluator
+        shell: bash
         run: |
-          python -B -m benchmark compare \
-            --repo "${{ github.workspace }}" \
-            --base "$BASE_SHA" \
-            --candidate "$CANDIDATE_SHA" \
-            --report "${{ github.workspace }}/benchmark-report.json"
-      - name: Summarize the comparison
-        if: always() && hashFiles('benchmark-report.json') != ''
-        run: |
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          r = json.load(open("benchmark-report.json"))
-          print("## Jarvis research benchmark")
-          print("Engine gold:", "pass" if r["candidate_matches_independent_gold"] else "fail")
-          print("\nDeterministic rerun:", r["deterministic_rerun"])
-          print("\nCritical failures detected by mechanical checks:", len(r["critical_failures"]))
-          print("\nLive researcher comparison:", r["live_model_run"])
-          PY
-      - name: Replay ten offline research mornings
-        run: python -B -m benchmark.week --report week-report.json
+          python -B release/checks.py verify ../evaluator
+          python -B release/checks.py evidence ../reports --evaluator ../evaluator --base "$BASE_SHA" --output ../reports/verified.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: jarvis-benchmark-report
-          path: |
-            benchmark-report.json
-            week-report.json
+          name: checks-${{ github.sha }}-${{ matrix.os }}-${{ matrix.python }}
+          path: reports/*.json
+          if-no-files-found: error
+
+  release-gate:
+    name: Jarvis release gate
+    if: always()
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all four environments
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "HOLD ($RESULT)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "GO for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

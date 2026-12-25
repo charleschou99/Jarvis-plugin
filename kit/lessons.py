@@ -1,8 +1,9 @@
 """Human decisions about procedural lessons, recorded against the original trial."""
 import json
 
+from . import standing
 from .research import required_text
-from .store import clean, digest
+from .store import clean, digest, loads
 from .lesson_experiment import validate_transfer
 
 
@@ -11,7 +12,7 @@ def get_lesson(db, lesson_id):
                         (lesson_id,)).fetchone()
     if row is None:
         raise ValueError("Unknown lesson ID in this journal.")
-    lesson = {**json.loads(row["details"]), "lesson_id": str(lesson_id), "approval": None, "adoption": None}
+    lesson = {**loads(row["details"]), "lesson_id": str(lesson_id), "approval": None, "adoption": None}
     for event in db.entries(row["run_id"]):
         details = event["details"]
         if event["kind"] in ("lesson_approval", "lesson_adoption") and details.get("lesson_id") == str(lesson_id):
@@ -45,6 +46,7 @@ def decide(db, args):
     with db.db:
         db.db.execute("BEGIN IMMEDIATE")
         lesson = get_lesson(db, args.lesson_id)
+        standing.require(args.state, lesson["source_run_id"], db=db)
         details = {"lesson_id": lesson["lesson_id"], "reviewer": args.reviewer.strip()}
         if args.action == "approve-lesson":
             if args.hash != lesson["draft_sha256"]:

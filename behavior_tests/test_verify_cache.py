@@ -18,12 +18,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from benchmark.memory_journal import QUERY, build_journal, read_all
+from tests.cache_journal_fixture import QUERY, build_journal, read_all
 from daily import service
 from kit import interpretations, outcomes, profiles, retrieval, study
 from kit.store import encode
 
 from kit import warm
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 needs_cache = unittest.skipUnless(hasattr(sqlite3.Connection, "serialize"), "SQLite snapshot API unavailable")
 
@@ -58,7 +60,7 @@ def reference(state):
 
 def fresh_process(state):
     env = {**os.environ, "JARVIS_STATE_DIR": str(state), "PYTHONUTF8": "1", "JARVIS_VERIFY_CACHE": "1"}
-    done = subprocess.run([sys.executable, "-B", "-m", "benchmark.memory_probe"], cwd=ROOT, env=env,
+    done = subprocess.run([sys.executable, "-B", "-m", "tests.cache_probe"], cwd=ROOT, env=env,
                           capture_output=True, text=True, check=True)
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -641,11 +643,11 @@ class PausedIdeas(Fixture):
         self.assertIn(idea, listed(back))
 
     def test_a_profile_created_in_this_process_is_seen_by_the_next_search_and_by_the_gate(self):
-        request = {"question": "Do rainfall events change reservoir levels in alpine catchments?",
-                   "hypothesis": "Heavy rainfall raises alpine reservoir levels within a week."}
+        request = {"question": "Do dividend cuts change trading volume in listed utilities?",
+                   "hypothesis": "A dividend cut raises utility share volume within a week."}
         stale = retrieval.search(self.state, query=request["question"])  # warms the memo with 'nothing saved'
         self.assertEqual(plain(retrieval.search(self.state, query=request["question"])), plain(stale))
-        made = profiles.create_profile(self.state, "general", request, "idea-a")
+        made = profiles.create_profile(self.state, "equity-events", request, "idea-a")
         found = retrieval.search(self.state, query=request["question"])
         with cache_off():
             expected = retrieval.search(self.state, query=request["question"])
@@ -653,12 +655,12 @@ class PausedIdeas(Fixture):
         self.assertIn(made["profile_id"], [c["profile_id"] for c in found["candidates"]])
         self.assertNotEqual(plain(found), plain(stale))
         with self.assertRaises(ValueError) as caught:
-            profiles.create_profile(self.state, "general", request, "idea-a-again")
+            profiles.create_profile(self.state, "equity-events", request, "idea-a-again")
         self.assertIn(made["profile_id"], str(caught.exception))
         # Paused, it is still seen by the gate, and by a search that asks for paused ideas.
         pause(self.state, made["profile_id"])
         with self.assertRaises(ValueError) as caught:
-            profiles.create_profile(self.state, "general", request, "idea-a-third")
+            profiles.create_profile(self.state, "equity-events", request, "idea-a-third")
         self.assertIn(made["profile_id"], str(caught.exception))
         self.assertEqual(retrieval.search(self.state, query=request["question"])["coverage"]["paused_left_out"], 1)
 

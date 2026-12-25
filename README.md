@@ -1,8 +1,10 @@
 # Jarvis research plugin
 
-Use the same research tools across topics in ChatGPT, Claude and Cursor. Jarvis 0.7.1 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in general, software A/B, equity-event and index-options topics, ten workflow guides, 39 MCP tools and synthetic examples.
+Use the same financial research tools in ChatGPT, Claude and Cursor. Jarvis 0.8.0 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in equity-event and index-options topics, ten workflow guides, 63 MCP tools and synthetic examples.
 
-## Jarvis 0.7.1
+## Jarvis 0.8.0
+
+New since 0.7.1: [research jobs](docs/research-jobs.md) on synthetic data, a [research graph and personal memory](docs/research-graph.md) shared by your clients, and stricter rules for calling a result [`validated`](#shared-register-of-looks). The [changelog](CHANGELOG.md) has every change.
 
 Jarvis now checks new ideas against saved research, including paused work. When it finds a duplicate, it names the profiles to compare before you decide whether to revise an idea or save a distinct one. Repeated lookups can reuse verified findings while the journal and bundled methods are unchanged. [How verification works](docs/research-memory.md#repeated-lookups)
 
@@ -38,13 +40,7 @@ uv run --script demo.py --research-only
 
 The offline demo replays discovery, frames a brief, records an explicit synthetic approval and runs the registered synthetic index-options study. Under `study.output`, expect four matched pairs, a mean excess change of −0.275 IV points and input provenance marked `synthetic`. The temporary journal is removed at the end. Choose `--profile equity-events` for the equity example or use `--state PATH` to retain a journal in a dedicated demo directory. Synthetic approvals are for demonstrations only.
 
-To run the synthetic software A/B example, including a frozen holdout:
-
-```shell
-uv run --script demo.py --profile software-ab --research-only
-```
-
-The bundled data yields 62 training users (8/31 conversions in A, 9/31 in B) and 38 holdout users (2/19 in A, 7/19 in B). The descriptive treatment-minus-control differences are approximately 3.2258 and 26.3158 percentage points respectively; the demo does not establish random assignment or causal effects. In a connected chat, request `jarvis_get_example` with `topic="software-ab"` to retrieve the request, dataset ID and user split settings.
+Jarvis takes new research about financial markets only. The market comes from the topic and from the universe you state, such as "US-listed airlines" or "S&P 500 index options". You can also set `market`, a list of asset classes within the topic's market. It appears in the brief you approve. If neither names what trades, Jarvis asks which securities you mean. A question about something else, such as patients' blood pressure, is refused even when its universe says "US equities". Work that runs must use a cataloged method: a paired event study or a daily range-gap study. A refusal comes before anything is saved, and the message says what to change. The check cannot catch every false description, such as a question about bees filed under US equities, so the human review of the brief still matters. Research saved earlier under `general`, `software-ab` or a custom topic stays readable and verifiable. To continue a financial idea from `general`, save it under a supported topic. If Jarvis reports it as a repeat, pass the earlier profile ID in `distinct_from`. To use an older custom topic, create it again with the same ID, name and scope plus its `market`.
 
 
 ## Install
@@ -64,6 +60,8 @@ Invoke the `jarvis-start` skill with your research question. Jarvis records a dr
 1. In a connected chat, ask **“Use Jarvis to load the synthetic index-options example and draft its research brief. Show me the exact brief and its hash.”** You can also choose the `equity-events` topic.
 2. Read the exact brief and explicitly approve it in chat. Jarvis records your decision against that draft ID and hash. You can also request changes; a revised draft needs a fresh approval.
 3. Ask **“Record the example dataset's suggested split, create the work order for this approval, and show the training result by cohort with its limitations.”**
+
+A brief can also carry a `specification`, the idea as typed clauses: which events count, the comparison, the weights, the costs, the split and so on. Jarvis compares each clause with what the method does before it runs, stops at a conflict, and shows how each row led to the reported number. A study without one still runs. Its result is labelled "No typed specification" and cannot be recorded as validated.
 
 ## Approve a research brief
 
@@ -106,7 +104,7 @@ The standalone CLI now defaults to `var/` at the repository root, next to `run.p
 
 Move `factories/.env` to `.env` at the repository root. `run.py` reads that file for live model and tracing credentials. Process environment variables still take precedence. An explicit `--env-file` can keep another path.
 
-`demo.py`, `run.py`, `recipes/`, `profiles/`, `examples/`, `kit/`, `skills/`, and `benchmark/` are at the repository root. The portable starter export is retired; use this repository. Workflow guides in `skills/` are the canonical copies.
+`demo.py`, `run.py`, `recipes/`, `profiles/`, `examples/`, `kit/` and `skills/` are at the repository root. The portable starter export is retired; use this repository. Workflow guides in `skills/` are the canonical copies.
 
 ## Tools
 
@@ -123,6 +121,9 @@ Move `factories/.env` to `.env` at the repository root. `run.py` reads that file
 - `jarvis_discover` sends a dated source packet to the operator's configured model for a lead and a separate challenge. To work with the model in your current chat, ask it to apply the `idea-discovery` and `outsmart` guides.
 - `jarvis_frame_brief` records a draft for review. `jarvis_approve_brief` records explicit approval of its ID and hash; `jarvis_request_changes` records feedback. `jarvis_review_status` returns the decision and approval ID. `jarvis_create_work_order` takes that approval ID. `jarvis_run_study` calculates benchmark-adjusted results from an observation snapshot and can reconcile a ledger snapshot against an independent daily marks snapshot.
 - `analysis-recipe` turns an idea profile's implementation requirements into a verified candidate. It records the configuration, module, diff, and synthetic verification in the journal. The built-in daily range-gap recipe shows the workflow.
+- `jarvis_monitoring` counts failures, disagreements and results that no longer verify against limits you set. `run.py withdraw`, `preflight`, `record-alerts` and `incident` are described in [Withdrawals, monitoring and incidents](docs/standing.md).
+- `jarvis_start_research` creates a research job with a fixed number of attempts on synthetic data, shared by all your clients. You propose formulas in the chat, or ask for a background job that a worker on your computer runs with RD-Agent. `jarvis_research_status`, `jarvis_pause_research`, `jarvis_resume_research`, `jarvis_stop_research`, `jarvis_compare_experiments` and `jarvis_research_report` work from any client. See [Research jobs](docs/research-jobs.md).
+- `jarvis_graph_search`, `jarvis_graph_expand`, `jarvis_graph_connect` and `jarvis_research_gaps` answer what is known, how it is connected and what is open, with record IDs. You can note questions, link records, and correct or forget what Jarvis keeps about you. See [Research graph and memory](docs/research-graph.md).
 - `jarvis_list_runs` and `jarvis_get_run` retrieve recent work, evaluations and evidence fingerprints from the shared journal.
 
 ## Data and model configuration
@@ -145,6 +146,7 @@ $jarvisCsv = (Resolve-Path .\event-observations.csv).Path
         source = 'Research data export, daily index panel'
         version = '2026-11-25/v1'
         path = $jarvisCsv
+        asset_class = 'listed-options'
         sha256 = (Get-FileHash -Algorithm SHA256 $jarvisCsv).Hash.ToLowerInvariant()
     }
 } | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 datasets.json
@@ -159,24 +161,29 @@ For a personal Windows desktop installation, also save the dataset registry path
 
 Set `JARVIS_DATASETS_FILE` in the MCP launch environment and protect the registry from agent writes. A verification fixture registered by the operator can use the optional `evidence: "synthetic"` field.
 
-1. Before exploring or calculating features, use `jarvis_split_dataset` with the dataset ID, the date column, and the inclusive `training_through` cutoff. For the software A/B example, use `user_column="user_id"` and `training_percent=70` instead to partition consistently by user. Jarvis verifies the source hash and records the rule, counts and hashes of both partitions. Ledger and marks require their own splits at the same cutoff. For bundled paired-event examples, use the cutoff returned by `jarvis_get_example`.
+`asset_class` says what trades in the file: `equities`, `etfs`, `equity-indexes`, `listed-options`, `volatility-futures`, `commodities`, `rates`, `credit`, `fx` or `crypto`. If it is not in the market of the topic, the study is refused. It can be left out, but then no result on this data can be marked `validated`. You can add it at any time: it is not part of the recorded source. Update every copy of Jarvis that uses this list first, because an older one refuses the whole list when it meets `asset_class`. The `kind`, `source`, `version`, `sha256` and `evidence` of an entry may not change after the split.
+
+1. Before exploring or calculating features, use `jarvis_split_dataset` with the dataset ID, the date column, and the inclusive `training_through` cutoff. Market data is split by date; user splits are refused. Jarvis verifies the source hash and records the rule, counts and hashes of both partitions. Only the training rows are saved; the holdout stays in your file, so keep that file. The same data has one split under every dataset ID, also after its rows or columns are reordered or a column is added. When the method has entry and exit dates, rows held across the cutoff are left out and listed under `intervals`. Ledger and marks require their own splits at the same cutoff. For bundled paired-event examples, use the cutoff returned by `jarvis_get_example`.
 2. Run the approved work order on the registered dataset ID. The default `training` run reads the stored training partition and reports both source and partition fingerprints in `output.input_provenance`. Existing inline or local CSV inputs need registration and a split before they can be used again.
-3. Once the researcher freezes the choices, call `jarvis_freeze_training` with the successful training run ID. Use the same work order and dataset IDs with `partition: "holdout"`. The freeze binds the input set in that journal to the selected training run and method.
+3. Once the researcher freezes the choices, call `jarvis_freeze_training` with the successful training run ID. Use the same work order and dataset IDs with `partition: "holdout"`. The freeze binds the input set in that journal to the selected training run and method. It opens every holdout together from the original files. If one file or registry entry changed, nothing is frozen and all stay sealed.
+
+Each study result has an `exposure` field. It says whether the holdout is `fresh`, `repeated` or `unknown`, how many earlier looks at the data and the holdout are on record, and what was checked. A look counts from the moment the holdout is opened, even if the study then fails. Only a fresh holdout can be marked `validated`, and only if it was compared with a [shared register](#shared-register-of-looks). To be recognised as new, each event needs an instrument or issuer, and either a `source_event_id`, or an `event_type` with an `available_at` that includes its time zone, or a holding period (`entry_date` and `exit_date`). An event stays `unknown` when an earlier study had the same instrument on the same day, or a row with the same measured values on that day or for that instrument. A renamed instrument with altered values cannot be recognised and passes as new.
+
+#### Shared register of looks
+
+Looks are kept in `exposure.sqlite3` in the state directory, which covers that journal only. Another journal could have used the same holdout before, so without a shared register the best result is `promising`. Setting it after a holdout was opened does not help that holdout.
+
+When you start to use a shared register, run `python -B run.py --state FOLDER add-looks` once for each records folder you already have, with `JARVIS_EXPOSURE_FILE` set. Until then the others cannot know what was looked at there. A folder also adds its earlier looks itself with its next study. The register has to lie outside every records folder. Inside one it counts as that folder's own.
+
+To compare across journals and workspaces, set `JARVIS_EXPOSURE_FILE` to one absolute file path in every process. Its folder must exist. If the register cannot be opened, no holdout is released. The file holds digests, not names, dates or values, but keep it private: someone who has it can test guesses. Keep it with your backups, because deleting it forgets the looks of other journals.
 
 ## Research benchmark
 
-`benchmark/` compares two revisions of the research engine on a fixed case pack and can record paired agent attempts. Production approval is unchanged. A model call that did not run is reported as not run, not as a pass. From the repository root:
-
-```shell
-python -B -m unittest discover -s benchmark/tests -v
-python -B -m benchmark compare --repo . --base origin/main --candidate HEAD --report var/comparison.json
-```
-
-The case pack, evidence notes, and limitations are in [benchmark/README.md](benchmark/README.md).
+The independent **Jarvis-benchmark** repository compares plugin revisions against fixed cases, scores saved-study retrieval and replays ten synthetic mornings. Plugin installation, research, and plugin tests work without it. [Release checks and setup](docs/release.md) explain the required versions, checkout layout and evidence.
 
 ### A week with Jarvis (offline preview)
 
-Run `python -B -m benchmark.week` to replay ten synthetic mornings in ten fresh processes. Jarvis remembers a correction, explains a result that changes after a matched control is revised, and stays quiet when nothing changes. This is a deterministic preview, not a live agent or scheduled message service. It requires the tag `jarvis-0.4.2-baseline` (`82bb593`), so clone with tags. [Keep the agenda and try a follow-up](docs/colleague.md).
+The preview remembers a correction, explains a changed result after a matched control is revised, and stays quiet when nothing changes. It runs locally in fresh processes and needs the plugin's historical tag `jarvis-0.4.2-baseline`. [Run the preview and try a follow-up](docs/colleague.md).
 
 ## Verify the installation
 

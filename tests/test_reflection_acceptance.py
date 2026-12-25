@@ -81,13 +81,14 @@ class ReflectionAcceptance(unittest.IsolatedAsyncioTestCase):
             "topic_id": "synthetic-reflection",
             "name": "Synthetic reflection",
             "scope": "Synthetic acceptance fixture. No live market data.",
+            "market": ["equities"],
         })
         created = []
         for index in range(count):
             created.append(await call(session, "jarvis_create_profile", {
                 "topic": "synthetic-reflection",
                 "operation_id": f"idea-{index}",
-                "request": {"question": QUESTIONS[index], "hypothesis": f"Synthetic fixture {index} only."},
+                "request": {"question": QUESTIONS[index], "hypothesis": f"Synthetic fixture {index} only.", "market": ["equities"]},
             }))
         return created
 

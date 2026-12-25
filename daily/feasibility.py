@@ -12,7 +12,9 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
-from kit import datasets, profiles
+from kit import datasets, gate, profiles
+from kit.protocol import CONFLICT as LOCK_CONFLICT
+from kit.specification import CONFLICT
 
 
 _CAVEATS = (
@@ -149,6 +151,8 @@ def _readiness(profile):
     execution = framed["execution_readiness"]
     method_ready = execution == "ready"
     gaps = [] if method_ready or not bound else _recipe_gaps(research, method)
+    if execution.startswith((CONFLICT, LOCK_CONFLICT)):
+        gaps = [execution]
     status = _method_status(installed, bound, method_ready, gaps)
     blockers = list(open_questions) if not reviewable else []
     if status == "incompatible":
@@ -224,6 +228,7 @@ def _fit_reason(fields_declared):
 
 def _datasets(fields_declared, observation_fields, session_column):
     catalog, registry, error = _catalog()
+    catalog = gate.datasets_shown(catalog)
     available = []
     for identifier in sorted(catalog):
         item = datasets.metadata(identifier, catalog[identifier])

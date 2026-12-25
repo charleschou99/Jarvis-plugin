@@ -95,7 +95,7 @@ class DailyMemoryTests(unittest.TestCase):
         second = remember(self.state, operation_id="g2", kind="preference", key="tone", value="detailed")
         other = remember(self.state, operation_id="s1", kind="preference", key="tone",
                          value="formal", profile_id="idea-one")
-        sibling = remember(self.state, operation_id="c1", kind="correction", key="tone", value="keep both")
+        sibling = remember(self.state, operation_id="c1", kind="correction", key="voice", value="keep both")
         replaced = remember(self.state, operation_id="s2", kind="priority", key="priority",
                             value="low", profile_id="idea-one")
         remember(self.state, operation_id="s3", kind="priority", key="priority",

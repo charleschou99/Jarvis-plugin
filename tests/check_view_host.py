@@ -259,7 +259,7 @@ def packet_manifest(directory):
     entries = {}
     for version in (1, 2):
         packet = json.loads(
-            (ROOT / "benchmark" / "cases" / "packets" / f"index-options-synthetic-v{version}.json").read_text(encoding="utf-8")
+            (ROOT / "tests" / "fixtures" / f"index-options-panel-v{version}.json").read_text(encoding="utf-8")
         )
         path = write_csv(directory / f"panel-v{version}.csv", packet["rows"])
         entries[f"packet-v{version}"] = manifest_entry(path, f"Authorized synthetic benchmark packet v{version}")
@@ -420,14 +420,11 @@ def seed_payloads(work):
         cases.append(case_from("negative-zero", views.build_view(edges, profile_id=profile["profile_id"])))
 
         # Exercise the generic panel in the same sandboxed host as finance views.
-        from recipes.software_ab import evaluate as evaluate_ab
-        method = {"module": "software_ab", "user_column": "user_id", "outcome_column": "converted",
-                  "benchmark": {"kind": "control_group", "column": "variant", "control": "A", "treatment": "B"}}
-        rows = ([{"user_id": f"a{i}", "variant": "A", "converted": "1" if i < 8 else "0"} for i in range(31)] +
-                [{"user_id": f"b{i}", "variant": "B", "converted": "1" if i < 9 else "0"} for i in range(31)])
-        result = evaluate_ab({"question": "Synthetic conversion experiment", "analysis_method": method}, rows)
+        from tests.test_held_windows import METHOD as method, evaluate as evaluate_held, sample
+        rows = sample()
+        result = evaluate_held(rows)
         finding = {"run_id": "generic-training", "profile_id": "generic-profile", "partition": "training",
-                   "dataset_id": "synthetic-ab", "evidence_status": "verified", "result": result}
+                   "dataset_id": "synthetic-held", "evidence_status": "verified", "result": result}
         source = {"rows": rows, "method": method, "marks": None, "ledger": None, "stored_result": result}
         generic = views._generic_projection(finding, source)
         model = views._unplotted(finding)
@@ -436,6 +433,11 @@ def seed_payloads(work):
         generic_payload = views._assemble([model], view="auto", profile=None, status=None, priority=None,
                                           warnings=[], stored_rows=True)
         cases.append(case_from("generic-metrics", generic_payload))
+
+        # An A/B study saved before Jarvis became finance-only still renders with its conversion chart.
+        from tests.fixtures import history
+        saved = history.restore(work / "history")["study"]
+        cases.append(case_from("historical-ab", views.build_view(work / "history", run_ids=[saved["training"]])))
 
         record = {
             "run_id": "custom-edge",
@@ -919,6 +921,10 @@ def run_evidence_case(page, frame, recorder, case, width, shots, console, respon
     measure = frame.evaluate(MEASURE_JS)
     recorder.add("no_horizontal_overflow", not measure["overflow"] and not measure["offenders"], str(measure)[:400], **meta)
     if case["id"] == "generic-metrics":
+        recorder.add("generic_partition", "Training partition" in body, "training label", **meta)
+        recorder.add("generic_metrics", all(token in body for token in ("Mean return, odd-day windows", "index points")),
+                     "labelled metric and unit", **meta)
+    if case["id"] == "historical-ab":
         recorder.add("generic_rate_chart", frame.locator('[data-chart="conversion"]').count() == 1, "conversion rate chart", **meta)
         recorder.add("generic_partition", "Training partition" in body, "training label", **meta)
         recorder.add("generic_metrics", all(token in body for token in ("3.2258", "8", "9", "31")), "rates and denominators", **meta)
@@ -1214,6 +1220,7 @@ def mcp_frames(proc, messages, stop):
     while not stop.is_set():
         line = proc.stdout.readline()
         if not line:
+            messages.put(None)
             break
         text = line.decode("utf-8", "replace").strip()
         if not text.startswith("{"):
@@ -1236,9 +1243,23 @@ def mcp_wait(messages, request_id, timeout):
             message = messages.get(timeout=max(0.1, deadline - time.time()))
         except queue.Empty:
             break
+        if message is None:
+            raise RuntimeError("MCP server closed stdout before replying")
         if message.get("id") == request_id:
             return message
     raise TimeoutError(f"no MCP response for id {request_id}")
+
+
+def verify_server_runtime(path, expected):
+    try:
+        runtime = json.loads(Path(path).read_text(encoding="utf-8"))
+        if (not isinstance(runtime, dict) or runtime.get("version") != expected
+                or not isinstance(runtime.get("executable"), str) or not runtime["executable"]
+                or not isinstance(runtime.get("pid"), int) or runtime["pid"] <= 0):
+            raise ValueError("missing or mismatched server runtime")
+        return runtime
+    except (OSError, ValueError, TypeError) as exc:
+        raise RuntimeError("missing or mismatched server runtime") from exc
 
 
 def read_served_html(state):
@@ -1249,17 +1270,37 @@ def read_served_html(state):
     env = os.environ.copy()
     env["JARVIS_STATE_DIR"] = str(state)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["UV_PYTHON"] = sys.executable
+    # sitecustomize runs inside the actual server interpreter, not uv or the parent.
+    # Restrict recording to server.py so uv's interpreter discovery cannot supply it.
+    probe_dir = state / "runtime-probe"
+    probe_dir.mkdir(exist_ok=True)
+    probe_file = probe_dir / "server-runtime.json"
+    (probe_dir / "sitecustomize.py").write_text(
+        "import json, os, sys\n"
+        "if os.path.basename(sys.argv[0]).lower() == 'server.py':\n"
+        "    with open(os.environ['JARVIS_RUNTIME_PROBE'], 'w', encoding='utf-8') as f:\n"
+        "        json.dump({'version': list(sys.version_info[:3]), 'executable': sys.executable, 'pid': os.getpid()}, f)\n",
+        encoding="utf-8",
+    )
+    env["JARVIS_RUNTIME_PROBE"] = str(probe_file)
+    env["PYTHONPATH"] = str(probe_dir) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    expected = list(sys.version_info[:3])
     env.pop("JARVIS_DATASETS_FILE", None)
     versions = ("2025-11-25", "2025-06-18", "2024-11-05")
     notes = []
     for version in versions:
+        probe_file.unlink(missing_ok=True)
         proc = subprocess.Popen(
-            ["uv", "run", "--script", "server.py"],
+            # A cached script environment can retain extension modules built for
+            # the preceding matrix interpreter when this checkout is reused.
+            ["uv", "run", "--no-project", "--python", sys.executable,
+             "--with-requirements", "server.py", "python", "-B", "server.py"],
             cwd=str(ROOT),
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=None,
         )
         messages = queue.Queue()
         stop = threading.Event()
@@ -1276,7 +1317,8 @@ def read_served_html(state):
                     "clientInfo": {"name": "jarvis-view-host-check", "version": "0.6.0"},
                 },
             })
-            init = mcp_wait(messages, 1, 15)
+            # This also covers uv resolving and starting the selected Python.
+            init = mcp_wait(messages, 1, 60)
             if init.get("error"):
                 notes.append(f"{version}: {init['error']}")
                 continue
@@ -1286,16 +1328,12 @@ def read_served_html(state):
             if read.get("error"):
                 notes.append(f"resources/read: {read['error']}")
                 continue
+            runtime = verify_server_runtime(probe_file, expected)
             contents = (read.get("result") or {}).get("contents") or []
             text = "\n".join(item.get("text", "") for item in contents if isinstance(item, dict))
-            return text, f"stdio resources/read after initialize {version}"
+            return text, f"stdio resources/read after initialize {version}", {"expected": expected, "actual": runtime}
         except Exception as exc:
-            err = ""
-            try:
-                err = proc.stderr.read1(400).decode("utf-8", "replace") if hasattr(proc.stderr, "read1") else ""
-            except Exception:
-                err = ""
-            notes.append(f"{version}: {exc} {err}")
+            notes.append(f"{version}: {exc}")
         finally:
             stop.set()
             proc.kill()
@@ -1327,7 +1365,7 @@ def main():
     started = time.time()
     browser_name = ""
     mcp_note = ""
-    requests = []
+    server_runtime = None
     requests = []
     fuzz_count = 0
     payload_ids = []
@@ -1337,11 +1375,11 @@ def main():
             cases = seed_payloads(work)
             if not args.html:
                 try:
-                    served, mcp_note = read_served_html(work / "mcp-empty")
+                    served, mcp_note, server_runtime = read_served_html(work / "mcp-empty")
                     recorder.add("mcp_resource_matches_file", served == DEFAULT_HTML.read_text(encoding="utf-8"), mcp_note, payload="mcp", width=0)
                 except Exception as exc:
                     mcp_note = fail_line(exc)
-                    recorder.add("mcp_resource_matches_file", False, "skipped: " + mcp_note, payload="mcp", width=0, skipped=True)
+                    recorder.add("mcp_resource_matches_file", False, mcp_note, payload="mcp", width=0)
         payload_ids = [case["id"] for case in cases]
         fuzz_cases = build_fuzz({case["id"]: case for case in cases}, args.fuzz)
         fuzz_count = len(fuzz_cases)
@@ -1380,6 +1418,7 @@ def main():
         "failed_count": len(failed),
         "failed": failed[:80],
         "mcp": mcp_note,
+        "server_runtime": server_runtime,
         "network_request_count": len(requests),
         "limits": LIMITS,
         "checks": recorder.rows,

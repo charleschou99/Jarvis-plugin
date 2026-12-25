@@ -17,6 +17,11 @@ from kit import approval, datasets, engine, interpretations, outcomes, profiles
 from kit.store import Journal
 from kit import views
 
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
+
+for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
+    os.environ.pop(_name, None)  # never read this machine's own data
+
 ROOT = Path(__file__).resolve().parents[1]
 REVIEWER = "SYNTHETIC FIXTURE DECISION"
 REVISIT = "Revisit only with new authorized evidence or a changed research design."
@@ -59,7 +64,7 @@ def _packet_manifest(directory):
     entries = {}
     for version in (1, 2):
         packet = json.loads(
-            (ROOT / "benchmark" / "cases" / "packets" / f"index-options-synthetic-v{version}.json").read_text(encoding="utf-8")
+            (ROOT / "tests" / "fixtures" / f"index-options-panel-v{version}.json").read_text(encoding="utf-8")
         )
         path = _write_csv(directory / f"panel-v{version}.csv", packet["rows"])
         entries[f"packet-v{version}"] = _entry(path, source=f"Authorized synthetic benchmark packet v{version}", version=str(version))
@@ -553,6 +558,45 @@ class ViewTests(unittest.TestCase):
         spec = {"events": [{"event_id": name} for name in ("event-1", "event-12", "other", "other group")]}
         text = "## Runs\nevent-12 event-1 other group -0.30 +1.20 event-123 extra-1 999.99"
         self.assertEqual(views._numeric_tokens(text, spec), ["-0.30", "+1.20", "123", "1", "999.99"])
+
+    def test_numbers_stored_with_an_exponent_are_drawn_as_plain_numbers(self):
+        for stored, shown in (("0E-10", "0"), ("1E-10", "0"), ("-2.5E-7", "0"), ("1.23E+3", "1230"), ("+1E+1", "+10"), ("0.00", "0.00")):
+            with self.subTest(stored=stored):
+                self.assertEqual(views._metric(stored), shown)
+        # An exponent is part of its number, so the check cannot read 0E-10 as 10 or miss 9E5.
+        self.assertEqual(views._numeric_tokens("## Runs\n0E-10 9E5 -1.5e+3 10", {}), ["0E-10", "9E5", "-1.5e+3", "10"])
+
+    def test_the_page_reads_an_exponent_as_a_number_too(self):
+        # Without this the page draws the event as missing. The two patterns mean the same in both languages.
+        page = (ROOT / "ui_assets/research_view.html").read_text(encoding="utf-8")
+        patterns = [re.search(rf"function {name}\(value\).*?!/(\^.*?\$)/\.test", page, re.S)[1] for name in ("finite", "metric")]
+        for pattern in patterns:
+            for value in ("0E-10", "1E-10", "-2.5E-7", "1.23E+3", "0.123456"):
+                with self.subTest(pattern=pattern, value=value):
+                    self.assertRegex(value, pattern)
+            for value in ("E-10", "1E", "1e2.5", "e1", "0E-10 "):
+                with self.subTest(pattern=pattern, refused=value):
+                    self.assertNotRegex(value, pattern)
+
+    def test_an_event_with_an_exactly_zero_or_tiny_excess_is_drawn(self):
+        for control, stored in (("1.2345678901", "0E-10"), ("1.2345678900", "1E-10")):
+            with self.subTest(stored=stored), TemporaryDirectory() as name:
+                state = Path(name)
+                manifest = _packet_manifest(state / "panels")
+                packet = json.loads((ROOT / "tests/fixtures/index-options-panel-v1.json").read_text(encoding="utf-8"))
+                rows = [dict(row) for row in packet["rows"]]
+                rows[0].update(iv_before="0", iv_after="1.2345678901", control_iv_change=control)
+                entries = json.loads(manifest.read_text(encoding="utf-8"))
+                entries["packet-v1"] = _entry(_write_csv(state / "panels/panel-v1.csv", rows), source="Synthetic zero day", version="1")
+                manifest.write_text(json.dumps(entries), encoding="utf-8")
+                self._use_manifest(manifest)
+                _profile, order = self._approve(state, "zero-day")
+                self._split(state, "packet-v1", max(row["date"] for row in rows[:-1]))
+                run = self._ok(engine.operate(state, "study", parent=order["run_id"], dataset_id="packet-v1", partition="training"))
+                self.assertEqual(run["output"]["by_event"][rows[0]["event_id"]], stored)
+                view = views.build_view(state, run_ids=[run["run_id"]])
+                self.assertTrue(view["reconciliation"]["verified"])
+                self.assertNotIn(stored, view["text_fallback"])
 
     def test_v2_custom_missing_and_empty_horizon(self):
         record = {

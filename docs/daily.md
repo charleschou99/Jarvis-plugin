@@ -24,7 +24,7 @@ A paused idea leaves the next morning's list. It is still that number on the bri
 
 ## What you can ask it to remember
 
-Say what you want remembered. Notes and briefing snapshots are stored locally in `daily.sqlite3` in the shared state directory. They are visible to clients using that directory. A correction changes the active note; earlier records remain in history.
+Say what you want remembered. Notes and briefing snapshots are stored locally in `daily.sqlite3` in the shared state directory. They are visible to clients using that directory. A correction with the same key and scope replaces the saved preference; earlier records remain in history.
 
 - A preference, such as "Remember that I want gross margin, not net."
 - A correction, such as "Correction: the control is the matched name, not the sector."

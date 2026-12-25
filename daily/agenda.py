@@ -39,10 +39,10 @@ import re
 import sqlite3
 from pathlib import Path
 
-from kit import warm
+from kit import gate, warm
 from kit.approval import review_request, validate
 from kit.profiles import get_profile
-from kit.store import digest
+from kit.store import MALFORMED, cause, digest, forgiving, loads
 
 
 STATUSES = (
@@ -93,7 +93,7 @@ def items(state: Path) -> list[dict]:
     if not state.is_dir():
         raise ValueError("Expected a state directory.")
     journal, reviews_path = state / "journal.sqlite3", state / "reviews.sqlite3"
-    cache = warm.enabled()
+    cache = warm.enabled() and not gate.governed()  # The projection depends on who asks.
     jraw = _snapshot(journal) if cache else None
     rraw = _snapshot(reviews_path) if cache else None
     found_profiles = _profiles(state)
@@ -125,7 +125,7 @@ def _profiles(state):
         return []
     found = []
     for directory in root.iterdir():
-        if not directory.is_dir() or not (directory / "1.json").is_file():
+        if not directory.is_dir() or not (directory / "1.json").is_file() or not gate.idea_open(directory.name):
             continue
         profile_id = directory.name
         numbers = sorted(int(path.stem) for path in directory.glob("*.json") if path.stem.isdecimal())
@@ -133,13 +133,13 @@ def _profiles(state):
         for number in numbers:
             try:
                 history.append(get_profile(state, profile_id, number))
-            except (OSError, ValueError, KeyError) as exc:
-                history.append({"revision": number, "error": str(exc)})
+            except MALFORMED + (OSError, ValueError) as exc:
+                history.append({"revision": number, "error": cause(exc)})
         try:
             current = get_profile(state, profile_id)
-        except (OSError, ValueError, KeyError) as exc:
+        except MALFORMED + (OSError, ValueError) as exc:
             current = None
-            error = str(exc)
+            error = cause(exc)
         else:
             error = None
         found.append({"profile_id": profile_id, "profile": current, "history": history, "error": error})
@@ -147,6 +147,7 @@ def _profiles(state):
 
 
 def _connect(path, raw):
+    gate.entered()
     """Query the exact snapshot behind the cache key, or read directly when uncached."""
     try:
         if raw is _ABSENT:
@@ -155,7 +156,7 @@ def _connect(path, raw):
             return warm.memory_database(raw)
         if not path.is_file():
             return None
-        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
+        db = forgiving(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15))
         db.execute("PRAGMA query_only=ON")
         db.row_factory = sqlite3.Row
         return db
@@ -179,7 +180,7 @@ def _loads(text):
     if text is None:
         return None, False
     try:
-        value = json.loads(text)
+        value = loads(text)
     except (ValueError, TypeError):
         return None, True
     if isinstance(value, dict):
@@ -189,7 +190,7 @@ def _loads(text):
 
 def running_identities(path):
     """Profile identities of studies that are still running, from their saved work orders."""
-    raw = warm.image(path) if warm.enabled() else None
+    raw = warm.image(path) if warm.enabled() and not gate.governed() else None
     key = None
     if raw is not None:
         key = warm.digest("running", _snapshot_digest(raw), str(path))
@@ -215,14 +216,18 @@ def running_identities(path):
 
 
 def _runs(path, raw=None):
-    rows = _rows(path, _RUNS_SQL, raw)
+    rows = gate.readable(_rows(path, _RUNS_SQL, raw), lambda row: [row["id"]])
     runs = []
     for row in rows:
         payload, bad_input = _loads(row["input"])
         output, bad_output = _loads(row["output"])
+        if not isinstance(row["id"], str) or not row["id"]:
+            continue  # Nothing can cite it, so it approves and shows nothing. Recall names it.
+        words = {name: row[name] if isinstance(row[name], str) else None for name in ("action", "created", "parent", "status")}
+        bad_input = bad_input or any(words[name] != row[name] for name in words)
         runs.append({
-            "id": row["id"], "action": row["action"], "created": row["created"], "parent": row["parent"],
-            "status": row["status"], "input": payload, "output": output,
+            "id": row["id"], "action": words["action"] or "unreadable", "created": words["created"] or "", "parent": words["parent"],
+            "status": words["status"] or "unreadable", "input": payload, "output": output,
             "input_raw": row["input"] if bad_input else None,
             "output_raw": row["output"] if bad_output else None,
             "unreadable": bad_input or bad_output,
@@ -235,7 +240,7 @@ def _events(path, raw=None):
     events = []
     for row in rows:
         try:
-            details = json.loads(row["details"])
+            details = loads(row["details"])
         except (ValueError, TypeError):
             details = None
         events.append({
@@ -247,6 +252,10 @@ def _events(path, raw=None):
 
 def _reviews(path, raw=None):
     rows = _rows(path, _REVIEWS_SQL, raw)
+    for number, row in enumerate(rows, 1):
+        # A review without its draft may be a request for changes, so it stays in the way of an approval.
+        row.update({name: value if isinstance(value, str) or value is None and name != "draft_id" else f"unreadable-review-{number}" if name == "draft_id" else "unreadable"
+                    for name, value in row.items() if name != "request"})
     successors = {}
     for row in rows:
         if row["prior_id"]:
@@ -746,10 +755,10 @@ def _approved_sentence(profile, approval_id, views, review):
     if orders:
         text += " Work order " + ", ".join(orders) + " is recorded for that approval."
         if studies:
-            rendered = ", ".join(f"{view['run_id']} ({view['status']})" for view in studies)
+            rendered = ", ".join(f"{view['run_id']} ({'ended with a result' if view['status'] == 'ok' else view['status']})" for view in studies)
             text += f" Study runs: {rendered}."
         else:
-            text += " No study run is recorded for that work order."
+            text += gate.limited(*gate.NO_RUN)
     else:
         text += " No work order is recorded for that approval."
     return text

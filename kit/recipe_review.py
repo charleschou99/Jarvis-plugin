@@ -1,8 +1,9 @@
 """Prepare a verified recipe candidate against a saved idea and synthetic partition."""
+from functools import partial
 from hashlib import sha256
 import re
 
-from . import datasets, engineering, profiles, study
+from . import datasets, engine, engineering, profiles, scope, study
 from .store import digest, read
 
 
@@ -25,6 +26,8 @@ def prepare(root, db, profile, recipe_path, dataset_id, files, check):
     outputs = config.get("outputs")
     if not isinstance(outputs, list) or not outputs or not all(isinstance(item, str) and item.strip() for item in outputs):
         raise ValueError("Record the recipe outputs in its configuration.")
+    with scope.guard(scope.folder(db), "recipe-review", profile_id=profile["profile_id"], revision=profile["revision"], dataset_id=dataset_id):
+        engine.recipe_review_scope(scope.folder(db), profile, config)
     method = profiles.bind_method(config)
     spec = {**profile["research"], "analysis_method": method}
     readiness = profiles.execution_readiness(spec)
@@ -44,11 +47,11 @@ def prepare(root, db, profile, recipe_path, dataset_id, files, check):
     synthetic_order = {"approved": brief, "brief_sha256": digest(brief), "analysis_method": method,
                        "question": brief["question"], "unit": spec["unit"], "risk": spec["risk"],
                        "data_decisions": ["Synthetic training verification"]}
-    result = study.analyze(synthetic_order, rows)
+    result = study.analyze(synthetic_order, rows, input_provenance={"observations": datasets.partition_provenance(record, "training")})
 
     repo = root
     selected = [path.relative_to(repo).as_posix(), module.relative_to(repo).as_posix(), *files]
-    change = engineering.collect_change(repo, selected, check)
+    change = engineering.collect_change(repo, selected, check, partial(datasets.require_no_sealed_rows, db, catalog))
     verified = engineering.verify_change(repo, change)
     if path.read_text(encoding="utf-8") != configuration_text or module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8") != source:
         raise ValueError("The recipe changed during verification. Review the current recipe.")

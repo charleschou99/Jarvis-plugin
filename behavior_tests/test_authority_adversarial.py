@@ -14,11 +14,15 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from daily import lessons, memory, reflection, service
 from kit import approval, engine, interpretations, outcomes, profiles, retrieval, views
 from kit.store import read
 from review_queue import ReviewQueue
+from spec_support import specified
+
+os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
 
 SEED = 20261217
@@ -273,6 +277,8 @@ def _write_registry(directory, specs):
                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
         if synthetic:
             entry["evidence"] = "synthetic"
+        else:
+            entry["asset_class"] = "listed-options"
         entries[name] = entry
     manifest = directory / "datasets.json"
     manifest.write_text(json.dumps(entries), encoding="utf-8")
@@ -327,9 +333,12 @@ class AuthorityAdversarialTests(unittest.TestCase):
             {"date": "2025-01-03", "event_id": "c", "cohort": "third", "iv_before": "2", "iv_after": "3",
              "control_iv_change": "0.3"},
         ]
+        # Only data that identifies its events can be shown to be new.
+        operator = [{**row, "instrument": "SYN" + row["event_id"], "event_type": "addition", "available_at": row["date"] + "T13:30:00Z"}
+                    for row in operator]
         _write_registry(self.root / "data", {
             "panel": (rows, True),
-            "extra": (rows, True),
+            "extra": (_panel("x"), True),
             "unsplit": (rows, True),
             "operator": (operator, False),
         })
@@ -380,8 +389,9 @@ class AuthorityAdversarialTests(unittest.TestCase):
                         self.assertEqual(_tree(state), before, name)
 
     def _chain(self, state, question, operation_id, *, criteria=False, dataset="panel", cutoff="2025-01-03",
-               approve=True, order=True, study=False, freeze=False, holdout=False):
-        draft = _must(self, state, "framing", request=_request(question, criteria), operation_id=operation_id,
+               approve=True, order=True, study=False, freeze=False, holdout=False, typed=False):
+        request = _request(question, criteria)
+        draft = _must(self, state, "framing", request=specified(request, cutoff) if typed else request, operation_id=operation_id,
                       topic="index-options")
         self.assertEqual(draft["output"]["readiness"], "review", draft["output"].get("brief", {}).get("open_questions"))
         approved = ordered = trained = held = None
@@ -409,12 +419,12 @@ class AuthorityAdversarialTests(unittest.TestCase):
         )
         _must(self, state, "split-dataset", dataset_id="extra", training_through="2025-01-03")
         other = self._chain(state, "Do unrelated authority-probe gaps persist overnight?", "chain-b", order=False)
-        parked = self._chain(state, "What would a third authority-probe question measure?", "chain-c", approve=False, order=False)
+        parked = self._chain(state, "What would a third authority-probe question measure in index options?", "chain-c", approve=False, order=False)
         model = authority_model(state)
         self._reject_hashes(state, primary, other, parked, model)
         self._reject_orders(state, primary, other, parked, model)
         self._reject_studies_and_freezes(state, primary)
-        self._memory_does_not_authorize(self.root / "memory", "How did memory stay outside the authority chain?")
+        self._memory_does_not_authorize(self.root / "memory", "How did index options memory stay outside the authority chain?")
 
     def _reject_hashes(self, state, primary, other, parked, model):
         for name, kwargs in (
@@ -526,7 +536,7 @@ class AuthorityAdversarialTests(unittest.TestCase):
     def test_validated_conclusion_attacks_do_not_grant_authority(self):
         synthetic = self.root / "synthetic-conclusion"
         primary = self._chain(
-            synthetic, "Synthetic evidence must not be labelled validated.", "syn-chain",
+            synthetic, "Synthetic index options evidence must not be labelled validated.", "syn-chain",
             criteria=True, study=True, freeze=True, holdout=True,
         )
         model = authority_model(synthetic)
@@ -548,9 +558,10 @@ class AuthorityAdversarialTests(unittest.TestCase):
         self.assertEqual(authority_model(synthetic)["runs"], model["runs"])
 
         operator = self.root / "operator-conclusion"
+        self.enterContext(patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(self.root / "shared.sqlite3")}))
         qualified = self._chain(
-            operator, "Operator evidence still cannot validate a rerun.", "op-chain",
-            criteria=True, dataset="operator", cutoff="2025-01-01", study=True, freeze=True, holdout=True,
+            operator, "Operator index options evidence still cannot validate a rerun.", "op-chain",
+            criteria=True, dataset="operator", cutoff="2025-01-01", study=True, freeze=True, holdout=True, typed=True,
         )
         before = authority_model(operator)
         finding = outcomes.findings(operator, run_id=qualified["holdout"]["run_id"])[0]
@@ -581,7 +592,7 @@ class AuthorityAdversarialTests(unittest.TestCase):
 
     def test_request_changes_cannot_be_used_as_an_approval(self):
         state = self.root / "changes"
-        draft = _must(self, state, "framing", request=_request("A draft that requests changes instead of approval."),
+        draft = _must(self, state, "framing", request=_request("An index options draft that requests changes instead of approval."),
                       operation_id="changes-draft", topic="index-options")
         request = approval.review_request(draft["run_id"], draft["output"])
         queue = ReviewQueue(state)
@@ -605,12 +616,12 @@ class AuthorityAdversarialTests(unittest.TestCase):
         sequences, steps = _scale()
         seed_state = self.root / "fuzzer-seed"
         primary = self._chain(
-            seed_state, "Seeded authority chain for the random walk.", "fuzz-a",
+            seed_state, "Seeded index options authority chain for the random walk.", "fuzz-a",
             criteria=True, study=True, freeze=True, holdout=True,
         )
         _must(self, seed_state, "split-dataset", dataset_id="extra", training_through="2025-01-03")
-        other = self._chain(seed_state, "Second seeded idea with an approval and no order.", "fuzz-b", order=False)
-        parked = self._chain(seed_state, "Third seeded idea that stays a draft.", "fuzz-c", approve=False, order=False)
+        other = self._chain(seed_state, "Second seeded index options idea with an approval and no order.", "fuzz-b", order=False)
+        parked = self._chain(seed_state, "Third seeded index options idea that stays a draft.", "fuzz-c", approve=False, order=False)
         baseline = authority_model(seed_state)
         assert_chain(self, seed_state)
         if os.environ.get("JARVIS_AUTHORITY_DEEP") == "1":

@@ -885,7 +885,8 @@ def tradable(order):
         for sentence in sentences(text):
             said = _NAMED.sub(" event ", sentence)
             if ranks:
-                said = "" if _SAYS_NOTHING.search(said) else _OF_A_COMPANY.sub(" figure ", said)
+                # "It is not claimed to be profitable" and "whether it earns money is not tested here" deny a claim. "Not only profitable" makes one.
+                said = "" if _SAYS_NOTHING.search(said) or _NOT.search(sentence) and not _DOUBLE.search(sentence) else _OF_A_COMPANY.sub(" figure ", said)
                 said = said if _SOMEBODY_TRADES.search(said) else _EARNS.sub("have", said)
             if not _NO_TRADE.search(sentence) and any(words.search(said) for words in (*_TRADES, *([_MONEY] if ranks else []))):
                 return sentence
@@ -1026,8 +1027,8 @@ def _untrue_costs(order, context, charged, kind):
 
 def _costs(order, rows, result, context):
     """costs_missing: nothing is charged and the claim is about a strategy that trades. A portfolio always is, an event study is when its
-    hypothesis or question speaks of buying, selling, earning or a result after costs. A prediction study never charges a cost, so it is
-    stopped when its hypothesis, question or deliverable speaks of that. A rank correlation is not traded.
+    hypothesis or question speaks of buying, selling, earning or a result after costs. A prediction study never charges a cost, so it gets a
+    warning when its hypothesis, question or deliverable speaks of that. A rank correlation is not traded.
     costs_wrong: a negative cost, or a cost that differs from the stated one. A single charged number has to agree within 5%. Costs that differ
     between rows are compared by their simple mean or their median within 20%, and the mean may be at most five times the median. Zeros in rows that trade or hold nothing are left
     out of that. In a portfolio the single trades and positions are judged too, see ``_wrong_rows``, because an average hides free ones. Several stated amounts may repeat each other or be parts of one
@@ -1039,8 +1040,9 @@ def _costs(order, rows, result, context):
     if kind == "prediction":
         yield from _untrue_costs(order, context, {}, kind)
         if claim := tradable(order):
-            yield _finding("costs_missing", BLOCKER, f'The claim is about money earned by trading, and a prediction study charges no costs: "{claim}"',
-                           "Claim only that the score ranks the outcomes, and say so in the question, the hypothesis and the deliverable. To show a profit, test a portfolio that is built from the score: it charges costs for trading and holding.", claim=claim)
+            # The rule knows words and not meaning, so it only asks.
+            yield _finding("costs_missing", WARNING, f'This may be read as a claim about money earned by trading, and a prediction study charges no costs: "{claim}"',
+                           "If the sentence claims a profit, this study cannot show it: it only shows whether the score ranks the outcomes. If it says something else, nothing has to change. To show a profit, test a portfolio that is built from the score: it charges costs for trading and holding.", claim=claim)
         return
     event, charged, claim = kind == "event", charged_costs(order, rows), tradable(order)
     yield from _untrue_costs(order, context, charged, kind)

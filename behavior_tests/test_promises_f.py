@@ -301,11 +301,11 @@ variant("wrong_costs", "portfolio", "another unit in the first half of the file"
 variant("wrong_costs", "portfolio", "a cost column full of zeros", both={"make": {"ic": 0.3}}, bad={"make": {"trade": "0"}}, good={"make": {"trade": "0.0005"}})
 
 variant("wrong_costs", "prediction", "the hypothesis is a trade", bad={"make": {"hypothesis": "Buying the shares with the highest score and selling them a month later earns money."}},
-        good={"make": {"hypothesis": "Shares with the highest score rise more in the month that follows."}})
-variant("wrong_costs", "prediction", "the question asks for a profit after costs", bad={"make": {"question": "Is it profitable after costs to hold the shares that the score ranks first?"}}, good={"make": {"question": "Do the shares that the score ranks first rise more?"}})
+        good={"make": {"hypothesis": "Shares with the highest score rise more in the month that follows."}}, least="warning")
+variant("wrong_costs", "prediction", "the question asks for a profit after costs", bad={"make": {"question": "Is it profitable after costs to hold the shares that the score ranks first?"}}, good={"make": {"question": "Do the shares that the score ranks first rise more?"}}, least="warning")
 variant("wrong_costs", "prediction", "long and short positions", bad={"make": {"hypothesis": "A long position in the first five names and a short position in the last five makes a net profit."}},
-        good={"make": {"hypothesis": "The first five names have higher returns than the last five."}})
-variant("wrong_costs", "prediction", "a trading strategy is the deliverable", bad={"make": {"deliverable": "A trading strategy that buys the first names, with its profit"}}, good={"make": {"deliverable": "The mean rank correlation, with its range"}})
+        good={"make": {"hypothesis": "The first five names have higher returns than the last five."}}, least="warning")
+variant("wrong_costs", "prediction", "a trading strategy is the deliverable", bad={"make": {"deliverable": "A trading strategy that buys the first names, with its profit"}}, good={"make": {"deliverable": "The mean rank correlation, with its range"}}, least="warning")
 
 # ---------------------------------------------------------------- too_little_data
 

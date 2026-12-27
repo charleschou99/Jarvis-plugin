@@ -39,7 +39,7 @@
 - **Note:** 0.8.0 can use the same records folder again and changes nothing in it, but it cannot check results of 0.8.1. See [Going back to 0.8.0](docs/study-path.md#going-back-to-080).
 - **Fixed:** a holdout was often called used although nobody had seen it, because rounded values agree by chance. What chance explains no longer counts. A holdout that was used as a whole is still recognised, also with other dates, names or columns. A few copied rows with changed dates and coarse values can now go unnoticed, and the answer says how many such rows there are.
 - **Fixed:** two clients that save the same idea at the same moment no longer save it twice.
-- **Known limits:** the checks of free text are rules for English words. On false statements that they were not made for they stop a little more than half. They also stop about 2 in 100 honest texts. A person has to read the screen before the holdout is opened.
+- **Known limits:** in a last exam of 48 made-up studies that the builders had not seen, this version judged 37 correctly, and 0.8.0 judged 12. It opened 26 of 28 good studies. It named and blocked 10 of 19 faults that a fixed rule could detect: 10 of the 12 that show in the data, the log or the design, and none of the 7 that stand only in what somebody wrote. The checks of free text are rules for English words and miss most new wording. Read the brief, the log and the texts yourself before you open a holdout.
 - **Added:** `release/checks.py inventory` compares the lists of required tests with the tests that exist.
 
 ## 0.8.0

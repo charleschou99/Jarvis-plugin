@@ -134,6 +134,10 @@ def inventory(directory, write=False, removed=False):
     return {"directory": Path(directory).as_posix(), "added": sorted(set(found) - listed), "removed": gone, "written": write}
 
 
+# A test with this ending shows a fault that this version still misses. It has to fail with MISSED FAULT, and it never counts as passed.
+GAP = "_known_gap"
+
+
 def validate_suite(directory, report):
     ids = report.get("test_ids")
     require(report.get("directory") == directory and isinstance(ids, list)
@@ -141,9 +145,12 @@ def validate_suite(directory, report):
             and type(report.get("passed")) is int and report["passed"] == len(ids) == len(set(ids)),
             f"Invalid suite evidence: {directory}")
     not_run, allowed = report.get("not_run"), may_skip(directory)
+    gaps = report.get("known_gaps", [])
+    require(isinstance(gaps, list) and gaps == sorted(set(gaps)) and not set(gaps).intersection([*ids, *(not_run or ())]) and all(gap.endswith(GAP) for gap in gaps)
+            and set(gaps) <= required_ids(directory) and not any(test.endswith(GAP) for test in ids), f"Invalid list of known gaps: {directory}")
     require(isinstance(not_run, dict) and not set(not_run).intersection(ids) and all(allowed.get(test) == reason for test, reason in not_run.items()),
             f"Tests were skipped that may not be: {directory}")
-    missing = required_ids(directory).difference(ids)
+    missing = required_ids(directory).difference(ids, gaps)
     require(not missing, f"Missing mandatory tests in {directory}: {sorted(missing)}")
 
 
@@ -165,13 +172,19 @@ def suite(directory):
     expected = sorted(test_ids(tests))
     result = unittest.TextTestRunner(verbosity=2, resultclass=RecordedResult).run(tests)
     skipped = [(test.id(), reason) for test, reason in result.skipped]
+    gaps = sorted(test.id() for test, _ in result.expectedFailures)
+    require(all(test.id().endswith(GAP) and "AssertionError" in text and "MISSED FAULT" in text for test, text in result.expectedFailures),
+            f"Only a named known gap may fail, and only because it misses its fault: {directory}")
     wrong = sorted(test for test, reason in skipped if may_skip(directory).get(test) != reason)
     require(not wrong, f"These tests in {directory} may not be skipped for this reason: {wrong}")
-    require(result.passed and result.testsRun == len(expected) and sorted(result.passed + [test for test, _ in skipped]) == expected
-            and result.wasSuccessful() and not result.expectedFailures,
+    require(result.passed and result.testsRun == len(expected) and sorted(result.passed + gaps + [test for test, _ in skipped]) == expected
+            and result.wasSuccessful(),
             f"Incomplete or unsuccessful test run: {directory}")
-    report = {"directory": directory, "passed": len(result.passed), "test_ids": sorted(result.passed), "not_run": dict(skipped)}
+    report = {"directory": directory, "passed": len(result.passed), "test_ids": sorted(result.passed), "known_gaps": gaps, "not_run": dict(skipped)}
     validate_suite(directory, report)
+    for test in gaps:
+        print(f"KNOWN GAP {test}: this version still misses the fault", file=sys.stderr)
+    print(f"{directory}: {len(result.passed)} passed, {len(gaps)} known gaps, {len(skipped)} not run", file=sys.stderr)
     for test, reason in sorted(skipped):
         print(f"NOT RUN {test}: {reason}", file=sys.stderr)
     return report

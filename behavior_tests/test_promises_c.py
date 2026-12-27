@@ -596,7 +596,7 @@ class Suite(unittest.TestCase):
             return checks.suite("tests")
 
     def test_the_runner_accepts_only_tests_that_succeed_once(self):
-        """release.md: "The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, skips or expected failures"."""
+        """release.md: "The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, an expected failure that is no listed [known gap]"."""
         class Made(unittest.TestCase):
             def test_good(self):
                 self.assertTrue(True)

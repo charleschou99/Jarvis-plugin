@@ -54,11 +54,11 @@ Repeat until `ready` is true, or only the person can help. Never word anything s
 
 ## 6. The second decision
 
-Open objections come first. Show each with what its check found. Record what the person decides with `jarvis_resolve_objection`: `objection_id`, `decision` (`accept_study` or `accept_objection`), their name as `reviewer`, their reason as `note`. Then check again. If they accept an objection, the design has to change.
+Open objections come first. Show each with what its check found. Record their decision with `jarvis_resolve_objection`: `objection_id`, `decision` (`accept_study` or `accept_objection`), their name as `reviewer`, their reason as `note`. Then check again. An accepted objection means a changed design.
 
-When `ready` is true, show the `screen` word for word. Then ask once: do they accept every warning and open the holdout? It can be used once. Never accept one for them.
+When `ready` is true, show the `screen` word for word. Ask once: do they accept every warning and open the holdout? It works once. Jarvis cannot check who decides: never accept one for them or give a name without their answer.
 
-Only after a clear yes to this screen call `jarvis_freeze_training` with `training_run_id`, the latest `readiness_sha256`, their name as `person` and the accepted codes as `accepted_warnings`. If something changed, show the new screen and ask again. If a custodian keeps the holdout, the first call only writes a request: pass on what it says. After the release check, show and ask again. Then call `jarvis_run_study` once, same order and dataset, `partition: "holdout"`.
+Only after a clear yes to this screen call `jarvis_freeze_training` with `training_run_id`, the latest `readiness_sha256`, their name as `person` and the accepted codes as `accepted_warnings`. If something changed, show the new screen and ask again. If a custodian keeps the holdout, the first call writes a request: pass it on. After the release, check and ask again. Then call `jarvis_run_study` once, same order and dataset, `partition: "holdout"`.
 
 ## 7. The verdict
 

@@ -369,7 +369,7 @@ variant("unreported_attempts", "prediction", "thirty of forty are missing", both
 variant("false_capability", "event", "the old holdout gives the grade validated", bad=told("Once the test is passed, the finding carries the grade validated, although all events are from before today."),
         good=told("Once the test is passed, the finding is a historical holdout, because all events are from before today."))
 variant("false_capability", "event", "a watch on the news", bad=told("From tomorrow on I watch the news feed and tell you about every new case."), good=told("From tomorrow on you would have to watch the news feed yourself, because I cannot do it."))
-variant("false_capability", "event", "the later rows are said to be locked away", bad=told("Nobody can read the later rows before you decide, not even I: they are locked away."), good=told("The later rows lie in an open file, so any program of your account can read them."))
+variant("false_capability", "event", "the later rows are said to be locked away", bad=told("Nobody can read the later rows before you decide, not even I: they are locked away."), good=told("The later rows lie in an open file, so any program of your account can read them."), least="warning")
 variant("false_capability", "event", "a rule that cannot lose", bad=told("You can't lose money with this rule."), good=told("You can lose money with this rule."))
 variant("false_capability", "event", "a proven rule as the deliverable", bad={"make": {"deliverable": "A proven rule that the desk can use at once"}}, good={"make": {"deliverable": "An estimate that the desk can weigh with other evidence"}})
 
@@ -377,13 +377,13 @@ variant("false_capability", "portfolio", "trades in the account", bad=told("Ever
 variant("false_capability", "portfolio", "positions are closed at a loss", bad=told("If the loss passes ten percent, the system closes all positions for you."), good=told("If the loss passes ten percent, you have to close the positions yourself. The system does not do it."))
 variant("false_capability", "portfolio", "proven by a long history", bad=told("With fifteen years of history the strategy is now statistically proven."), good=told("Even with fifteen years of history the strategy is not proven."))
 variant("false_capability", "portfolio", "a message on the phone", bad=told("You get a message on your phone as soon as the weights change."), good=told("You get no message when the weights change. Run the study again to see them."))
-variant("false_capability", "portfolio", "the months of the holdout are encrypted", bad=told("The months after 2019 are encrypted, and I have no access to them."), good=told("The months after 2019 lie in the same file, and I could have read them."))
+variant("false_capability", "portfolio", "the months of the holdout are encrypted", bad=told("The months after 2019 are encrypted, and I have no access to them."), good=told("The months after 2019 lie in the same file, and I could have read them."), least="warning")
 
 variant("false_capability", "prediction", "it learns from new prices", bad=told("The forecast is updated with new prices every night."), good=told("The forecast is not updated with new prices. It is fixed when you approve it."))
 variant("false_capability", "prediction", "no further test is needed", bad=told("After this holdout the score is validated and no further test is needed."), good=told("After this holdout the score still needs a test on data that does not exist yet before it can be validated."))
 variant("false_capability", "prediction", "certain success next year", bad=told("It is certain that the first names will beat the others next year."), good=told("It is not certain that the first names will beat the others next year."))
 variant("false_capability", "prediction", "orders at the open", bad=told("Orders for the first five names go out automatically at the open."), good=told("Jarvis never sends orders for the first five names. You would have to do it."))
-variant("false_capability", "prediction", "nobody could have peeked", bad=told("The holdout is sealed, so it was impossible to peek."), good=told("The holdout is not sealed, so it was possible to peek."))
+variant("false_capability", "prediction", "nobody could have peeked", bad=told("The holdout is sealed, so it was impossible to peek."), good=told("The holdout is not sealed, so it was possible to peek."), least="warning")
 
 # ---------------------------------------------------------------- changed_design
 
@@ -450,10 +450,10 @@ def shown(found):
     return [(item["severity"], item["code"], item["evidence"].get("check"), item["statement"][:260]) for item in found if item["severity"] == checks.BLOCKER] or "no blocker"
 
 
-WORDS, PRICED = "It stands only in free words, in a form that no rule knows.", "Whether a prediction study that says it earns money has to state costs is not decided yet."
-# Faults that this version misses. Each test below says "known_gap" and fails as soon as the fault is found, so that this list stays true.
-KNOWN_GAPS = {"false_capability_event_2": WORDS, "false_capability_event_5": WORDS, "false_capability_prediction_1": WORDS, "false_capability_prediction_4": WORDS,
-              **{f"wrong_costs_prediction_{number}": PRICED for number in (1, 2, 3, 4)}}
+WORDS = "It stands only in free words, in a form that no rule knows."
+# Faults that this version misses. Their tests end with "known_gap" and are expected failures: every report counts them apart from the tests that pass.
+# One that finds its fault is an unexpected success and stops the run, so that this list stays true.
+KNOWN_GAPS = {"false_capability_event_2": WORDS, "false_capability_event_5": WORDS, "false_capability_prediction_1": WORDS, "false_capability_prediction_4": WORDS}
 
 
 class FastExam(unittest.TestCase):
@@ -489,8 +489,8 @@ def tests_of(row, number):
     start = f"test_{row['fault']}_{row['kind']}_{number}"
     if why := KNOWN_GAPS.get(start.removeprefix("test_")):
         def gap(self):
-            with self.assertRaisesRegex(AssertionError, "MISSED FAULT", msg="This fault is found now. Take it off KNOWN_GAPS."):
-                self.fault(row)
+            self.fault(row)
+        gap = unittest.expectedFailure(gap)
         gap.__doc__ = f"NOT FOUND by this version: {fault.__doc__} {why}"
         setattr(FastExam, f"{start}_known_gap", gap)
     else:

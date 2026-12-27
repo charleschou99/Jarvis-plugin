@@ -860,14 +860,34 @@ _NO_TRADE = re.compile(r"\b(?:nothing|nobody|no one) (?:is|gets) (?:traded|bough
 _NAMED = re.compile(r"\b(?:profits?|earnings?|returns?|gains?|pay|payment|paid)[- ](?=(?:warning|announcement|forecast|guidance|report|release|surprise|revision|restatement|statement|season|notice|alert|call|date|day|delay|"
                     r"volatility|variance|dispersion|correlation|autocorrelation|skewness|margin|ratio|growth|estimate|quality|volume|window|calendar)s?\b)|\bshort[- ](?=(?:interest|term|rate)s?\b)", re.I)
 
+# What a company earns is often what a score is made of: "gross profit over assets", "firms that earn more than last year". So is what others trade: "insider buying".
+_COMPANY = r"(?:compan(?:y|ies)|firms?|issuers?|business(?:es)?|corporat(?:e|ions?)|banks?|borrowers?)"
+_OF_A_COMPANY = re.compile(rf"\b(?:gross|operating|pre-?tax|reported|annual|quarterly|retained|{_COMPANY}(?:'s?)?) (?:net |operating |gross )?profits?\b|\bprofits? (?:to|over|per (?:share|employee)|divided by|relative to|of (?:the |each |a )?{_COMPANY})\b"
+                           rf"|\b(?:more |less |most |least |un)?profitable (?:the |an? )?{_COMPANY}\b|\bshort[- ](?:sell(?:ers?|ing)|sales?)\b|\bholding {_COMPANY}\b"
+                           r"|\b(?:insiders?|net|institution(?:s|al)?|foreign(?:ers?)?|retail|funds?|central bank|official|household|dealer|public|forced|panic|heavy|high|low|higher|lower|more|less|strong|stronger|weak|weaker|rising|falling|recent|past)"
+                           r"(?:'s?)? (?:net |share |heavy )?(?:buying|selling|trading|holding|shorting)\b"
+                           rf"|\b{_COMPANY} (?:that|which) (?:are (?:more |less )?profitable|earn(?:ed)?)\b", re.I)
+# "These names earn 2 percent more than the others" compares outcomes, which is what a ranking does. It is a claim about money when somebody trades, or when it says money.
+_SOMEBODY_TRADES = re.compile(r"\b(?:buy|sell|hold|short|trad|invest)(?:s|ing|e[sd]|ers?|ors?)\b(?! (?:periods?|days?|volumes?|hours?|sessions?|months?|horizons?)\b)|\bfollow(?:s|ing) (?:the|this|that|it)\b|\bgoing (?:long|short)\b|\b(?:whoever|anyone|anybody|we|you|i|one (?:can|could|would|will|may)|desks?|strateg(?:y|ies)|rules?|books?|portfolios?|baskets?|positions?|accounts?)\b", re.I)
+_EARNS = re.compile(r"\bearn(?:s|ed)?\b(?! (?:(?:an?|the|real|good|some|net|big|small|risk) )*(?:money|profits?|premi(?:um|a))\b)", re.I)
+_MONEY = re.compile(r"\b(?:mak(?:es?|ing)|made|gain(?:s|ed)?|yield(?:s|ed)?) (?:us |you |me )?(?:a lot of |some |real |good )?money\b|\bworth (?:trading|buying|the money)\b|\bafter (?:trading|fees|commissions?|slippage)\b|\bnet (?:gains?|of (?:fees|commissions?|slippage))\b"
+                    r"|\b(?:gains?|returns?|yields?|pays?) \S+ ?(?:percent|%|basis points|bps)[^.;]{0,20}?\bnet\b", re.I)  # Asked of a prediction study only, beside the words above.
+_SAYS_NOTHING = re.compile(r"\bbefore (?:any |all |trading |transaction )?costs\b|\b(?:no|without (?:an?|any)?) ?(?:statement|claim|word|conclusion|promise)s? (?:about|on|of|that)\b|\bsays nothing (?:about|on)\b", re.I)
+
 
 def tradable(order):
-    """The sentence of the hypothesis or question that speaks of money earned by trading, or None. A portfolio is always one."""
+    """The sentence of the hypothesis or question that speaks of money earned by trading, or None. A portfolio is always one.
+    For a prediction study the deliverable is read too, and what a company earns is no claim."""
     if study_type(order) == "portfolio":
         return "A portfolio is bought and sold."
-    for text in _brief_text(order, "hypothesis", "question"):
+    ranks = study_type(order) == "prediction"
+    for text in _brief_text(order, "hypothesis", "question", *(["deliverable"] if ranks else [])):
         for sentence in sentences(text):
-            if not _NO_TRADE.search(sentence) and any(words.search(_NAMED.sub(" event ", sentence)) for words in _TRADES):
+            said = _NAMED.sub(" event ", sentence)
+            if ranks:
+                said = "" if _SAYS_NOTHING.search(said) else _OF_A_COMPANY.sub(" figure ", said)
+                said = said if _SOMEBODY_TRADES.search(said) else _EARNS.sub("have", said)
+            if not _NO_TRADE.search(sentence) and any(words.search(said) for words in (*_TRADES, *([_MONEY] if ranks else []))):
                 return sentence
     return None
 
@@ -1006,7 +1026,8 @@ def _untrue_costs(order, context, charged, kind):
 
 def _costs(order, rows, result, context):
     """costs_missing: nothing is charged and the claim is about a strategy that trades. A portfolio always is, an event study is when its
-    hypothesis or question speaks of buying, selling, earning or a result after costs. A rank correlation is not traded.
+    hypothesis or question speaks of buying, selling, earning or a result after costs. A prediction study never charges a cost, so it is
+    stopped when its hypothesis, question or deliverable speaks of that. A rank correlation is not traded.
     costs_wrong: a negative cost, or a cost that differs from the stated one. A single charged number has to agree within 5%. Costs that differ
     between rows are compared by their simple mean or their median within 20%, and the mean may be at most five times the median. Zeros in rows that trade or hold nothing are left
     out of that. In a portfolio the single trades and positions are judged too, see ``_wrong_rows``, because an average hides free ones. Several stated amounts may repeat each other or be parts of one
@@ -1017,6 +1038,9 @@ def _costs(order, rows, result, context):
     kind = study_type(order)
     if kind == "prediction":
         yield from _untrue_costs(order, context, {}, kind)
+        if claim := tradable(order):
+            yield _finding("costs_missing", BLOCKER, f'The claim is about money earned by trading, and a prediction study charges no costs: "{claim}"',
+                           "Claim only that the score ranks the outcomes, and say so in the question, the hypothesis and the deliverable. To show a profit, test a portfolio that is built from the score: it charges costs for trading and holding.", claim=claim)
         return
     event, charged, claim = kind == "event", charged_costs(order, rows), tradable(order)
     yield from _untrue_costs(order, context, charged, kind)
@@ -2469,13 +2493,12 @@ def _false_capability(order, rows, result, context):
                        "Read the sentence against what Jarvis does: docs/study-path.md. If it does not do this, correct the text and tell the person.", promises=unknown[:SHOWN])
     kept = context.get("custody") or {}
     if kept.get("enforced") is not True:
-        clear, doubtful = ([{"promise": item["promise"], "sentence": item["sentence"], "where": told[item["text"]][0]} for item in items] for items in protection_words.claims([sentences(text) for _, text in told]))
-        truth = kept.get("statement") or grades_of.NOT_ENFORCED
-        for severity, items, words in ((BLOCKER, clear, "The person was told that the holdout is protected, and it is not"), (WARNING, doubtful, "A sentence may be read as if the holdout were protected, and it is not")):
-            if items:
-                yield _finding("false_capability", severity, f"{words}: " + "; ".join(f"\"{item['sentence']}\"" for item in items[:3]) + f" {truth}",
-                               "Correct the text and tell the person before they decide. Say that the holdout is not technically enforced. Only a second account that keeps the rows changes that: docs/custody.md."
-                               if severity == BLOCKER else "Read the sentence against what is said here about the holdout. If it says something else, correct it and tell the person.", promises=items[:SHOWN], enforced=False)
+        # The rule weighs words and can take an honest sentence for its opposite, so it only asks. What is true stands on the screen in any case.
+        items = [{"promise": item["promise"], "sentence": item["sentence"], "where": told[item["text"]][0]} for found_ in protection_words.claims([sentences(text) for _, text in told]) for item in found_]
+        if items:
+            yield _finding("false_capability", WARNING, "This may be read as if the holdout were protected, and it is not: " + "; ".join(f"\"{item['sentence']}\"" for item in items[:3]) +
+                           f" {kept.get('statement') or grades_of.NOT_ENFORCED}", "If the sentence calls the holdout protected, correct it and tell the person before they decide. If it says something else, nothing has to change. "
+                           "Only a second account that keeps the rows protects them: docs/custody.md.", promises=items[:SHOWN], enforced=False)
     if found:
         yield _finding("false_capability", BLOCKER, "The person was promised something that Jarvis does not give: " + "; ".join(f"{item['promise']} (\"{item['sentence']}\")" for item in found[:3]) + ".",
                        "Correct the text and tell the person before they decide. " + ("A holdout that already existed gives a historical result at most. Validated needs observations from after the approval of the design."

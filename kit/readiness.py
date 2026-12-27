@@ -784,6 +784,10 @@ def _flat(text, most=300):
 NOT_DONE = "Jarvis has not compared the data with any other source, so it cannot say that they are right. It does not watch, trade or report anything later, and no result is certain."
 
 
+# Without a signed policy the name of a decision is only what the chat passed on.
+NOT_CHECKED = "Jarvis writes down the name it is given and cannot check who decided: an assistant could give this decision without asking you."
+
+
 def markdown(found):
     """What a person must know at the second decision, on one screen. Texts of a brief are quoted on one line, so none can add lines of its own."""
     result, reach = found["result"], found["highest_grade"]
@@ -803,7 +807,7 @@ def markdown(found):
     if found["stage"] == "ready":
         open_ = warning_codes(found["warnings"])
         lines.append("**What you decide** · " + (f"Whether you accept {_these(open_)}. The holdout stays shut unless you accept {'it' if len(open_) == 1 else 'every one'}. And whether" if open_ else "Whether")
-                     + " to open the holdout. It can be used once, and a design that changes afterwards is another attempt.")
+                     + " to open the holdout. It can be used once, and a design that changes afterwards is another attempt." + ("" if gate.configured() else f" {NOT_CHECKED}"))
     return "\n".join(lines)
 
 

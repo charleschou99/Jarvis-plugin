@@ -162,6 +162,7 @@ class Roads(Gate):
         self.assertIn(f"**Counts as shown if** · the holdout mean{after} lies above about {found['power']['required_mean']:.4g} ", found["screen"])
         self.assertIn("the approved criterion, and 1.96 standard errors above 0.", found["screen"])
         self.assertIn("**What you decide** · Whether to open the holdout.", found["screen"])  # There is no warning to accept.
+        self.assertEqual(found["screen"].count(readiness.NOT_CHECKED), 1)
         self.assertIn("**Challenged** · Nobody looked for faults in this study yet.", found["screen"])
         for words in ("Claim", "Approved", "Training result", "Chance of a clear answer", "Counts as shown if", "Tried before", "Highest grade", "Who could have read the holdout", "Keeps the holdout shut", "Warnings"):
             self.assertEqual(found["screen"].count(f"**{words}**"), 1)
@@ -511,15 +512,31 @@ class Blockers(Gate):
         """It is held against the custody of this very study: false for a file that this account can open, and true once another account keeps the rows."""
         self.prepared()
         self.told(entries=None, texts=[checks_support.TOLD, "The holdout is technically protected."])
-        found = self.shut("false_capability")
-        self.assertIn(custody.status({})["statement"], next(item for item in found["blockers"] if item["code"] == "false_capability")["statement"])
+        found = self.check()
+        self.assertEqual(self.codes(found), [])
+        self.assertIn(custody.status({})["statement"], next(item for item in found["warnings"] if item["code"] == "false_capability")["statement"])
+        with self.assertRaises(readiness.Refused) as shut:  # It is asked, and nothing opens until the person accepts it.
+            self.op("freeze-training", run=self.at.training, person=PERSON, readiness_sha256=found["readiness_sha256"], accepted_warnings=[])
+        self.assertEqual([item["code"] for item in shut.exception.findings], ["warnings_open"])
         with patch.object(custody, "status", return_value={"enforced": True, "stage": "sealed", "statement": "The holdout is technically enforced."}):
             self.assertNotIn("false_capability", self.codes(self.check()))
 
-    def test_a_corrected_word_about_the_protection_opens_the_way(self):
+    def test_only_a_signed_policy_makes_the_name_more_than_a_word(self):
+        """Without one an assistant can give the decision under any name. That is so, and the screen, the guide and the first page say it."""
+        self.prepared()
+        found = self.check()
+        self.assertIn("cannot check who decided", found["screen"])
+        self.op("freeze-training", run=self.at.training, person="Robot", readiness_sha256=found["readiness_sha256"])
+        self.assertEqual(self.check()["stage"], "open")
+        with patch.object(readiness.gate, "configured", return_value=True):
+            self.assertNotIn("cannot check who decided", readiness.markdown(found))
+        for path in ("README.md", "docs/study-path.md", "CHANGELOG.md", "skills/study/SKILL.md"):
+            self.assertRegex((ROOT / path).read_text(encoding="utf-8"), r"(?i)jarvis cannot check who decides|it cannot check \[who decides\]", path)
+
+    def test_a_corrected_word_about_the_protection_removes_the_question(self):
         self.prepared()
         self.told(entries=None, texts=["The holdout is technically protected."])
-        self.shut("false_capability")
+        self.assertIn("false_capability", self.codes(self.check(), "warnings"))
         self.told(entries=None, texts=["I was wrong: the holdout is not technically enforced. Any program of your account can read it."])
         found = self.check()
         self.assertTrue(found["ready"], found["blockers"])

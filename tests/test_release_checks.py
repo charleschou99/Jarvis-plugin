@@ -88,6 +88,39 @@ class ReleaseChecks(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 self.run_suite(given, allowed)
 
+    def test_a_known_gap_is_counted_apart_and_only_a_named_one_may_fail(self):
+        class Named(unittest.TestCase):
+            def __init__(self, name, text=None):
+                super().__init__("missed" if text is not None else "found")
+                self.name, self.text = name, text
+
+            def id(self):
+                return self.name
+
+            @unittest.expectedFailure
+            def missed(self):
+                if self.text:
+                    self.fail(self.text)
+
+            def found(self):
+                pass
+        name = "suite.T.test_words_known_gap"
+        with patch.object(checks, "required_ids", return_value={"mandatory", name}):
+            def suite(*tests, required=("mandatory", name)):
+                (self.root / "release").mkdir(exist_ok=True)
+                (self.root / "release/may-skip.txt").write_text("", encoding="utf-8")
+                with patch.object(checks, "PLUGIN", self.root), patch.object(checks, "required_ids", return_value=set(required)), patch.object(sys, "path", sys.path.copy()), \
+                        patch.object(unittest.defaultTestLoader, "discover", return_value=unittest.TestSuite(tests)), redirect_stderr(io.StringIO()) as said:
+                    return checks.suite("tests"), said.getvalue()
+            report, said = suite(Named("mandatory"), Named(name, "MISSED FAULT: a promise"))
+            self.assertEqual((report["passed"], report["test_ids"], report["known_gaps"]), (1, ["mandatory"], [name]))
+            self.assertIn("1 passed, 1 known gaps, 0 not run", said)
+            for case, tests, required in (("it finds the fault now", [Named("mandatory"), Named(name, "")], ("mandatory", name)), ("it fails for another reason", [Named("mandatory"), Named(name, "broken")], ("mandatory", name)),
+                                          ("it has no such name", [Named("mandatory"), Named("suite.T.test_words", "MISSED FAULT")], ("mandatory", "suite.T.test_words")),
+                                          ("nobody listed it", [Named("mandatory"), Named(name, "MISSED FAULT")], ("mandatory",)), ("it is said to pass", [Named("mandatory"), Named(name)], ("mandatory", name))):
+                with self.subTest(case), self.assertRaises(ValueError):
+                    suite(*tests, required=required)
+
     def test_the_list_names_tests_that_exist_and_can_skip_for_that_reason(self):
         root = Path(checks.__file__).resolve().parents[1]
         self.assertEqual(checks.may_skip("benchmark/tests"), {})
@@ -114,15 +147,21 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_test_inventories_are_nonempty_and_required_by_name(self):
         for directory in checks.SUITES.values():
-            ids = sorted(checks.required_ids(directory))
+            listed = sorted(checks.required_ids(directory))
+            ids, gaps = [test for test in listed if not test.endswith(checks.GAP)], [test for test in listed if test.endswith(checks.GAP)]
             self.assertTrue(ids)
+            self.assertEqual(len(gaps), 4 if directory == "behavior_tests" else 0)
+            if gaps:
+                for left, passed in ((gaps[1:], ids), ([], ids), ([], listed), (gaps, listed)):
+                    with self.subTest("gaps", left=len(left), passed=len(passed)), self.assertRaises(ValueError):
+                        checks.validate_suite(directory, {"directory": directory, "passed": len(passed), "test_ids": passed, "known_gaps": left, "not_run": {}})
             for changed in (ids[1:], ids + [ids[0]], ["renamed"] + ids[1:]):
                 with self.subTest(directory=directory), self.assertRaises(ValueError):
-                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed, "not_run": {}})
-            checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": {}})
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed, "known_gaps": gaps, "not_run": {}})
+            checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "known_gaps": gaps, "not_run": {}})
             for not_run in (None, [], {"extra": "No time."}, {ids[0]: "No time."}):
                 with self.subTest(directory=directory, not_run=not_run), self.assertRaisesRegex(ValueError, "skipped that may not be"):
-                    checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": not_run})
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "known_gaps": gaps, "not_run": not_run})
 
     def test_the_list_of_tests_is_compared_and_only_replaced_on_request(self):
         (self.root / "release").mkdir()

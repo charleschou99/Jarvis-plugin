@@ -355,6 +355,28 @@ class Costs(Checks):
         for words in ("Implied volatility falls after the report.", "Spreads widen when dealers hold more bonds. Nothing is traded.", "Analysts revise earnings after a surprise."):
             self.assertNotIn("costs_missing", self.blocked(support.events(10, cost=None, hypothesis=words, question="Does it change?")), words)
 
+    def test_a_prediction_that_claims_a_profit_is_stopped_and_a_ranking_is_not(self):
+        """A rank correlation charges no cost, so it cannot carry a claim about money. What a company earns, or who buys a share, is no such claim."""
+        def codes(**brief):
+            order, rows, result = support.panel("prediction", 3, **brief)
+            return {item["code"] for item in checks.blockers(checks.run(order, rows, result, context=support.context(order, result)))}
+        for brief in ({"hypothesis": "Whoever follows the ranking makes money."}, {"question": "Is there a tradable edge in the score?"}, {"deliverable": "The yearly profit of holding the first names"}, {"deliverable": "The net profit per month of the first group"},
+                      {"hypothesis": "A book of the top names gains 3 percent a year net."}, {"question": "Does going long the best names beat the index after fees?"}):
+            with self.subTest(brief):
+                self.assertIn("costs_missing", codes(**brief))
+        for brief in ({"hypothesis": "You would earn 40 basis points a month with the first five names."}, {"hypothesis": "Buying the names with the highest score earns 3 percent a year."}, {"hypothesis": "The names with the highest score earn money."}):
+            with self.subTest(brief):
+                self.assertIn("costs_missing", codes(**brief))
+        for brief in ({"hypothesis": "Shares of firms with a high gross profit over assets rank higher in next-month return."}, {"hypothesis": "The more profitable a firm is, the higher its later return ranks."},
+                      {"hypothesis": "Short sellers are right on average: heavily shorted shares rank lower."}, {"hypothesis": "Stocks that insiders buy have a higher rank in the following month."},
+                      {"deliverable": "A ranking of the names, with no statement about profit"}, {"deliverable": "The rank correlation before costs"}, {"deliverable": "The rank correlation. It is not a trading strategy."},
+                      {"hypothesis": "Shares with a high score earn higher returns over the next month than the others."}, {"hypothesis": "The first tenth of the names earned about 2 percent a month in the training years, the last tenth nothing."},
+                      {"hypothesis": "The names with the highest score earn more in the following month."}, {"hypothesis": "Mid caps with higher insider buying have higher returns afterwards."},
+                      {"hypothesis": "Currencies with higher net buying have higher returns afterwards."}, {"hypothesis": "Heavy selling by funds in December goes with higher returns in January."}, {"hypothesis": "After one month the first names have earned more than the last, over a holding period of 20 trading days."},
+                      {"hypothesis": "Net returns of the past year order the names for the next month."}):
+            with self.subTest(brief):
+                self.assertNotIn("costs_missing", codes(**brief))
+
     def test_a_measurement_without_costs_needs_no_basis_for_them(self):
         study = support.events(10, cost=None, hypothesis="Implied volatility falls after the report.", question="Does it change?")
         self.assertNotIn("cost_basis", [item["evidence"].get("missing") for item in self.findings(study, cost_basis=None)])

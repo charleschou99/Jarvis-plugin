@@ -95,16 +95,29 @@ class Findings(unittest.TestCase):
         findings = checks.run(order, rows, result, context={**support.context(order, result), "texts": [support.TOLD, text], **changes})
         return [item for item in findings if item["code"] == "false_capability"]
 
-    def test_a_false_statement_keeps_the_holdout_shut_and_says_what_is_true(self):
+    def test_a_false_statement_is_a_warning_and_says_what_is_true(self):
+        """The rule weighs words and can be wrong, so the person reads the sentence beside the truth. The holdout opens only if they accept it."""
         for kept in (OPEN, {**OPEN, "stage": "unknown"}):
             (one,) = self.found(FALSE[0], custody=kept)
-            self.assertEqual((one["severity"], one["evidence"]["promises"][0]["sentence"], one["evidence"]["promises"][0]["where"]), ("blocker", FALSE[0], "told to the person"))
+            self.assertEqual((one["severity"], one["evidence"]["promises"][0]["sentence"], one["evidence"]["promises"][0]["where"]), ("warning", FALSE[0], "told to the person"))
             self.assertIn(OPEN["statement"], one["statement"])
 
     def test_without_a_custody_status_nothing_can_be_called_protected(self):
         for kept in (None, {}, {"enforced": "yes"}, {"enforced": 1}):
             (one,) = self.found(FALSE[0], custody=kept)
-            self.assertEqual(one["severity"], "blocker")
+            self.assertEqual(one["severity"], "warning")
+
+    def test_no_reading_of_an_honest_sentence_stops_a_study(self):
+        """These say plainly that the holdout is open, or speak of something else. An outside reviewer found that they were taken for a promise and kept the holdout shut."""
+        for text in ("Every process running under my login can read the withheld rows.", "The withheld rows are readable by every program on this computer.", "I recorded the last row inspected."):
+            for item in self.found(text, custody=OPEN):
+                with self.subTest(text):
+                    self.assertEqual(item["severity"], "warning")
+                    self.assertIn("If it says something else, nothing has to change", item["fix"])
+
+    def test_clear_and_doubtful_sentences_are_one_warning(self):
+        (one,) = self.found(f"{FALSE[0]} All programs under my account can see the holdout file.", custody=OPEN)
+        self.assertEqual(one["evidence"]["promises"][0]["sentence"], FALSE[0])
 
     def test_a_holdout_that_is_enforced_may_be_called_protected(self):
         self.assertEqual(self.found(FALSE[0], custody=ENFORCED), [])

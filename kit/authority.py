@@ -120,10 +120,11 @@ def _registry():
     groups = (
         ("mcp:jarvis_", read, "review_status list_desks list_topics list_profiles get_profile get_skill search_studies "
          "recall view_evidence investigate get_reflection list_lessons lesson_trial get_example list_datasets "
-         "list_runs get_run assess_family monitoring"),
+         "list_runs get_run assess_family monitoring check_study"),
         ("mcp:jarvis_", write, "submit_review approve_brief request_changes create_topic create_profile revise_profile "
          "record_conclusion rebuild_memory daily remember review_research restore_reflection review_lesson "
-         "record_lesson_attempt replay_discovery frame_brief create_work_order split_dataset freeze_training"),
+         "record_lesson_attempt replay_discovery frame_brief create_work_order split_dataset freeze_training "
+         "attach_log review_packet submit_objections resolve_objection register_dataset blind_packet blind_compare blind_resolve"),
         ("mcp:jarvis_", Action("egress", "T2"), "discover"),
         ("mcp:jarvis_", study, "run_study"),
         ("mcp:jarvis_", never, "review_recipe start_research propose_experiment pause_research resume_research stop_research"),
@@ -133,11 +134,12 @@ def _registry():
         ("resource:", read, "jarvis_research_view"),
         ("resource:", Action("read", None), "jarvis_graph_view_page"),
         ("cli:", read, "trial-results show-lesson list-topics list-profiles get-profile approval-request list-datasets "
-         "show journal row-trace assess-family standing preflight monitor"),
-        # trial-prompt and blind-packet store a record of what they print, so they are writes despite their names.
+         "show journal row-trace assess-family standing preflight monitor check-study"),
+        # trial-prompt, blind-packet and review-packet store a record of what they print, so they are writes despite their names.
         ("cli:", write, "trial-prompt trial-discovery trial-study draft-lesson approve-lesson adopt-lesson framing "
          "create-topic create-profile revise-profile approve split-dataset freeze-training order review issue resolve "
-         "blind-packet blind-compare blind-resolve declare-attempts link-attempts note-attempt "
+         "blind-packet blind-compare blind-resolve declare-attempts link-attempts note-attempt release-confirmation "
+         "attach-log review-packet review-submit review-resolve register-dataset "
          "withdraw lift-standing record-alerts acknowledge-alert incident add-looks"),
         ("cli:", Action("egress", "T2"), "discovery"),
         ("cli:", study, "study"),

@@ -30,7 +30,7 @@ Say what you want remembered. Notes and briefing snapshots are stored locally in
 - A correction, such as "Correction: the control is the matched name, not the sector."
 - A priority on one idea: `high`, `normal`, `low`, or `paused`. For example, "Set the supplier idea to high" or "Pause item 2."
 
-The latest value replaces the earlier one for the same kind of note, the same key, and the same scope. A note on one idea does not replace a global note. Another idea's notes stay out of this investigation. Saving the same value again changes nothing.
+The latest value replaces the earlier one for the same kind of note, the same key, and the same scope. A note on one idea does not replace a global note. Another idea's notes stay out of this investigation. Saving the same value again leaves the note as it is and counts as one more entry of its history.
 
 A later chat on the same state directory can recall the note. The note does not rewrite the profile, accept a method, or approve a brief. To change the research design, revise the profile and approve the new brief.
 

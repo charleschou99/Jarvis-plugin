@@ -10,9 +10,10 @@ import re
 import secrets
 from urllib.parse import parse_qs
 
-from kit import protocol, specification
+from kit import plan, protocol, specification
 from kit.authority import LOCAL
 from kit.calculations import FIELDS as CALCULATION_FIELDS
+from kit.profiles import NO_PLAN
 from review_queue import ReviewConflict
 
 UI_PORT = 8772
@@ -118,6 +119,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
             return f"Control group · {display(value.get('control'))} · treatment {display(value.get('treatment'))} · column {display(value.get('column'))}"
         if isinstance(value, dict) and value.get("kind") == "matched_control":
             return f"Matched control · {display(value.get('name'))} · column {display(value.get('column'))}"
+        if isinstance(value, dict) and value.get("kind") == "column":
+            return f"Benchmark return of each period · column {display(value.get('column'))}"
         if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
             # Column names fit on one line. Sentences get a line each.
             if any(" " in item for item in value):
@@ -147,8 +150,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                     rendered = display(item)
                 details.append(f'<dt>{escape(name.replace("_", " ").capitalize())}</dt><dd>{rendered}</dd>')
             return f"<dt>{label}</dt><dd><p>{display(value)}</p><dl>{''.join(details)}</dl></dd>"
-        if key in ("specification", "protocol") and isinstance(value, dict):
-            stated = specification if key == "specification" else protocol
+        if key in ("specification", "evidence_plan", "protocol") and isinstance(value, dict):
+            stated = {"specification": specification, "evidence_plan": plan, "protocol": protocol}[key]
             clauses = "".join(f"<dt>{escape(name)}</dt><dd>{escape(words)}</dd>" for name, words in stated.lines(value))
             return f"<dt>{label}</dt><dd><dl>{clauses}</dl></dd>"
         if key == "analysis_method" and isinstance(value, dict):
@@ -164,7 +167,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                     lines.append(f"{escape(name.replace('_', ' ').capitalize())} · {parameter(setting)}")
             return f"<dt>{label}</dt><dd>{'<br>'.join(lines)}</dd>"
         if key == "benchmark" and isinstance(value, dict):
-            if value.get("kind") == "control_group":
+            if value.get("kind") in ("control_group", "column"):
                 return f"<dt>{label}</dt><dd>{parameter(value)}</dd>"
             if value.get("kind") == "zero":
                 return f"<dt>{label}</dt><dd>Fixed zero</dd>"
@@ -173,7 +176,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
         return f"<dt>{label}</dt><dd>{display(value)}</dd>"
 
     primary = ("topic_id", "profile_id", "revision", "question", "hypothesis", "population", "universe", "market",
-               "window", "metric", "benchmark", "analysis_method", "test", "specification", "protocol", "risk", "deliverable",
+               "window", "metric", "benchmark", "analysis_method", "test", "specification", "evidence_plan", "protocol", "risk", "deliverable",
                "implementation_requirements", "open_questions")
     fields = "".join(field(key) for key in primary if key in brief)
     provenance = "".join(field(key) for key in brief if key not in primary and key != "test_calculation")
@@ -186,6 +189,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
                                                fromfile="Prior brief", tofile="This brief", lineterm=""))
         previous = (f'<section><h2>Changes from the <a href="/review/{prior_id}">prior review</a></h2>'
                     f'<p>{display(data["prior_feedback"])}</p><pre>{escape(diff or "No change to the brief content.")}</pre></section>')
+    # A legacy brief has no profile and no plan to add.
+    notice = f'<p><strong>{escape(NO_PLAN)}</strong></p>' if "profile_id" in brief and "evidence_plan" not in brief else ""
     decision = ""
     if data["status"] == "pending" and request["readiness"] == "review":
         hidden = f'<input type="hidden" name="csrf" value="{csrf}">'
@@ -211,7 +216,7 @@ def review_page(data, csrf, canonical, reviewer, error=None):
     return page("Review research brief",
                 f'<h1>Review research brief</h1><p>{status} · Reviewer {escape(reviewer)} ({IDENTITY_NOTE[data.get("approval_identity", LOCAL)]})</p>'
                 f'<p>Draft <code>{escape(request["draft_id"])}</code></p>{error_banner}'
-                f'<section><h2>Stored brief</h2><dl>{fields}</dl>'
+                f'<section><h2>Stored brief</h2>{notice}<dl>{fields}</dl>'
                 f'<p>SHA-256 <code>{escape(request["brief_sha256"])}</code></p>'
                 f'<p><a href="/review/{escape(request["draft_id"])}/brief.json">Open exact brief JSON</a></p>'
                 f'<details><summary>Source and draft details</summary><dl>{provenance}</dl></details>'

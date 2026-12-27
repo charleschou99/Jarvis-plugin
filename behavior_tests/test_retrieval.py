@@ -3,6 +3,7 @@ import random
 import tempfile
 import unittest
 from unittest.mock import patch
+from evidence_support import estimate, ready
 from kit import retrieval
 
 os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
@@ -51,6 +52,14 @@ class RetrievalTests(unittest.TestCase):
         self.assertFalse(quiet['candidates'][0]['result_conflict'])
         self.assertEqual({quiet['candidates'][0]['run_id']} | {item['run_id'] for item in quiet['candidates'][0]['sibling_runs']},
                          {'one', 'two'})
+
+    def test_the_strongest_evidence_of_a_design_comes_first(self):
+        entry = {'profile_id':'p', 'revision':1, 'question':'Do rainfall events change reservoir levels?', 'conclusion':'inconclusive', 'limitations':[], 'revisit':None,
+                 'evidence_sha256':'a', 'study_status':'ok', 'differences':[], 'result':{'mean': 1}}
+        runs = [dict(entry, run_id=role, design={'partition': role}) for role in ('training', 'confirmation', 'holdout')]
+        with patch.object(retrieval, '_collect', return_value=(runs, {'unavailable_findings':0, 'unreadable_revisions':[]})):
+            chosen, = retrieval.search('unused', query=entry['question'])['candidates']
+        self.assertEqual([chosen['run_id'], *(item['run_id'] for item in chosen['sibling_runs'])], ['confirmation', 'holdout', 'training'])
 
     def test_unfinished_design_is_not_completed(self):
         entry = {'profile_id':'p', 'revision':1, 'run_id':None, 'question':'Do rainfall events change reservoir levels?',
@@ -1035,7 +1044,8 @@ class RealPipelineRetrievalTests(unittest.TestCase):
                 data = base / 'data'
                 data.mkdir()
                 rows = [{'date': date, 'event_id': f'e{index}', 'cohort': 'c' + str(index % 2),
-                         'iv_before': '2', 'iv_after': '3', 'control_iv_change': control}
+                         'iv_before': '2', 'iv_after': '3', 'control_iv_change': control,
+                         'instrument': f'S{index}', 'event_type': 'addition', 'available_at': date + 'T13:30:00Z'}
                         for index, (date, control) in enumerate(zip(
                             ('2025-01-01', '2025-01-02', '2025-01-03', '2025-01-06', '2025-01-07', '2025-01-08'),
                             ('0.2', '0.3', '0.3', '0.1', '0.4', '0.2')))]
@@ -1051,7 +1061,7 @@ class RealPipelineRetrievalTests(unittest.TestCase):
                     'evidence': 'synthetic'}}), encoding='utf-8')
                 os.environ['JARVIS_DATASETS_FILE'] = str(manifest.resolve())
                 request = read(root / 'examples' / 'index-request.json')
-                request.update(round_trip_cost='0.30', event_definition='Probe matched events')
+                request.update(round_trip_cost='0.30', event_definition='Probe matched events', evidence_plan=estimate())
                 question = request['question']
 
                 def operate(action, **kwargs):
@@ -1070,7 +1080,7 @@ class RealPipelineRetrievalTests(unittest.TestCase):
                 self.assertEqual(trained['match_class'], 'exact')
                 self.assertEqual(len(trained['candidates']), 1)
                 self.assertEqual(trained['candidates'][0]['design'].get('partition'), 'training')
-                operate('freeze-training', run=training['run_id'])
+                operate('freeze-training', run=training['run_id'], **ready(state, training['run_id']))
                 holdout = operate('study', parent=order['run_id'], dataset_id='panel', partition='holdout')
                 finished = retrieval.search(state, query=question)
                 self.assertEqual(finished['match_class'], 'exact')

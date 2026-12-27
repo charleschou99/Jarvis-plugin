@@ -81,7 +81,7 @@ class ScopeTools(unittest.TestCase):
                 params = StdioServerParameters(command=sys.executable, args=["-B", str(Path(folder) / "server.py")], cwd=folder,
                                                env={"JARVIS_STATE_DIR": str(self.state)})
                 async with Client(params) as client:
-                    self.assertEqual(len((await client.list_tools()).tools), 63)
+                    self.assertEqual(len((await client.list_tools()).tools), 72)
                     return await client.call_tool("jarvis_frame_brief", {"request": WARD, "topic": "index-options"})
             response = asyncio.run(run())
         self.assertTrue(response.is_error)

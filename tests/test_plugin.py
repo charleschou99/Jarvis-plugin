@@ -20,6 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from demo import FIXTURE_REVIEWER
 
+# What an honest plan says of the few made-up events of this test. It estimates, because one event confirms nothing.
+PLAN = {"study_type": "event", "claim": "estimate", "expected_effect": "0.5", "effect_basis": "A guess for this test.", "variability": "0.9", "variability_basis": "A guess for this test.",
+        "expected_observations": 1, "earlier_looks": [], "attempts_elsewhere": {"count": 1, "note": "The same design on the built-in example."}, "search": None}
+
 SKILLS = (
     "analysis-recipe", "engineering", "idea-discovery", "jarvis-create-profile", "jarvis-create-topic",
     "jarvis-daily", "jarvis-start", "outsmart", "research-framing", "study",
@@ -87,7 +91,12 @@ class PluginTest(unittest.TestCase):
         with TemporaryDirectory(prefix="Jarvis plugin test ") as temp:
             self.directory = Path(temp)
             self.snapshot = self.directory / "observations.csv"
-            self.snapshot.write_bytes((ROOT / "examples/index-events-split.csv").read_bytes())
+            with (ROOT / "examples/index-events-split.csv").open(encoding="utf-8", newline="") as stream:
+                rows = [{**row, "instrument": "Orion Index", "event_type": row["event_id"], "available_at": row["date"] + "T13:30:00Z"} for row in csv.DictReader(stream)]
+            with self.snapshot.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
             self.metadata = {"kind": "observations", "source": "Integration test panel", "version": "2026-11-01",
                              "sha256": hashlib.sha256(self.snapshot.read_bytes()).hexdigest()}
             registry = self.directory / "datasets.json"
@@ -217,7 +226,8 @@ class PluginTest(unittest.TestCase):
                 self.assertNotIn("rows", example)
                 selection = ({"discovery_id": replay["run_id"], "candidate": "alternative"}
                              if desk == "index-options" else {})
-                draft = await call("jarvis_frame_brief", desk=desk, request=example["request"], **selection)
+                planned = {"evidence_plan": PLAN} if desk == "index-options" else {}
+                draft = await call("jarvis_frame_brief", desk=desk, request={**example["request"], **planned}, **selection)
                 self.assertEqual(draft["output"]["readiness"], "review")
                 bypass = await client.call_tool("jarvis_create_work_order", {"approval_id": draft["run_id"]})
                 self.assertTrue(bypass.is_error)
@@ -378,7 +388,15 @@ class PluginTest(unittest.TestCase):
         self.assertTrue(missing.is_error)
         self.assertIn("still sealed", missing.content[0].text)
         self.snapshot.write_bytes(original)
-        await call("jarvis_freeze_training", training_run_id=report["run_id"])
+        run = {"training_run_id": report["run_id"]}
+        undecided = await client.call_tool("jarvis_freeze_training", run)
+        self.assertTrue(undecided.is_error)
+        self.assertIn("beginning with jarvis_attach_log", undecided.content[0].text)
+        await call("jarvis_attach_log", **run, nothing_to_add=True, person=FIXTURE_REVIEWER)
+        checked = await call("jarvis_check_study", **run)
+        self.assertEqual((checked["ready"], checked["blockers"]), (True, []))
+        await call("jarvis_freeze_training", **run, readiness_sha256=checked["readiness_sha256"], person=FIXTURE_REVIEWER,
+                   accepted_warnings=sorted({item["code"] for item in checked["warnings"]}))
         self.snapshot.unlink()
         holdout = await call("jarvis_run_study", **args, partition="holdout")
         self.assertEqual(holdout["output"]["training_run_id"], report["run_id"])

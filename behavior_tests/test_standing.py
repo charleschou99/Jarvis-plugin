@@ -57,7 +57,7 @@ class StandingCase(JournalCase):
     def finding(self, run_id):
         return outcomes.findings(self.state, run_id=run_id)[0]
 
-    def conclude(self, run_id, conclusion="promising", operation=None):
+    def conclude(self, run_id, conclusion="inconclusive", operation=None):
         found = outcomes.findings(self.state, run_id=run_id)[0]
         return interpretations.record(self.state, operation_id=operation or "c-" + run_id, run_id=run_id, conclusion=conclusion,
                                       evidence_sha256=found["evidence_sha256"], rationale="Recorded in a test.", revisit="New data.")
@@ -196,7 +196,7 @@ class ReaderTests(StandingCase):
                 for finding in answer.get("findings", ()) if name == "recall" else ():
                     self.assertEqual(finding["conclusion"], "withdrawn")
                     del finding["interpretation_history"]
-                self.assertNotIn('"conclusion": "promising"', json.dumps(answer))
+                self.assertNotIn('"conclusion": "inconclusive"', json.dumps(answer))
         self.assertTrue(item["affected"]["conclusions"] and item["affected"]["briefings"] and item["affected"]["reflections"])
         standing.lift(self.state, item["item"]["item_id"], reason="Checked against the source.", by="Lea Brandt")
         self.assertEqual(service.daily(self.state, operation_id="day"), briefing)
@@ -321,7 +321,7 @@ class ReaderTests(StandingCase):
                 self.assertEqual(after[name], rows, name)
         rows = known("AAA")
         self.real("later", [*known("ZZZ")[:3], *rows[3:]])
-        again = self.desk.holdout("later", "second")
+        again = self.desk.holdout("later", "second", claim="estimate")  # A plan that claims to confirm keeps a used holdout shut.
         self.assertNotEqual(again["output"]["exposure"]["holdout_freshness"], "fresh")
         self.assertEqual(self.finding(run_id)["evidence_status"], "verified")
 
@@ -580,9 +580,9 @@ class PolicyTests(FundCase):
         runs = []
         for number in range(3):
             self.register(f"d{number}", panel(number), OPEN_DATA, "internal", evidence="operator_registered")
-            order = self.order(f"idea{number}")
+            order = self.order(f"idea{number}", earlier=number)
             self.split(f"d{number}")
-            self.signed("freeze-training", self.signed(*self.study(order, f"d{number}"))["run_id"])
+            self.signed(self.opening(self.signed(*self.study(order, f"d{number}"))))
             runs.append(self.signed(*self.study(order, f"d{number}", "holdout"))["run_id"])
         last = next(item for item in self.findings() if item["run_id"] == runs[2])
         self.inside(lambda: interpretations.record(self.state, operation_id="v", run_id=runs[2], conclusion="validated", evidence_sha256=last["evidence_sha256"],

@@ -1,0 +1,154 @@
+{
+  "universe": "Made-up listed shares",
+  "population": "Shares with good news",
+  "event_definition": "Good news about a company",
+  "window": "Two sessions after each event",
+  "metric": "cumulative equity return",
+  "benchmark": {
+    "kind": "matched_control",
+    "name": "Corresponding same-window sector return change",
+    "column": "sector_change"
+  },
+  "question": "Do shares go on rising in the two sessions after good company news?",
+  "test": "Compare the mean after costs with zero on the holdout, once.",
+  "deliverable": "The mean and its range",
+  "risk": "Moves of the whole market.",
+  "unit": "percentage points",
+  "hypothesis": "After good news a share rises more than its sector over the next two sessions.",
+  "specification": {
+    "mechanism": {
+      "kind": "statement",
+      "text": "Investors take in good news slowly."
+    },
+    "falsifier": {
+      "kind": "statement",
+      "text": "The mean excess change is zero or negative in the holdout."
+    },
+    "identity": {
+      "kind": "unique_column",
+      "column": "event_id"
+    },
+    "eligibility": {
+      "kind": "not_applicable",
+      "reason": "The panel holds eligible events only."
+    },
+    "exclusions": {
+      "kind": "not_applicable",
+      "reason": "No other event is left out."
+    },
+    "timestamps": {
+      "kind": "session_date",
+      "column": "decision_date",
+      "meaning": "announcement",
+      "available_by": "available_at"
+    },
+    "signal": {
+      "kind": "event_occurrence"
+    },
+    "direction": {
+      "kind": "after_minus_before",
+      "expected": "increase"
+    },
+    "outcome": {
+      "kind": "paired_change",
+      "measure": "cumulative equity return",
+      "before": "return_before",
+      "after": "return_after"
+    },
+    "comparator": {
+      "kind": "matched_control",
+      "name": "Corresponding same-window sector return change",
+      "column": "sector_change",
+      "operation": "subtract"
+    },
+    "units": {
+      "kind": "unit",
+      "unit": "percentage points"
+    },
+    "aggregation": {
+      "kind": "arithmetic_mean",
+      "by": "cohort"
+    },
+    "weights": {
+      "kind": "equal"
+    },
+    "entry_exit": {
+      "kind": "observation_pair",
+      "entry": "return_before",
+      "exit": "return_after",
+      "horizon": "Two sessions."
+    },
+    "assumptions": {
+      "kind": "list",
+      "items": [
+        "The sector would have moved as the share did without the news."
+      ]
+    },
+    "costs": {
+      "kind": "not_applied",
+      "reason": "The method deducts none. The stated round trip cost is charged when the result is judged."
+    },
+    "splits": {
+      "kind": "chronological",
+      "column": "date",
+      "training_through": "2013-12-31"
+    },
+    "acceptance": {
+      "kind": "mean_above",
+      "value": "0",
+      "min_sample_size": 20
+    },
+    "stopping": {
+      "kind": "fixed_sample"
+    },
+    "tolerance": {
+      "kind": "absolute",
+      "per_event": "0",
+      "total": "0.000000000001"
+    }
+  },
+  "round_trip_cost": "0.15",
+  "analysis_method": {
+    "id": "paired-event-change",
+    "before": "return_before",
+    "after": "return_after",
+    "benchmark": {
+      "kind": "matched_control",
+      "name": "Corresponding same-window sector return change",
+      "column": "sector_change"
+    },
+    "measure": "cumulative equity return",
+    "checks": [
+      "Check issuer eligibility at the observation date.",
+      "Compare with a sector control over the same interval."
+    ],
+    "module": "paired_event_change",
+    "required_inputs": [
+      "event_id",
+      "cohort",
+      "return_before",
+      "return_after",
+      "sector_change"
+    ],
+    "method": "Compute after-minus-before change per event, subtract its matched benchmark change, and report means by cohort and overall."
+  },
+  "validation_criteria": {
+    "min_sample_size": 20,
+    "mean_excess_above": "0"
+  },
+  "evidence_plan": {
+    "study_type": "event",
+    "claim": "confirm",
+    "expected_effect": "1.0",
+    "effect_basis": "Made up for this example.",
+    "variability": "3.0",
+    "variability_basis": "Made up for this example.",
+    "expected_observations": 167,
+    "earlier_looks": [],
+    "attempts_elsewhere": {
+      "count": 0,
+      "note": "Nothing else was tried."
+    },
+    "search": null
+  }
+}

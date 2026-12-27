@@ -5,7 +5,7 @@ import urllib.parse
 
 from . import configuration
 from .model import ModelProvider, messages
-from .store import digest, settings
+from .store import coded, digest, settings
 
 ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ("thesis", "assumption", "mechanism", "prediction", "test", "falsifier")
@@ -16,7 +16,7 @@ RUBRIC = ("intent_preservation", "terminology", "material_information", "support
 def required_text(doc, fields):
     for name in fields:
         if not isinstance(doc.get(name), str) or not doc[name].strip():
-            raise ValueError(f"Missing text for {name}.")
+            raise coded("request_invalid", f"Missing text for {name}.")
 
 
 def _is_localhost(url):
@@ -40,11 +40,11 @@ def configured_provider():
     model = env.get("JARVIS_MODEL", "").strip()
     if key or base_url:
         if not model:
-            raise ValueError("Set JARVIS_MODEL for the configured model provider.")
+            raise coded("model_not_configured", "Set JARVIS_MODEL for the configured model provider.")
         if not key and not _is_localhost(base_url):
-            raise ValueError("Live generation requires JARVIS_API_KEY for non-local endpoints.")
+            raise coded("model_not_configured", "Live generation requires JARVIS_API_KEY for non-local endpoints.")
         return ModelProvider(key, model, url=base_url or "https://api.openai.com/v1/chat/completions")
-    raise ValueError("Live generation requires JARVIS_API_KEY and JARVIS_MODEL.")
+    raise coded("model_not_configured", "Live generation requires JARVIS_API_KEY and JARVIS_MODEL.")
 
 
 def skill(name):
@@ -84,10 +84,10 @@ def discovery(packet, trace, fixture=None, topic=None):
     for item in packet["sources"]:
         required_text(item, ("id", "date", "text"))
         if date.fromisoformat(item["date"]) > cutoff or item["id"] in sources:
-            raise ValueError("Packet has a duplicate source ID or a source after the cutoff.")
+            raise coded("packet_invalid", "Packet has a duplicate source ID or a source after the cutoff.")
         sources.add(item["id"])
     if not sources:
-        raise ValueError("Provide at least one dated source.")
+        raise coded("packet_invalid", "Provide at least one dated source.")
     produced = {}
     if fixture is None:
         model = provider()
@@ -102,7 +102,7 @@ def discovery(packet, trace, fixture=None, topic=None):
         mode = "live"
     else:
         if fixture["packet_sha256"] != digest(packet):
-            raise ValueError("The synthetic replay belongs to a different source packet.")
+            raise coded("packet_invalid", "The synthetic replay belongs to a different source packet.")
         lead, challenger = fixture["lead"], fixture["challenge"]
         mode = "synthetic replay"
     candidates = discovery_candidates(lead, challenger, sources)
@@ -118,10 +118,10 @@ def discovery_candidates(lead, challenger, sources):
     for idea in candidates.values():
         required_text(idea, FIELDS)
         if idea.get("consensus_status") not in ("inferred", "documented"):
-            raise ValueError("Label each view as documented or inferred.")
+            raise coded("model_answer_invalid", "Label each view as documented or inferred.")
         refs = idea.get("source_ids")
         if not isinstance(refs, list) or not refs or not set(refs) <= sources:
-            raise ValueError("Each candidate requires valid packet citations.")
+            raise coded("model_answer_invalid", "Each candidate requires valid packet citations.")
     return candidates
 
 
@@ -130,6 +130,8 @@ def valid_benchmark(rule):
         return False
     if rule == {"kind": "zero"}:
         return True
+    if set(rule) == {"kind", "column"} and rule["kind"] == "column":
+        return isinstance(rule["column"], str) and bool(rule["column"]) and rule["column"] == rule["column"].strip()
     if set(rule) == {"kind", "column", "control", "treatment"} and rule["kind"] == "control_group":
         return (all(isinstance(rule[key], str) and rule[key] and rule[key] == rule[key].strip()
                     for key in ("column", "control", "treatment")) and rule["control"] != rule["treatment"])
@@ -141,26 +143,28 @@ def valid_benchmark(rule):
 def require_compatible_recipe(brief, recipe):
     rule = brief.get("benchmark")
     if not recipe:
-        raise ValueError("Analysis method needs implementation.")
+        raise coded("method_missing", "Analysis method needs implementation.")
     if rule is None and recipe.get("benchmark") is None and recipe.get("module") not in ("paired_event_change", "daily_range_gap", "software_ab"):
         if recipe.get("measure") and brief.get("metric") != recipe["measure"]:
-            raise ValueError("The approved metric requires a compatible analysis method.")
+            raise coded("method_does_not_fit", "The approved metric requires a compatible analysis method.")
         return
     if not valid_benchmark(rule):
-        raise ValueError("Frame and approve an explicit benchmark rule before running a study.")
+        raise coded("benchmark_missing", "Frame and approve an explicit benchmark rule before running a study.")
     if brief.get("metric") != recipe.get("measure"):
-        raise ValueError("Analysis method needs implementation. The approved metric requires a compatible analysis method.")
+        raise coded("method_missing", "Analysis method needs implementation. The approved metric requires a compatible analysis method.")
     if recipe.get("module") in ("paired_event_change", "daily_range_gap") and rule.get("kind") == "control_group":
-        raise ValueError("This analysis method does not implement a control-group benchmark.")
+        raise coded("method_does_not_fit", "This analysis method does not implement a control-group benchmark.")
+    if rule.get("kind") == "column" and recipe.get("module") in ("paired_event_change", "daily_range_gap", "software_ab"):
+        raise coded("method_does_not_fit", "This analysis method compares events, so it does not subtract one benchmark return per period.")
     if rule != recipe.get("benchmark"):
-        raise ValueError("The analysis method does not implement the approved benchmark rule.")
-    if rule["kind"] in ("matched_control", "control_group") and rule["column"] not in recipe["required_inputs"]:
-        raise ValueError("The analysis method must require the approved benchmark column.")
+        raise coded("method_does_not_fit", "The analysis method does not implement the approved benchmark rule.")
+    if rule["kind"] in ("matched_control", "control_group", "column") and rule["column"] not in recipe["required_inputs"]:
+        raise coded("method_does_not_fit", "The analysis method must require the approved benchmark column.")
 
 
 def questions(value):
     if not isinstance(value, list) or any(not isinstance(q, str) or not q.strip() for q in value):
-        raise ValueError("Expected a list of nonempty questions.")
+        raise coded("model_answer_invalid", "Expected a list of nonempty questions.")
     return value
 
 
@@ -183,13 +187,13 @@ def cold_review(model, trace, spec, desk, brief):
     checks = review.get("checks")
     if (review.get("readiness") not in ("ready", "clarify") or not isinstance(checks, dict)
             or set(checks) != set(RUBRIC) or any(type(value) is not bool for value in checks.values())):
-        raise ValueError("The cold framing review returned an invalid rubric.")
+        raise coded("model_answer_invalid", "The cold framing review returned an invalid rubric.")
     unresolved = questions(review.get("questions"))
     passed = all(checks.values())
     if review["readiness"] == "ready" and (not passed or unresolved):
-        raise ValueError("The cold framing review marked an unresolved brief ready.")
+        raise coded("model_answer_invalid", "The cold framing review marked an unresolved brief ready.")
     if review["readiness"] == "clarify" and not unresolved:
-        raise ValueError("The cold framing review must ask a clarification question.")
+        raise coded("model_answer_invalid", "The cold framing review must ask a clarification question.")
     return review
 
 
@@ -198,12 +202,12 @@ def frame(spec, desk, selected=None, *, legacy=False):
     clarifications = spec.get("clarifications", [])
     if not isinstance(clarifications, list) or any(not isinstance(item, str) or not item.strip()
                                                    for item in clarifications):
-        raise ValueError("Clarifications must be a list of nonempty researcher statements.")
+        raise coded("settings_invalid", "Clarifications must be a list of nonempty researcher statements.")
     rule = spec.get("benchmark")
     unresolved = list(questions(spec.get("open_questions", [])))
     brief = {key: spec.get(key, "") for key in BRIEF_FIELDS}
     if any(not isinstance(item, str) for item in brief.values()):
-        raise ValueError("Brief fields must contain text.")
+        raise coded("settings_invalid", "Brief fields must contain text.")
     method = spec.get("analysis_method") or desk.get("recipe") or {}
     generic = not legacy and rule is None and method.get("module") not in ("paired_event_change", "daily_range_gap", "software_ab") and method.get("benchmark") is None
     unresolved.extend(f"Specify {key}." for key, value in brief.items()
@@ -223,29 +227,29 @@ def approve(draft, expected, reviewer, profile=None):
     """Record approval of the exact draft. Pass the saved profile to recheck a profile-bound brief."""
     required_text({"reviewer": reviewer}, ("reviewer",))
     if draft["readiness"] != "review" or draft["brief"]["open_questions"]:
-        raise ValueError("Resolve the open questions before approving.")
+        raise coded("open_questions", "Resolve the open questions before approving.")
     if expected != draft["brief_sha256"] or digest(draft["brief"]) != expected:
-        raise ValueError("The approval hash differs from the displayed draft.")
+        raise coded("brief_changed", "The approval hash differs from the displayed draft.")
     if "profile_sha256" in draft["brief"]:
         if profile is not None:
             from .profiles import bound_profile
             bound_profile(profile, draft["brief"])
         return {"brief": draft["brief"], "brief_sha256": expected, "reviewer": reviewer, "decision": "approve"}
     if not valid_benchmark(draft["brief"].get("benchmark")):
-        raise ValueError("Frame a new brief with an explicit benchmark rule before approving.")
+        raise coded("benchmark_missing", "Frame a new brief with an explicit benchmark rule before approving.")
     return {"brief": draft["brief"], "brief_sha256": expected, "reviewer": reviewer, "decision": "approve"}
 
 
 def work_order(approval, desk):
     if approval["decision"] != "approve" or digest(approval["brief"]) != approval["brief_sha256"]:
-        raise ValueError("An exact approved brief is required.")
+        raise coded("not_approved", "An exact approved brief is required.")
     brief = approval["brief"]
     if "profile_sha256" in brief:
         # For a profile-bound brief the context is the saved profile revision it names.
         from .profiles import work_order as profile_work_order
         return profile_work_order(approval, desk)
     if brief["desk_sha256"] != digest(desk):
-        raise ValueError("The historical configuration changed. Frame and approve the current analysis method.")
+        raise coded("method_changed", "The historical configuration changed. Frame and approve the current analysis method.")
     recipe = desk["recipe"]
     require_compatible_recipe(brief, recipe)
     separating_test = [brief["selected"]["idea"]["test"]] if brief.get("selected") else []

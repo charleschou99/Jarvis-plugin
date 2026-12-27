@@ -13,6 +13,7 @@ back, the marks show that entries are missing, and nothing in it counts as suppo
 Known limit: an older copy of both files together looks complete.
 """
 from contextlib import closing, suppress
+import csv
 from hashlib import sha256
 from itertools import permutations
 import json
@@ -23,7 +24,7 @@ import unicodedata
 import uuid
 
 from . import archive, authority, exposure, gate, warm
-from .store import MALFORMED, Journal, Unreadable, clean, digest, encode, loads, now
+from .store import MALFORMED, Journal, Unreadable, clean, coded, digest, encode, loads, now
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS standing_log (
@@ -137,7 +138,7 @@ def person(by, reason):
     """Who acts and why, as stored. Without a policy the name is typed and says so."""
     by = gate.person(by)
     if not all(isinstance(text, str) and text.strip() for text in (by, reason)):
-        raise ValueError("Give your name and a reason.")
+        raise coded("person_missing", "Give your name and a reason.")
     who = gate.identity()
     return {"by": by.strip(), "reason": reason.strip(), "identity": "host_supplied" if who else authority.LOCAL,
             **({"host_identity": who} if who else {})}
@@ -301,13 +302,21 @@ class Standing:
     def _prepare(self):
         """Look up once what each item stands for: every ID of the same data, and every closure that contains a file."""
         conn = self.db.db
-        lineage = conn.execute("SELECT dataset_id, data FROM dataset_lineage").fetchall() if _table(conn, "dataset_lineage") else []
+        lineage, stored = [], {}
+        for name, key, text in conn.execute("SELECT dataset_id, data, record FROM dataset_lineage").fetchall() if _table(conn, "dataset_lineage") else ():
+            lineage.append((name, key))
+            with suppress(ValueError, TypeError):
+                stored[name] = loads(text)
         self.sharing, overlaps = {}, _overlaps(conn) if any(item["kind"] == "dataset" for item in self.items) else {}
         archived = _table(conn, "method_archive")
         for item in self.items:
             if item["kind"] == "dataset":
                 data = {key for name, key in lineage if name == item["subject"]} | {item.get("data")} - {None, ""}
                 item["names"] = {item["subject"], *(name for name, key in lineage if key in data)}
+                item["tables"] = [item["table"]] if isinstance(item.get("table"), dict) else []
+                # Saved again in another form, the same table has another file hash. Before a split only its columns show that.
+                item["names"] |= {name for name, table in stored.items() if any(_same(known, table) for known in item["tables"])}
+                item["tables"] += [stored[name] for name in item["names"] if name in stored]
                 item["hashes"] = set(item.get("sha256") or ())
                 for (text,) in conn.execute("SELECT record FROM dataset_splits WHERE dataset_id IN (SELECT value FROM json_each(?))",
                                             (json.dumps(sorted(item["names"])),)):
@@ -408,10 +417,11 @@ class Standing:
             self._all = {name: [by_id[identifier] for identifier in found] for name, found in stored.items()}
         return self._all
 
-    def data(self, identifiers, hashes=()):
-        """The items that reach data which a new study wants to use."""
-        fact = {"datasets": set(identifiers), "sha256": set(hashes)}
-        return [item for item in self.items if item["kind"] == "dataset" and self._reaches(item, fact)]
+    def data(self, identifiers, hashes=(), rows=None):
+        """The items that reach data which a new study wants to use. ``rows`` gives its table, for data that was never split: it can be the same in another form."""
+        fact, items = {"datasets": set(identifiers), "sha256": set(hashes)}, [item for item in self.items if item["kind"] == "dataset"]
+        table = exposure._lineage(rows) if rows and items else None
+        return [item for item in items if self._reaches(item, fact) or table and any(_same(known, table) for known in item["tables"])]
 
     def shared_rows(self, run_id=None, names=()):
         """{} or a sentence about data that is not withdrawn itself and holds rows of a dataset that is. It may be used."""
@@ -479,6 +489,12 @@ def _overlaps(conn):
         with suppress(ValueError, TypeError):
             found[name] = set(loads(text).get("overlaps") or ())
     return found
+
+
+def _same(one, other):
+    with suppress(KeyError, TypeError, AttributeError):
+        return exposure._same_table(one, other)
+    return False
 
 
 def _sharing(overlaps, names):
@@ -554,9 +570,9 @@ def require(state, run_id, *, db=None):
 def refuse(noted):
     if noted:
         causes = "; ".join(f"{cause['kind']} {cause['subject']} is {cause['state']} (item {cause['item_id']})" for cause in noted["standing"].get("causes", ()))
-        raise ValueError(noted["standing"]["note"] + (f" {causes}." if causes else "")
-                         + (" Record each missing entry again with withdraw --replaces: " + ", ".join(noted["standing"]["missing_entries"]) + "."
-                            if noted["standing"].get("missing_entries") else " A person other than the one who caused it can lift it with lift-standing."))
+        raise coded("not_in_good_standing", noted["standing"]["note"] + (f" {causes}." if causes else "")
+                                            + (" Record each missing entry again with withdraw --replaces: " + ", ".join(noted["standing"]["missing_entries"]) + "."
+                                               if noted["standing"].get("missing_entries") else " A person other than the one who caused it can lift it with lift-standing."))
 
 
 def overlay(state, findings, run_id=None):
@@ -668,9 +684,9 @@ def marked(state, value):
 def _subject(state, kind, subject, *, ask=True):
     """Check that a subject exists where Jarvis can know that, and note what recognises it under another ID."""
     if kind not in KINDS:
-        raise ValueError(f"Choose what to withdraw: {', '.join(KINDS)}.")
+        raise coded("request_invalid", f"Choose what to withdraw: {', '.join(KINDS)}.")
     if not isinstance(subject, str) or not subject.strip():
-        raise ValueError("Name what is withdrawn.")
+        raise coded("request_invalid", "Name what is withdrawn.")
     subject, extra = subject.strip(), {}
     if kind == "run" and ask:
         gate.record(subject)
@@ -682,20 +698,23 @@ def _subject(state, kind, subject, *, ask=True):
         with suppress(OSError, ValueError):
             entry = datasets.registry(datasets.ROOT).get(subject)
         extra["sha256"] = [entry["sha256"]] if entry else []
+        with suppress(OSError, ValueError, KeyError, IndexError, csv.Error):  # Without the file only its hash and its splits say what is the same.
+            if entry and (rows := datasets._snapshot({subject: entry}, subject)[1]):
+                extra["table"] = exposure._lineage(rows)
     if kind in ("configuration", "build") and not SHA.fullmatch(subject) or kind == "method" and not (SHA.fullmatch(subject) or subject.isidentifier()):
-        raise ValueError("Give the SHA-256 of the " + ("method version, or its module name for every version." if kind == "method" else
-                         "model configuration, from server.py configuration or the run." if kind == "configuration" else "build, from preflight."))
+        raise coded("request_invalid", "Give the SHA-256 of the " + ("method version, or its module name for every version." if kind == "method" else
+                                       "model configuration, from server.py configuration or the run." if kind == "configuration" else "build, from preflight."))
     return subject, extra
 
 
 def enter(db, action, kind, subject, extra, record, *, lifted_when=None, caused_by=None, replaces=None):
     """Append a withdrawal inside the caller's transaction."""
     if kind == "run" and not db.contains(subject):
-        raise ValueError("Unknown run ID.")
+        raise coded("record_unknown", "Unknown run ID.")
     if kind == "dataset":
         extra = {**extra, "data": exposure.data_key(db, subject)}
         if not extra.get("sha256") and not db.db.execute("SELECT 1 FROM dataset_splits WHERE dataset_id=?", (subject,)).fetchone():
-            raise ValueError(f"Unknown dataset ID: {subject}. Nothing was withdrawn.")
+            raise coded("dataset_unknown", f"Unknown dataset ID: {subject}. Nothing was withdrawn.")
     who = record.get("host_identity") and gate.authors(gate.current().state, subject) if kind == "run" else ()
     return append(db, action, {**record, "kind": kind, "subject": subject, **extra, "caused_by": list(dict.fromkeys([*([caused_by.strip()] if caused_by else []), *(who or ())])),
                                "lifted_when": lifted_when or "A different person records why it can be relied on again.",
@@ -720,16 +739,16 @@ def lift(state, item_id, *, reason, by):
         item = next((item for item in withdrawn(db.db)[0] if item["id"] == item_id), None)
         # A hidden item and an unknown one give the same answer.
         if item is None or not visible(item):
-            raise ValueError("Unknown standing item.")
+            raise coded("standing_unknown", "Unknown standing item.")
         if any(row["ref"] == item_id for row in read(db.db, "lift")[0]):
-            raise ValueError("This item was already lifted.")
+            raise coded("standing_lifted", "This item was already lifted.")
         involved = [item["by"], *item["caused_by"]]
         if item["by"] != MONITOR and same_person(record["by"], item["by"]) or any(same_person(record["by"], name) for name in item["caused_by"]):
-            raise ValueError("The person who caused this item, or who recorded it, cannot lift it. Ask somebody else.")
+            raise coded("needs_another_person", "The person who caused this item, or who recorded it, cannot lift it. Ask somebody else.")
         return item, involved
 
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("Unknown standing item.")
+        raise coded("standing_unknown", "Unknown standing item.")
     db = Journal.reader(state)
     try:
         item, involved = item_of(db)
@@ -770,12 +789,12 @@ def affected(state, item_id):
     """All records that rest on one item, and what cannot be followed. Changes nothing."""
     state = Path(state)
     if not (state / "journal.sqlite3").is_file():
-        raise ValueError("Unknown standing item.")
+        raise coded("standing_unknown", "Unknown standing item.")
     with Standing(state) as found:
         everything, _, damaged = withdrawn(found.db.db)
         item = next((item for item in everything if item["id"] == item_id), None)
         if item is None or not visible(item):
-            raise ValueError("Unknown standing item.")
+            raise coded("standing_unknown", "Unknown standing item.")
         lifted = item_id not in {row["id"] for row in found.items}
         found.items, found._all, found.known = [item], None, {}
         found._prepare()
@@ -795,11 +814,12 @@ def affected(state, item_id):
 
 
 def _exports(conn, facts, reached):
-    """Every way a record left Jarvis: files, packets for an independent calculation, and delivered traces."""
+    """Every way a record left Jarvis: files, packets for an independent calculation or a review, and delivered traces."""
     found = [{"export_id": row["id"], "run_id": row["ref"], "what": row["what"], "destination": row["destination"], "at": row["at"]}
              for row in rows(conn, "export") if row["ref"] in reached]
-    found += [{"export_id": loads(text)["packet_id"], "run_id": run_id, "what": "blind-packet", "destination": "handed out for an independent calculation", "at": at}
-              for at, run_id, text in conn.execute("SELECT at, run_id, details FROM events WHERE kind='blind_packet'") if run_id in reached]
+    for kind, what, to in (("blind_packet", "blind-packet", "an independent calculation"), ("review_packet", "review-packet", "a review")):
+        found += [{"export_id": loads(text)["packet_id"], "run_id": run_id, "what": what, "destination": f"handed out for {to}", "at": at}
+                  for at, run_id, text in conn.execute("SELECT at, run_id, details FROM events WHERE kind=?", (kind,)) if run_id in reached]
     found += [{"export_id": "trace-" + run_id, "run_id": run_id, "what": "trace", "destination": "trace service", "at": facts[run_id]["created"]}
               for (run_id,) in conn.execute("SELECT id FROM runs WHERE json_valid(telemetry) AND json_extract(telemetry,'$.trace_id') IS NOT NULL") if run_id in reached]
     return found
@@ -860,6 +880,8 @@ def _not_followed(found, item, facts):
         shares = _sharing(_overlaps(conn), item["names"])
         # Under a policy the sentence is always the same, because a name could be one this request may not know.
         named = "" if gate.current() else ": " + (", ".join(sorted(shares)) or "none known")
+        if not item["tables"]:
+            missing.append("The same data saved in another form, because its file could not be read when it was withdrawn.")
         missing.append(f"A dataset that shares only some rows with this one{named}. Withdraw it separately if those rows are the problem.")
     if item["kind"] == "configuration" and conn.execute("SELECT 1 FROM runs WHERE action='discovery' AND json_valid(output) AND json_extract(output,'$.mode')='live' "
                                                         "AND json_extract(output,'$.configuration') IS NULL").fetchone():
@@ -910,13 +932,13 @@ def open_incident(state, kind, subject, *, reason, by, caused_by=None):
 
 def _incident(state, incident_id):
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("Unknown incident.")
+        raise coded("incident_unknown", "Unknown incident.")
     db = Journal.reader(state)
     try:
         found = next((row for row in rows(db.db, "incident") if row["id"] == incident_id), None)
         item = next((row for row in withdrawn(db.db)[0] if found and row["id"] == found["item_id"]), None)
         if item is None or not visible(item):
-            raise ValueError("Unknown incident.")
+            raise coded("incident_unknown", "Unknown incident.")
         return found, [row for row in rows(db.db, "incident_step", "incident_close") if row["ref"] == incident_id]
     finally:
         db.db.close()
@@ -945,16 +967,16 @@ def step_incident(state, incident_id, *, note, by, affected_items=(), outcome=No
     record = person(by, note)
     shown = show_incident(state, incident_id)
     if shown["state"] == "closed":
-        raise ValueError("This incident is closed. Open a new one.")
+        raise coded("incident_closed", "This incident is closed. Open a new one.")
     if bool(affected_items) != bool(outcome and outcome.strip()):
-        raise ValueError("Name the affected items and their outcome together.")
+        raise coded("request_invalid", "Name the affected items and their outcome together.")
     unknown = set(affected_items) - set(_references(shown["affected"]))
     if unknown:
-        raise ValueError("Not affected by this incident: " + ", ".join(sorted(unknown)) + ". Use the names in without_outcome.")
+        raise coded("request_invalid", "Not affected by this incident: " + ", ".join(sorted(unknown)) + ". Use the names in without_outcome.")
 
     def add(db):
         if any(row["ref"] == incident_id for row in rows(db.db, "incident_close")):
-            raise ValueError("This incident is closed. Open a new one.")
+            raise coded("incident_closed", "This incident is closed. Open a new one.")
         append(db, "incident_step", {**record, **({"affected": sorted(set(affected_items)), "outcome": outcome.strip()} if affected_items else {})}, incident_id)
     write(state, add)
     return show_incident(state, incident_id)
@@ -965,14 +987,14 @@ def close_incident(state, incident_id, *, reason, by):
     record = person(by, reason)
     shown = show_incident(state, incident_id)
     if shown["without_outcome"]:
-        raise ValueError(f"{len(shown['without_outcome'])} affected item(s) have no outcome yet: " + ", ".join(shown["without_outcome"][:20])
-                         + ". Record one for each with incident step.")
+        raise coded("incident_open", f"{len(shown['without_outcome'])} affected item(s) have no outcome yet: " + ", ".join(shown["without_outcome"][:20])
+                                     + ". Record one for each with incident step.")
     if gate.current() and not _settled(state, incident_id):
-        raise ValueError("Not every affected item has an outcome. Ask a person who may use all data concerned to close it.")
+        raise coded("incident_open", "Not every affected item has an outcome. Ask a person who may use all data concerned to close it.")
 
     def add(db):
         if any(row["ref"] == incident_id for row in rows(db.db, "incident_close")):
-            raise ValueError("This incident is already closed.")
+            raise coded("incident_closed", "This incident is already closed.")
         append(db, "incident_close", record, incident_id)
     write(state, add)
     return show_incident(state, incident_id)

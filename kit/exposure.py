@@ -1,21 +1,28 @@
 """What has been looked at before: dataset lineage, event identity and the append-only exposure register.
 
-The register is one SQLite file. `looks` has a row for every study that was given data. `seen` has the digests of the
+The register is one SQLite file. `looks` has a row for every study and every research job that was given data. `seen` has the digests of the
 rows and events in it. It holds digests and three fixed words only: no identifier, instrument, date, time or value.
 A later register, such as one for trials, can add its own tables to the same file: this module only touches these two.
 A digest hides nothing from someone who holds the file and can guess the event, so treat the file as confidential.
 
 A row is a repeat when it, or the event it states, is on record. It may be one, and is then never called new, when a row
 on record has the same instrument or issuer on the same day, whatever its type, source or time, or the same measured
-values on the same day or for the same instrument. Known limit: an event whose instrument was renamed and whose values
-were also altered passes as new. So does one that was moved to another day with altered values.
+values on the same day or for the same instrument. Equal measurements can be chance, the more so the coarser they are, so those
+of one look count only when more rows agree with it than rows with slightly other numbers do (``_beyond``). One or two equal
+numbers say even less, so rows with so few are compared as a file (``_alike``). ``RUN`` rows in a row of one instrument with the
+same numbers count whatever their days and names. Known limits: rows that are moved in time or renamed and are so coarse that
+other data agrees as often pass as new, unless they keep ``RUN`` rows in a row that an earlier look of this version holds. An
+event whose instrument was renamed and whose values were also altered, or got another column of numbers, passes as new. So does
+one that was moved to another day with altered values. Looks that Jarvis 0.8 recorded hold nothing about rows with one or two numbers.
 """
 from array import array
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
+from math import exp, lgamma, log, log1p
 import os
 from pathlib import Path
 import re
@@ -34,11 +41,20 @@ WHO = ("instrument", "instrument_id", "ticker", "symbol", "security", "contract"
        "issuer", "issuer_id", "company", "cik")
 SOURCE = ("source_event_id", "source_event", "source_event_lineage", "event_lineage", "source_lineage", "lineage_id", "lineage")
 AVAILABLE = ("available_at", "availability_time", "actual_availability_time", "first_available_at")
-WINDOWS = (("window_start", "window_end"), ("entry_date", "exit_date"), ("entry_at", "exit_at"))
+WINDOWS = (("window_start", "window_end"), ("entry_date", "exit_date"), ("entry_at", "exit_at"), ("outcome_start", "outcome_end"))
 # Fewer equal numbers than this can be chance.
 MEASURED = 3
+# For rows with fewer numbers: how many have to agree with one look, which share of the file, and how many times what chance gives.
+ALIKE, ALIKE_SHARE, ALIKE_TIMES = 3, 0.1, 3
+# How unlikely chance has to make so many equal measurements, and how far above the measured chance they have to be.
+ALPHA, SLACK = 1e-4, 1.5
+# Rows of one instrument that follow each other, how many of them have to differ, and how many rows with other numbers show what chance gives.
+# Coarse numbers repeat, so there a run is longer: two runs of other data may be equal with a chance of ``RUN_CHANCE`` at most.
+RUN, LONG_RUN, RUN_DIFFERENT, RUN_CHANCE, PROBES, FEW_CONTROLS = 12, 48, 6, 1e-15, 100_000, 1000
 
 JOURNAL_ONLY = " The check covered this journal only, because no shared register outside this records folder is configured. A result can only be marked validated if JARVIS_EXPOSURE_FILE was set before its holdout was opened."
+# Said, and no reason to doubt the rest: data that was never seen has such rows too.
+EQUAL = " {equal} of its rows hold the same numbers as rows of an earlier look with another date or name. Chance explains as many, and a few copied rows with new dates would look the same."
 NOTES = {
     "fresh": "No earlier look at these events is on record.",
     "repeated": "This is a repeat look: these events were already seen in an earlier study. The result is exploratory and "
@@ -48,6 +64,8 @@ NOTES = {
                "event_type with an available_at that states its time zone, or a holding period.",
     "ambiguous": "An earlier study used an event that may be the same one or a revision of it, and the data does not tell "
                  "them apart, so the result is exploratory.",
+    "training_rows": "A training run on this same data used an event that may be the same one as a holdout event, or a revision of "
+                     "it, and the data does not tell them apart, so the result is exploratory.",
     "unreadable": "An earlier study in this journal, or an entry of the exposure register, cannot be read, so it is not possible to show that this data is new. "
                   "The result is exploratory.",
     "training": "The holdout is still closed to this study. It is compared with earlier studies when training is frozen.",
@@ -57,6 +75,7 @@ NOTES = {
 
 class Unavailable(ValueError):
     """The register cannot be used, so nothing can be shown to be new."""
+    code = "register_unavailable"
 
 
 # ---------------------------------------------------------------- identity
@@ -77,9 +96,11 @@ def _key(*parts):
 def _instant(text):
     """One spelling for one moment: a date, or a time in UTC. A time without a zone could be many moments, so it is None."""
     try:
+        moment = date.fromisoformat(text) if len(text) == 10 else datetime.fromisoformat(text)
+        if text[:10] != moment.isoformat()[:10]:  # Another form, such as 2025-W01-1 or 24:00. Not every version of Python reads it alike.
+            return None
         if len(text) == 10:
-            return date.fromisoformat(text).isoformat()
-        moment = datetime.fromisoformat(text)
+            return text
         return moment.astimezone(timezone.utc).isoformat() if moment.tzinfo else None
     except (ValueError, OverflowError):
         return None
@@ -89,10 +110,10 @@ def _row(row):
     return _key("row", sorted((_name(column), plain(value)) for column, value in row.items()))
 
 
-def _measured(named, session):
-    """The numbers in a row as sorted text, so that 4 and 4.0 are equal, or None when there are too few to compare.
+def _numbers(named, session):
+    """(column, number as text) of every measurement in a row, so that 4 and 4.0 are equal.
 
-    Column names do not count, since anyone can rename them. Names, IDs and times are not measurements, even as numbers.
+    Names, IDs and times are not measurements, even as numbers.
     """
     skip = {*WHO, *SOURCE, *AVAILABLE, "event_id", _name(session or ""), *(name for pair in WINDOWS for name in pair)}
     found = []
@@ -101,18 +122,47 @@ def _measured(named, session):
             try:
                 number = Decimal(value)
                 if number.is_finite():
-                    found.append(str(number.normalize() + 0))  # Adding 0 turns -0 into 0.
+                    found.append((name, str(number.normalize() + 0)))  # Adding 0 turns -0 into 0.
             except ArithmeticError:
                 continue
-    return sorted(found) if len(found) >= MEASURED else None
+    return found
 
 
-def event_keys(row, session):
+def _measured(named, session):
+    """The numbers in a row as sorted text. Column names do not count, since anyone can rename them."""
+    return sorted(number for _, number in _numbers(named, session))
+
+
+def _few(row, session):
+    """(day, numbers) of a row whose numbers are too few to compare alone, or None."""
+    named, day = {}, str(row.get(session) or "").strip()
+    for column, value in row.items():
+        named.setdefault(_name(column), []).append(plain(value))
+    measured = _measured(named, session)
+    return (day, measured) if day and 0 < len(measured) < MEASURED else None
+
+
+def _few_keys(rows, session):
+    """Digests of the numbers of each such row with its day, and with the next day in the file. The second set is on no record except by
+    chance, so it shows how often chance alone makes two rows agree."""
+    found = [one for one in (_few(row, session) for row in rows) if one]
+    days = sorted({day for day, _ in found})
+    after = dict(zip(days, [*days[1:], *days[:1]]))
+    return {_key("few", measured, day) for day, measured in found}, {_key("few", measured, after[day]) for day, measured in found} if len(days) > 1 else set()
+
+
+def _alike(agree, chance, rows):
+    """Whether so many of ``rows`` agree with one look that they may be the same rows under other names."""
+    return agree >= max(ALIKE, ALIKE_SHARE * rows, ALIKE_TIMES * chance)
+
+
+def event_keys(row, session, soft=None):
     """Digests of one row: (stored, same, maybe, identified).
 
     `stored` goes in the register. A later row was seen before when one of its `same` digests is there, and may have
     been when one of its `maybe` digests is. The author of a file controls its types, sources and times, so they can
-    show that two events are the same and never that two on one day are different.
+    show that two events are the same and never that two on one day are different. ``soft`` collects (day, names, days, numbers) of a
+    row whose numbers are enough to compare.
     """
     named = {}
     for column, value in row.items():
@@ -146,10 +196,14 @@ def event_keys(row, session):
             same += strong(role, name, had_source)
     # One instrument on one day has one set of prices, and equal measurements are likely one observation under another name.
     near = [_key("day", name, at) for name in who for at in days]
-    if measured:
+    if soft is not None and len(measured) >= MEASURED:
+        soft.append((day, who, days, _numbers(named, session)))
+    if len(measured) >= MEASURED:
         near += [_key("measured", measured, at) for at in days] + [_key("measured-who", measured, name) for name in who]
     stored += near
     maybe += near
+    if day and 0 < len(measured) < MEASURED:
+        stored.append(_key("few", measured, day))
     if label and day:
         # Without an instrument the event_id and day are all there is. They can show a repeat and never that a row is new.
         stored.append(_key("label", bool(who), day, label))
@@ -158,20 +212,161 @@ def event_keys(row, session):
     return stored, same, maybe, bool(who and (source or (kind and available) or window))
 
 
-def _keys(parts):
-    """The digests of every input of a study: `parts` maps observations, ledger and marks to (rows, session column)."""
-    stored, same, maybe, identified = set(), set(), set(), True
+def _identified(order, row):
+    """The row with the columns of its method under the names known here. A row without them stays as it is: the calculation refuses it."""
+    from . import checks
+    try:
+        return checks.identity_row(order, row)
+    except (KeyError, TypeError, AttributeError):
+        return row
+
+
+def _keys(parts, order=None):
+    """(stored, same, maybe, identified, loose) of every input of a study: `parts` maps observations, ledger and marks to (rows, session column).
+
+    `order` is the work order. Its method says which columns hold the instrument and the holding period when they have other names.
+    ``loose`` is what can also agree by chance and is therefore counted: rows with few numbers, rows with their numbers, and runs.
+    """
+    stored, same, maybe, identified, few, soft, chance = set(), set(), set(), True, (set(), set()), [], set()
     for kind, (rows, session) in parts.items():
         if kind != "observations":
             # Two strategies can share one day's amount, so P&L inputs are compared whole.
             whole = _key(kind, sorted(map(_row, rows)))
             stored.add(whole), same.add(whole)
             continue
+        few = _few_keys(rows, session)
         for row in rows:
-            one = event_keys(row, session)
+            named = _identified(order, row) if order else row
+            found = len(soft)
+            one = event_keys(named, session, soft)
+            for _, who, days, numbers in soft[found:]:
+                measured = sorted(number for _, number in numbers)
+                chance.update(_key("measured", measured, at) for at in days)
+                chance.update(_key("measured-who", measured, name) for name in who)
+            if named is not row:  # The same file may be used by a method that names its columns otherwise.
+                stored.add(_row(row)), same.add(_row(row))
             stored.update(one[0]), same.update(one[1]), maybe.update(one[2])
             identified &= one[3]
-    return stored, same, maybe, identified
+    runs = _runs(soft)
+    stored |= runs
+    return stored, same, maybe - chance, identified, (*few, soft, runs)
+
+
+def _runs(soft):
+    """Digests of the numbers of ``RUN`` or ``LONG_RUN`` rows that follow each other for one instrument. Days and names are left out."""
+    held, found = {}, set()
+    for day, who, _, numbers in soft:
+        if who and day:
+            held.setdefault(who[0], []).append((day, sorted(number for _, number in numbers)))
+    for rows in held.values():
+        rows = [numbers for _, numbers in sorted(rows)]
+        texts = [" ".join(numbers) for numbers in rows]
+        # How often two rows of this instrument have the same numbers.
+        same = (sum(count * (count - 1) for count in Counter(texts).values()) + 6) / max(1, len(texts) * (len(texts) - 1))  # Three pairs more, for what a short file cannot show.
+        for length in (RUN, LONG_RUN):
+            if same ** length <= RUN_CHANCE:
+                found.update(_key("run", rows[at:at + length]) for at in range(len(rows) - length + 1) if len(set(texts[at:at + length])) >= RUN_DIFFERENT)
+    return found
+
+
+# ---------------------------------------------------------------- equal measurements that chance can explain
+
+def _channels(who, days, measured):
+    """(place, digest) under which the numbers of a row are compared: by each of its names and on each of its days."""
+    return ([(("who", position), _key("measured-who", measured, name)) for position, name in enumerate(who)] +
+            [(("day", position), _key("measured", measured, at)) for position, at in enumerate(days)])
+
+
+def _controls(soft, budget):
+    """(columns to change, [(shift, value, weight)]) for rows that are on record only by chance.
+
+    The finest column is changed, with those that always equal it. When its values repeat often, it takes the other values of the
+    file, as often as they occur there. Otherwise it is moved by less than a quarter of its middle range, where data is about as dense.
+    """
+    columns, within = {}, {}
+    for _, who, _, numbers in soft:
+        for name, number in numbers:
+            columns.setdefault(name, []).append(number)
+            within.setdefault(name, set()).add((tuple(who[:1]), number))
+    # A column that is one number for each instrument, such as a cost, has many values and no variety.
+    finest = max(sorted(columns), key=lambda name: (len(within[name]), len(set(columns[name]))))
+    moving = {name for name, values in columns.items() if values == columns[finest]}
+    values = sorted(map(Decimal, columns[finest]))
+    seen = Counter(values)
+    most = max(2, min(2000, budget // len(soft)))
+    if len(seen) * 4 <= len(values):
+        if len(seen) <= most:
+            return moving, [(None, value, weight) for value, weight in sorted(seen.items())]
+        return moving, [(None, values[(2 * number + 1) * len(values) // (2 * most)], 1) for number in range(most)]
+    step = Decimal(1).scaleb(min(value.as_tuple().exponent for value in values))  # One unit of the finest rounding.
+    middle = values[len(values) * 3 // 4] - values[len(values) // 4] or values[-1] - values[0]
+    reach, half = max(1, int(middle / step) // 4), max(1, most // 2)
+    offsets = range(1, reach + 1) if reach <= half else [1 + number * reach // half for number in range(half)]
+    return moving, [(sign * offset * step, None, 1) for offset in offsets for sign in (1, -1)]
+
+
+def _at_most(count, controls, place, half):
+    """How many of the controls may agree on average when ``count`` do: ``FEW_CONTROLS`` that find nothing do not show that chance never does.
+    Rows of the same day, and data of which half agrees, are held to what was found."""
+    return count + 2 * count ** 0.5 + 3 if controls < FEW_CONTROLS and place[0] == "who" and not half else count
+
+
+def _beyond(agree, chance, rows):
+    """Whether ``agree`` of ``rows`` rows are more than chance explains, when rows with other numbers agree ``chance`` times."""
+    share = min(1.0, SLACK * chance / rows)
+    if share <= 0:
+        return agree > 0
+    if agree <= share * rows or share >= 1:
+        return False
+    term = exp(lgamma(rows + 1) - lgamma(agree + 1) - lgamma(rows - agree + 1) + agree * log(share) + (rows - agree) * log1p(-share))
+    tail = 0.0
+    for number in range(agree, rows + 1):
+        tail += term
+        if tail >= ALPHA or term < tail * 1e-9:
+            break
+        term *= (rows - number) / (number + 1) * share / (1 - share)
+    return tail < ALPHA
+
+
+def _measured_alike(register, soft):
+    """(the looks with which more rows agree in their numbers than chance gives, the most rows that agree with one look)."""
+    own, rows = {}, Counter()
+    for _, who, days, numbers in soft:
+        for place, key in _channels(who, days, sorted(number for _, number in numbers)):
+            own.setdefault(key, Counter())[place] += 1
+            rows[place] += 1
+    agree = Counter()
+    for key, part in register.execute("SELECT digest, part FROM seen WHERE digest IN (SELECT value FROM json_each(?))", (json.dumps(sorted(own)),)):
+        for place, count in own[key].items():
+            agree[part, place] += count
+    if not agree:
+        return set(), 0
+    matched = json.dumps(sorted({part for part, _ in agree}))
+    # A few agreeing rows can be chance that too few other rows did not show, so then many more are asked.
+    for budget in (PROBES, 20 * PROBES):
+        chance, total = _chance(register, soft, matched, budget)
+        found = {(part, place): count for (part, place), count in agree.items() if _beyond(count, _at_most(chance[part, place], total * rows[place], place, 2 * count >= rows[place]) / total, rows[place])}
+        if not found or min(found.values()) > 20:
+            break
+    return {part for part, _ in found}, max(agree.values())
+
+
+def _chance(register, soft, matched, budget):
+    """(how often rows with other numbers agree with each matched look, by (look, place); how many such rows stood for each row)."""
+    moving, controls = _controls(soft, budget)
+    other = {}
+    for _, who, days, numbers in soft:
+        for shift, value, weight in controls:
+            changed = sorted(str(((Decimal(number) + shift) if value is None else value).normalize() + 0) if name in moving else number
+                             for name, number in numbers)
+            for place, key in _channels(who, days, changed):
+                other.setdefault(key, Counter())[place] += weight
+    chance = Counter()
+    for key, part in register.execute("SELECT digest, part FROM seen WHERE digest IN (SELECT value FROM json_each(?)) "
+                                      "AND part IN (SELECT value FROM json_each(?))", (json.dumps(sorted(other)), matched)):
+        for place, count in other[key].items():
+            chance[part, place] += count
+    return chance, sum(weight for *_, weight in controls)
 
 
 # ---------------------------------------------------------------- one dataset under several IDs
@@ -191,15 +386,27 @@ def _short(rows, session, position):
     return {int(key[:16], 16) for row in rows for key in event_keys(row, session)[position]}
 
 
-def add_lineage(db, record, rows):
-    """Link a dataset to the first one with the same data. Return that one's split record, or None. Call in a transaction."""
+def few_agree(rows, session, theirs):
+    """Whether rows with one or two numbers may be those of another dataset under other names. ``theirs`` are its stored short digests."""
+    own, moved = ({int(key[:16], 16) for key in keys} for keys in _few_keys(rows, session))
+    return _alike(len(own & theirs), len(moved & theirs), len(own))
+
+
+def fingerprints(rows, session):
+    """What ``add_lineage`` compares of a table. It takes seconds for a large one, so it is calculated before the journal is locked."""
+    return (_lineage(rows) if rows else {"rows": None, "columns": {}}), _short(rows, session, 1), _short(rows, session, 0)
+
+
+def add_lineage(db, record, rows, prints=None):
+    """Link a dataset to the first one with the same data. Return that one's split record, or None. Call in a transaction.
+
+    ``prints`` are the ``fingerprints`` of these rows, if the caller has them already.
+    """
     db.db.execute("CREATE TABLE IF NOT EXISTS dataset_lineage (dataset_id TEXT PRIMARY KEY, data TEXT NOT NULL, "
                   "record TEXT NOT NULL, keys BLOB NOT NULL)")
     identifier, sha = record["source"]["dataset_id"], record["source"]["sha256"]
-    session = record["rule"].get("date_column")
-    own = _lineage(rows) if rows else {"rows": None, "columns": {}}
+    own, same, short = prints or fingerprints(rows, record["rule"].get("date_column"))
     data, first, overlaps = _key("data", own) if rows else _key("bytes", sha), None, []
-    same = _short(rows, session, 1)
     for other, key, text, keys, split in db.db.execute(
             "SELECT l.dataset_id, l.data, l.record, l.keys, s.record FROM dataset_lineage l "
             "JOIN dataset_splits s USING (dataset_id) ORDER BY l.rowid").fetchall():
@@ -214,7 +421,7 @@ def add_lineage(db, record, rows):
         elif not linked and same & set(array("Q", keys)):
             overlaps.append(other)
     db.db.execute("INSERT INTO dataset_lineage VALUES (?,?,?,?)", (
-        identifier, data, encode({**own, "overlaps": overlaps}), array("Q", sorted(_short(rows, session, 0))).tobytes()))
+        identifier, data, encode({**own, "overlaps": overlaps}), array("Q", sorted(short)).tobytes()))
     return first, own["columns"]
 
 
@@ -253,6 +460,23 @@ def aliases(db, identifier):
     """The other dataset IDs that hold the same data."""
     return [row[0] for row in db.db.execute("SELECT dataset_id FROM dataset_lineage WHERE dataset_id!=? AND data=? ORDER BY rowid",
                                             (identifier, data_key(db, identifier)))] if _has_lineage(db) else []
+
+
+def related(db, identifier, seen_rows, session):
+    """The other dataset IDs that hold this data, or share rows with it and may do so apart from ``seen_rows``. One instrument on one day counts, because a
+    look at it shows its prices."""
+    if not _has_lineage(db):
+        return []
+    held = {row[0]: row[1:] for row in db.db.execute("SELECT dataset_id, data, record, keys FROM dataset_lineage ORDER BY rowid").fetchall()}
+    if identifier not in held:
+        return []
+    data, record, keys = held.pop(identifier)
+    found, linked, rest = [name for name, (other, _, _) in held.items() if data and other == data], loads(record).get("overlaps", ()), None
+    for name, (_, text, theirs) in held.items():
+        if name not in found and (name in linked or identifier in loads(text).get("overlaps", ())):
+            rest = rest if rest is not None else set(array("Q", keys)) - _short(seen_rows, session, 0)
+            found += [name] if rest & set(array("Q", theirs)) else []
+    return found
 
 
 # ---------------------------------------------------------------- the register
@@ -407,46 +631,138 @@ def _catch_up(register, db, current):
             given = loads(db.db.execute("SELECT input FROM runs WHERE id=?", (run_id,)).fetchone()[0])
             if not given.get("rows"):
                 continue  # It stopped before it was given any data.
+            parent = db.db.execute("SELECT output FROM runs WHERE id=(SELECT parent FROM runs WHERE id=?)", (run_id,)).fetchone()
+            order = loads(parent[0]) if parent and parent[0] else None
             source = (given.get("input_provenance") or {}).get("observations") or {}
             split = datasets.split_record(db, source["dataset_id"]) if source else None
             session = split["rule"].get("date_column") if split else "date"
             stored = _keys({kind: (given[name], session) for kind, name in
-                            (("observations", "rows"), ("ledger", "ledger"), ("marks", "marks")) if given.get(name)})[0]
-            _add(register, look, source.get("role", "training"), data_key(db, source.get("dataset_id")), stored, "earlier")
+                            (("observations", "rows"), ("ledger", "ledger"), ("marks", "marks")) if given.get(name)}, order)[0]
+            _add(register, look, _side(source.get("role", "training")), data_key(db, source.get("dataset_id")), stored, "earlier")
         except (ValueError, KeyError, TypeError, AttributeError):
             unreadable = True
     return unreadable
 
 
-def check(db, identifier, role, parts, *, look=None):
+def _side(role):
+    """The data of a confirmation is held out like a holdout, and the register has two words only."""
+    return "holdout" if role == "confirmation" else role
+
+
+def used(db, names):
+    """How often the holdout of these datasets was used, by their data alone, and whether the register is shared. It changes nothing.
+
+    Returns (times, shared). Raises ``Unavailable`` when the register cannot be read, because then nothing shows that it is new.
+    """
+    path, shared = _location(db)
+    if not path.is_file():
+        return 0, shared
+    with _reading(path) as register:
+        return sum(register.execute("SELECT count(*) FROM looks WHERE role='holdout' AND data=? AND data!=''", (data_key(db, name),)).fetchone()[0] for name in names), shared
+
+
+@contextmanager
+def _reading(path, without="No holdout is opened without it."):
+    """The register for reading only, if every part of it is whole."""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as register:
+            if [register.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")] != [APPLICATION_ID, FORMAT] or damaged(register):
+                raise Unavailable(f"The exposure register is damaged, or another kind of file. {without} Restore it from a backup.")
+            yield register
+    except (sqlite3.Error, OSError):
+        raise Unavailable(f"The exposure register cannot be read. {without} Correct the file or its permissions, then try again.") from None
+
+
+def looked(db, run_id):
+    """Whether a study recorded its look: from then on it may have been given its rows. Raises ``Unavailable`` if the register cannot say."""
+    path, _ = _location(db)
+    if not path.is_file():
+        return False
+    with _reading(path, "So nothing shows whether this study was given its rows.") as register:
+        return register.execute("SELECT 1 FROM looks WHERE look=?", (_key("look", run_id),)).fetchone() is not None
+
+
+def search_look(job_id):
+    """The name under which a research job on a dataset stands in the register."""
+    return "search:" + job_id
+
+
+def record_search(db, job_id, identifier, rows, session, method):
+    """Record that a research job is given these rows. Its proposers see a number for each formula, so for later work it is a look like any other.
+
+    Call it before any number is returned. A job that is recorded already stays as it is. Raises ``Unavailable`` when it cannot be written.
+    """
+    look, path = search_look(job_id), _location(db)[0]
+    if path.is_file():
+        with _reading(path, "No search on a dataset runs without it.") as register:
+            if register.execute("SELECT 1 FROM looks WHERE look=?", (_key("look", look),)).fetchone():
+                return
+    check(db, identifier, "training", {"observations": (rows, session)}, look=look, order={"approved": {"analysis_method": method}})
+
+
+def check(db, identifier, role, parts, *, look=None, order=None, keys=None):
     """Compare data with every earlier look and, given the study's run ID, record this look before returning.
 
-    The caller must not hand rows to a calculation before this returns.
+    The caller must not hand rows to a calculation before this returns. ``keys`` are the ``_keys`` of the same parts, calculated before.
     """
-    stored, same, maybe, identified = _keys(parts)
-    data = data_key(db, identifier)
+    role, keys, data = _side(role), keys or _keys(parts, order), data_key(db, identifier)
     with _register(db) as (register, shared):
         unreadable = _catch_up(register, db, look) or role == "holdout" and damaged(register)
-        found = {"data": data, "same": json.dumps(sorted(same)), "maybe": json.dumps(sorted(maybe))}
-        match = "part IN (SELECT part FROM seen WHERE digest IN (SELECT value FROM json_each(:{})))"
-
-        def count(where):
-            return register.execute(f"SELECT COUNT(*) FROM looks WHERE {where}", found).fetchone()[0]
-
-        this_data = "(data=:data AND data!='')"
-        looks, held = count(f"{this_data} OR {match.format('same')}"), count(f"{this_data} AND role='holdout'")
-        if role == "holdout":
-            held = count(f"{this_data} AND role='holdout' OR {match.format('same')}")
-            reason = ("repeated" if held else "ambiguous" if count(match.format("maybe")) else "missing" if not identified else
-                      "unreadable" if unreadable else "fresh")
-        else:
-            reason = "spent" if held else "training"
-        freshness = {"spent": "repeated", "repeated": "repeated", "fresh": "fresh"}.get(reason, "unknown")
+        found = _compared(register, shared, data, role, keys, unreadable)
         if look is not None:
-            _add(register, _key("look", look), role, data, stored, freshness if role == "holdout" else "training")
-    return {"holdout_freshness": freshness, "earlier_looks_at_this_data": looks, "earlier_looks_at_this_holdout": held,
-            "checked_against": "shared register" if shared else "this journal only",
-            "note": NOTES[reason] + ("" if shared else JOURNAL_ONLY)}
+            _add(register, _key("look", look), role, data, keys[0], found["holdout_freshness"] if role == "holdout" else "training")
+    return found
+
+
+def _compared(register, shared, data, role, keys, unreadable):
+    """What the register says about the digests ``keys`` of some data."""
+    _, same, maybe, identified, (own, moved, soft, runs) = keys
+    given = {"data": data, "same": json.dumps(sorted(same)), "maybe": json.dumps(sorted(maybe))}
+    match = "part IN (SELECT part FROM seen WHERE digest IN (SELECT value FROM json_each(:{})))"
+
+    def count(where):
+        return register.execute(f"SELECT COUNT(*) FROM looks WHERE {where}", given).fetchone()[0]
+
+    this_data = "(data=:data AND data!='')"
+    equal = 0
+    looks, held = count(f"{this_data} OR {match.format('same')}"), count(f"{this_data} AND role='holdout'")
+    if role == "holdout":
+        held = count(f"{this_data} AND role='holdout' OR {match.format('same')}")
+        near = set() if held else {part for part, in register.execute("SELECT part FROM seen WHERE digest IN (SELECT value FROM json_each(?))",
+                                                                     (json.dumps(sorted(maybe | runs)),))}
+        beyond, equal = (set(), 0) if held else _measured_alike(register, soft)
+        near |= beyond | (set() if held else _agrees(register, (own, moved)))
+        reason = ("repeated" if held else "ambiguous" if near else "missing" if not identified else "unreadable" if unreadable else "fresh")
+        if near and all(found == data != "" and role_ == "training" for found, role_, part in register.execute("SELECT data, role, part FROM looks")
+                        if part in near):
+            reason = "training_rows"
+    else:
+        reason = "spent" if held else "training"
+    return {"holdout_freshness": {"spent": "repeated", "repeated": "repeated", "fresh": "fresh"}.get(reason, "unknown"),
+            "earlier_looks_at_this_data": looks, "earlier_looks_at_this_holdout": held, "checked_against": "shared register" if shared else "this journal only",
+            "note": NOTES[reason] + (EQUAL.format(equal=equal) if reason == "fresh" and equal else "") + ("" if shared else JOURNAL_ONLY)}
+
+
+def _agrees(register, few):
+    """The looks with which rows with one or two numbers agree far more often than chance."""
+    def agree(keys):
+        return dict(register.execute("SELECT part, count(*) FROM seen WHERE digest IN (SELECT value FROM json_each(?)) GROUP BY part", (json.dumps(sorted(keys)),)).fetchall())
+    own, moved = few
+    found = agree(own) if len(own) >= ALIKE else {}
+    chance = agree(moved) if found else {}
+    return {part for part, count in found.items() if _alike(count, chance.get(part, 0), len(own))}
+
+
+def compared(db, identifier, keys):
+    """What opening a holdout will say about its rows, asked before and without recording anything. ``keys`` are their ``_keys``.
+
+    Raises ``Unavailable`` when the register cannot be read. Looks that only opening adds to the register, from an older Jarvis, are not seen here.
+    """
+    path, shared = _location(db)
+    if not path.is_file():
+        return {"holdout_freshness": "fresh" if keys[3] else "unknown", "note": NOTES["fresh" if keys[3] else "missing"]}
+    with _reading(path) as register:
+        return _compared(register, shared, data_key(db, identifier), "holdout", keys, False)
 
 
 def add_earlier(state):

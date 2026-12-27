@@ -27,6 +27,19 @@ If a record of the workspace is damaged, the tries cannot be counted, so no cand
 holds then, because more tries only raise the bar. Known limit: each search has its own 5%, shrinking as tries add up. The chance
 that any of many searches is ever wrong is larger. tests/test_report.py measures both.
 
+**A search on a registered dataset** (``lab/panel.py``) has the same rule with what such a study has. The mean per period after costs and the
+benchmark is the method's own number, so there is no beta to take out, and periods replace days:
+
+1. The lower of its plain and its careful t-statistic is at least max(3, 1.25 x z), and at least ``kit/power.pass_mark``. Tries are counted on every dataset that shares rows with this one.
+   The pass mark is read from the t distribution with the degrees of freedom that the method states for its careful t. That matters where outcomes overlap: 140 months
+   with outcomes over two years are about six independent observations, and on the normal curve 1 in 8 searches on noise ended with a candidate.
+2. The mean is above 0, also in at least 3 of 4 equal parts of the research periods. There are at least 60 of them.
+3. Of the candidates that pass, the best one also has a mean above 0 in the later periods that were kept back, at least 20 of them. Only this one is
+   calculated there, once, when the search has ended. If it fails, no other takes its place, because choosing among them would use those periods up.
+
+The later periods are one weak check more and never raise the evidence above "worth a review". Before the end nothing about them is in any answer.
+Afterwards the report shows them, so for later searches on the same data they are no longer new. The report counts such searches.
+
 "Worth a review" is never "validated". Approval and later data are for a person, and nothing here offers them.
 
 Objectives, hypotheses, formulas, reasons and names are hostile text. In the Markdown each is one line, escaped and inside
@@ -35,9 +48,13 @@ quotation marks that it cannot close. Only formulas come into a table, and only 
 from collections import Counter
 import math
 import re
+import sqlite3
 from statistics import NormalDist
 
-from lab import service
+from kit import attempts
+from kit.datasets import frozen_training
+from kit.store import Journal
+from lab import panel, service
 from lab.engine import JOB, Lab, LabError, UNSEEN, YEARS, encode, unfinished
 
 ERROR_RATE, OPTIMISM, LEAST_T, LEAST_DAYS, LEAST_YEARS = 0.05, 1.25, 3.0, 1000, 3
@@ -53,6 +70,11 @@ NOT_TESTED = ["Real prices. The data is invented, so no result says anything abo
               "Exposure to anything but the benchmark, such as small or volatile coins, a beta that changes within a year, or prices that react more than a day late."]
 EARLIER = ("An earlier version calculated at least one of these results. It used plain t-statistics, compared each formula only with the coins it had a value for, "
            "and sold the last positions on 1 and 2 January 2024.")
+STUDY_NOT_TESTED = ["The holdout of the dataset. Nothing in it was read or shown.",
+                    "Other settings of the method, other costs, price impact, or whether the trades could be made.",
+                    "Whether the score only repeats exposure to a market or another known effect."]
+STUDY_RULE = ("the lower of the plain and the careful t at least max(3, 1.25 x z), z corrected for all tries at 5%, and at least the pass mark of a study with as many tries and as few independent periods; mean above 0, also in at least 3 of 4 parts of at least 60 "
+              "research periods; then, for the best one only, mean above 0 in at least 20 later periods that the search never saw")
 RULE = ("t of what remains after beta, with one beta, and with one for each year and the day before, at least max(3, 1.25 x z), z corrected for all tries at 5%; net excess above 0, also in at least 3 of the 4 years; "
         "Sharpe above the benchmark's; at least 1000 days with positions")
 
@@ -86,9 +108,20 @@ def lucky_t(tries):
     return NormalDist().inv_cdf((tries - 0.375) / (tries + 0.25))
 
 
+def study_numbers(found):
+    """The numbers that ``lab/panel.py`` gave, checked. ``t_lowest`` decides."""
+    values = {name: number(found.get(name)) for name in ("n_periods", "mean", "gross_mean", "cost_mean", "standard_deviation", "t_stat", "t_stat_careful", "degrees_of_freedom", "sharpe", "max_drawdown", "parts", "parts_above_0")}
+    return {**values, "t_lowest": None if None in (values["t_stat"], values["t_stat_careful"]) else min(values["t_stat"], values["t_stat_careful"])}
+
+
 def measured(experiment):
     """One experiment of ``service.view`` with its numbers checked."""
     found = experiment["research"] if experiment["status"] == "ok" and isinstance(experiment["research"], dict) else {}
+    if found.get("study_type"):
+        # The names of the daily search stay, without a value, for whoever reads both kinds.
+        absent = dict.fromkeys(("mean_excess_net_pp", "beta", "alpha_pp", "alpha_t", "alpha_t_yearly_beta", "t_deciding", "days_with_positions", "range_95_pp", "yearly", "years_above_0"))
+        return {**{name: experiment[name] for name in ("number", "evidence_id", "status", "formula", "hypothesis", "reason", "by")}, **absent, "earlier_version": False,
+                **study_numbers(found), "sharpe": {"strategy": number(found.get("sharpe")), "benchmark": None}, "study_type": found["study_type"], "unit": found.get("unit")}
     mean, t, days = (number(found.get(name)) for name in ("mean_excess_net_pp", "t_stat", "n_days"))
     yearly = found.get("yearly") if isinstance(found.get("yearly"), dict) else {}
     yearly = {str(year): number(yearly.get(str(year))) for year in range(YEARS[0], YEARS[1] + 1)}
@@ -112,7 +145,7 @@ def best_first(experiments):
     """By the deciding t, then the plain one, then the mean. What lacks a number goes behind, without a result last."""
     def down(value):
         return value is None, -(value or 0)
-    return sorted(experiments, key=lambda one: (one["status"] != "ok", *down(one["t_deciding"]), *down(one["t_stat"]), *down(one["mean_excess_net_pp"]), one["evidence_id"]))
+    return sorted(experiments, key=lambda one: (one["status"] != "ok", *down(one.get("t_lowest", one["t_deciding"])), *down(one["t_stat"]), *down(one.get("mean", one["mean_excess_net_pp"])), one["evidence_id"]))
 
 
 # ---------------------------------------------------------------- the rule
@@ -121,6 +154,8 @@ def shortfalls(one, tries):
     """Why an experiment does not qualify, in plain words. Empty if it does."""
     if one["status"] != "ok":
         return ["It has no result."]
+    if one.get("study_type"):
+        return study_shortfalls(one, tries)
     found, bar = [], t_needed(tries)
     mean, t, sharpe, years = one["mean_excess_net_pp"], one["t_deciding"], one["sharpe"], one["yearly"]
     if mean is None or mean <= 0:
@@ -143,8 +178,63 @@ def shortfalls(one, tries):
     return found
 
 
+def study_mark(tries, degrees=None):
+    """The careful t that a search needs. With ``degrees`` of freedom also the pass mark read from the t distribution instead of the normal curve."""
+    from kit.power import pass_mark
+    tries = max(tries, 1)
+    return max(t_needed(tries), pass_mark(tries, degrees))
+
+
+def study_shortfalls(one, tries):
+    """The same for a search on a registered dataset, on its research periods."""
+    found, bar, t = [], study_mark(tries, one["degrees_of_freedom"]), one["t_lowest"]
+    if one["mean"] is None or one["mean"] <= 0:
+        found.append("The mean is missing." if one["mean"] is None else "The mean is not above 0.")
+    if None in (t, one["degrees_of_freedom"]) or t < bar:
+        found.append("A t-statistic or its degrees of freedom are missing." if None in (t, one["degrees_of_freedom"]) else
+                     f"The lower t-statistic is {'just ' if f'{t:.2f}' == f'{bar:.2f}' else f'{shown(t)}, '}below the {bar:.2f} needed after {several(tries, 'try', 'tries')}.")
+    if one["parts"] != panel.PARTS or one["parts_above_0"] is None or one["parts_above_0"] < LEAST_YEARS:
+        found.append(f"The mean is not above 0 in at least {LEAST_YEARS} of {panel.PARTS} equal parts of the research periods.")
+    if one["n_periods"] is None or one["n_periods"] < panel.LEAST_RESEARCH:
+        found.append(f"Fewer than {panel.LEAST_RESEARCH} research periods with a score, or their number is missing.")
+    return found
+
+
+def later_shortfall(later):
+    """Why the kept periods do not support the candidate, or None if they do. ``later`` is None if nobody calculated them."""
+    if later is None or later.get("problem"):
+        return "The later periods could not be calculated for it." if later is None else f"The later periods could not be calculated for it: {quote(later['problem'], REMARK)}"
+    if later["n_periods"] is None or later["n_periods"] < panel.LEAST_LATER:
+        return f"Fewer than {panel.LEAST_LATER} later periods have a score."
+    return None if later["mean"] is not None and later["mean"] > 0 else "The mean in the later periods, which the search never saw, is not above 0."
+
+
+def study_conclude(experiments, tries, finished, damaged, later):
+    """The fixed rule for a registered dataset. ``later`` are the numbers of the best passing one on the kept periods."""
+    good = [one for one in experiments if one["status"] == "ok"]
+    passed = [one for one in good if not study_shortfalls(one, tries)] if finished else []
+    # Without the later periods there is no verdict on a candidate, only that one has to be looked at.
+    problem = later_shortfall(later) if passed else None
+    outcome = ("not_finished" if not finished else "no_result" if not good else "no_candidate" if not passed else "not_countable" if damaged else "not_finished" if later is None else
+               "no_candidate" if problem else "worth_review")
+    reasons = {"not_finished": ["The numbers below are not judged yet."], "no_result": ["Nothing can be said about the ideas."],
+               "not_countable": ["A record in this workspace is damaged. It may hold more tries, and more tries need stronger evidence."]}.get(outcome, [])
+    if outcome == "no_candidate":
+        first = (passed or good)[0]
+        reasons = [f"The best one, experiment {first['number']}, falls short.", *([problem] if passed else study_shortfalls(first, tries))]
+    if outcome == "worth_review":
+        reasons = [f"Experiment {passed[0]['number']} passes every check of the rule.", "This is not a validation.", f"It holds for the {several(tries, 'try', 'tries')} counted now. More tries on this data can change it."]
+        if len(passed) > 1:
+            reasons.insert(1, f"{len(passed) - 1} more passed on the research periods: experiment {', '.join(str(one['number']) for one in passed[1:])}. They may be the same effect, and nobody looked at their later periods.")
+    chosen = passed if outcome == "worth_review" else []
+    return {"outcome": outcome, "title": TITLES[outcome], "reasons": reasons, "candidate": chosen[0]["evidence_id"] if chosen else None,
+            "also_passed": [one["evidence_id"] for one in chosen[1:]], "decided_by": "a fixed rule, not a model", "rule": STUDY_RULE}
+
+
 def conclude(experiments, tries, finished=True, damaged=0):
     """The fixed rule. ``experiments`` come from ``best_first``. Returns the conclusion without a next step."""
+    if any(one.get("study_type") for one in experiments):
+        return study_conclude(experiments, tries, finished, damaged, None)
     good = [one for one in experiments if one["status"] == "ok"]
     passed = [one for one in good if not shortfalls(one, tries)] if finished else []
     outcome = ("not_finished" if not finished else "no_result" if not good else "no_candidate" if not passed else "not_countable" if damaged else "worth_review")
@@ -212,6 +302,67 @@ UNITS = ("Best first by the lowest t after beta, where it is there. Pairs are st
          "Traded a day is bought plus sold, as a share of the account.")
 
 
+def study_table(experiments, name="number"):
+    lines = [f"| {'No.' if name == 'number' else 'Evidence ID'} | Formula | Status | Periods | Mean | Before costs | Costs | Lower t | Sharpe | Parts above 0 |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for one in experiments:
+        found = {key: one.get(key) for key in ("n_periods", "mean", "gross_mean", "cost_mean", "t_lowest", "parts_above_0", "parts")}
+        lines.append(f"| {one[name]} | {formula_cell(one['formula'])} | {one['status'] if one['status'] in ('ok', 'failed', 'interrupted', 'running') else 'unknown'} | {shown(found['n_periods'], 0)} | {shown(found['mean'], 4)} | "
+                     f"{shown(found['gross_mean'], 4)} | {shown(found['cost_mean'], 4)} | {shown(found['t_lowest'])} | {shown(one['sharpe']['strategy'])} | "
+                     + ("–" if None in (found["parts_above_0"], found["parts"]) else f"{found['parts_above_0']:.0f} of {found['parts']:.0f}") + " |")
+    return lines
+
+
+STUDY_UNITS = ("Best first by the lower t, which is the smaller of the plain and the careful t-statistic. All numbers are of the research periods. The mean is per period, after costs and the benchmark, in the unit of the study: "
+               "percentage points for a portfolio, a rank correlation for a prediction. Parts are four equal parts of the research periods.")
+STUDY_NEXT = ("A person reads the candidate's reason and looks for mistakes in the data, the times and the costs. To go on, a brief is drafted with the settings below, the number of tries and this search in its evidence plan. "
+              "The mean of the later periods is a better guess of the expected effect than the research mean. Only an approved brief can lead to the holdout.")
+
+
+def study_markdown(found):
+    conclusion, plan, limits, used, later, brief = (found[name] for name in ("conclusion", "plan", "limits", "used", "later_periods", "for_brief"))
+    periods = plan["research_periods"]
+    lines = ["# Research report", "", f"**{conclusion['title']}.** {' '.join(conclusion['reasons'])} Decided by a fixed rule, not by a model.", "",
+             "The data is synthetic. No number here says anything about a real market." if found["synthetic"] else "The dataset was registered by the person. Jarvis did not check where it comes from.", ""]
+    if found["inputs_current"] is False:
+        lines += ["The data, the settings or the code changed since this job started. The report describes the earlier ones.", ""]
+    lines += ["## Objective", "", f"> {quote(found['objective'])}", "", "## Plan and limits, recorded before the work", "",
+              *(f"- {label}: {quote(plan[name])}" for label, name in (("Data", "data"), ("Later periods", "later_periods"), ("Use of the score", "use_of_the_score"), ("Benchmark", "benchmark"), ("Costs", "costs"), ("Unit", "unit")) if plan[name]),
+              f"- Research periods: {periods['count']}, decisions from {quote(periods['first_decision'])} to {quote(periods['last_decision'])}, {several(plan['instruments'], 'instrument')}",
+              f"- Columns that a formula may read: {quote(', '.join(plan['columns']))}",
+              f"- Limits: {several(limits['attempts'], 'attempt')}, {limits['uncounted_proposals']} refused or repeated proposals"
+              + (f", {several(limits['minutes'], 'working minute')}, {several(limits['model_calls'], 'model call')}." if limits["minutes"] is not None else "."),
+              "", "## What was used", "", f"- {used['attempts']} of {several(limits['attempts'], 'attempt')}: " + (", ".join(f"{count} {name}" for name, count in used["by_status"].items()) or "none") + ".",
+              f"- {several(used['refused'], 'refused proposal')}, {several(used['repeats'], 'repeat')} of an earlier formula."]
+    if used["minutes"] is not None:
+        lines.append(f"- {several(used['model_calls'], 'model call')}, {shown(number(used['minutes']), 1)} working minutes.")
+    if found["ended_because"]:
+        lines.append(f"- The search ended: {quote(found['ended_because'])}")
+    lines += ["", "## Experiments", ""]
+    if found["experiments"]:
+        lines += [*study_table(found["experiments"]), "", STUDY_UNITS]
+        lines += [f"- Experiment {one['number']}, {one['status'] if one['status'] in ('failed', 'interrupted') else 'no result'}: {quote(one['reason'], REMARK)}" for one in found["experiments"] if one["reason"]]
+    else:
+        lines.append("None yet." if conclusion["outcome"] == "not_finished" else "None.")
+    if later:
+        lines += ["", "## Later periods", "", f"Of the best candidate only, {later['evidence_id']}, calculated after the search had ended.", ""]
+        lines.append(f"- They could not be calculated: {quote(later['problem'], REMARK)}" if later.get("problem") else
+                     f"- {shown(later['n_periods'], 0)} periods, mean {shown(later['mean'], 4)}, before costs {shown(later['gross_mean'], 4)}, standard deviation {shown(later['standard_deviation'], 4)}, lower t {shown(later['t_lowest'])}. The rule asks only for a mean above 0.")
+    lines += ["", "## Uncertainty", "", *(f"- {line}" for line in found["uncertainty"]), "", "## Not tested", "", *(f"- {line}" for line in found["not_tested"])]
+    if found["remarks"]:
+        lines += ["", "## Reasons given with the proposals", "", "Quoted from the model or person that proposed them. They had no part in the conclusion.", ""]
+        lines += [f"> {item['number']}: {quote(item['text'], REMARK)}  " for item in found["remarks"]]
+    record = found["record"]
+    lines += ["", "## Next step", "", found["next_step"]]
+    if brief:
+        lines += ["", f"- Search: job {brief['search']['job_id']}, attempt {brief['search']['attempt']}, {several(brief['tries'], 'try', 'tries')}", f"- Dataset: {quote(brief['dataset_id'])}",
+                  f"- Score: {formula_cell(brief['analysis_method']['score']['formula'])}", "- All settings of the method are in `for_brief` of this report."]
+    lines += ["", "## Record", "", f"- Job {found['job_id']}, {several(record['lines'], 'line')}, SHA-256 {record['record_sha256']}"]
+    if record["activity_sha256"]:
+        lines.append(f"- Activity record, SHA-256 {record['activity_sha256']}")
+    lines.append(f"- Jarvis {record['build']['version']}, source SHA-256 {record['build']['source_sha256']}")
+    return "\n".join(lines) + "\n"
+
+
 def several(count, one, more=None):
     return f"{count} {one if count == 1 else more or one + 's'}"
 
@@ -277,7 +428,24 @@ def _look(state, settings):
 
 def _prices(job):
     inputs = job.entries[0]["inputs"]
-    return inputs.get(PRICES) or encode(inputs)
+    return (inputs.get("training_rows") if job.study else inputs.get(PRICES)) or encode(inputs)
+
+
+def _same_data(chosen, others):
+    """The other jobs whose tries count here. For a study also those on a dataset that shares rows with this one: the register of attempts
+    knows a copy with another name, order or more columns, and one in which only some rows were changed."""
+    found = [other for other in others if _prices(other) == _prices(chosen)]
+    if not chosen.study:
+        return found
+    try:
+        journal = Journal.reader(chosen.state)
+        try:
+            keys = {job.id: set(attempts._data_keys(journal, [job.study["dataset_id"]])) for job in (chosen, *others) if job.study}
+        finally:
+            journal.db.close()
+    except (sqlite3.Error, ValueError, OSError):
+        return found  # Then the later periods cannot be read either, so there is no candidate.
+    return [other for other in others if other in found or keys.get(other.id, set()) & keys[chosen.id]]
 
 
 def _next(outcome, job, stale, old, damaged):
@@ -312,11 +480,13 @@ def report(state, job_id, **settings):
         job, start = view(chosen), chosen.entries[0]
         experiments = best_first(map(measured, job["experiments"]))
         others = [other for other in jobs if other.id != job_id]
-        same = [other for other in others if _prices(other) == _prices(chosen)]
+        same = _same_data(chosen, others)
         planned, elsewhere = max(job["attempts"]["limit"], job["attempts"]["used"]), sum(len(other.of("attempt")) for other in same)
         tries = planned + elsewhere
-        stale = None if current is None else current != start["inputs"]
-        conclusion = conclude(experiments, tries, job["status"] in ENDED, len(damaged))
+        today = chosen.today(current)
+        stale = None if today is None else today != start["inputs"]
+        later = _later(chosen, experiments, tries, stale) if chosen.study and job["status"] in ENDED and not damaged else None
+        conclusion = study_conclude(experiments, tries, job["status"] in ENDED, len(damaged), later) if chosen.study else conclude(experiments, tries, job["status"] in ENDED, len(damaged))
         old = any(one["earlier_version"] for one in experiments)
         if old and conclusion["outcome"] == "no_candidate":
             conclusion["reasons"] = ["At least one result comes from an earlier version without the numbers that are needed now, so it cannot be judged."] + [
@@ -325,9 +495,10 @@ def report(state, job_id, **settings):
         for one in experiments:
             one["shortfalls"] = shortfalls(one, tries) if finished else None
         best = next((one for one in experiments if one["t_deciding"] is not None), None)
-        uncertainty = [f"{several(tries, 'try', 'tries')} counted: {planned} planned in this job and {elsewhere} made in {several(len(same), 'other job')} on the same prices. "
-                       f"A candidate needs a t-statistic of at least {t_needed(tries):.2f}, after its beta to the benchmark is taken out.",
-                       "Tries in other workspaces, in deleted jobs or outside Jarvis are not known here. Slightly changed prices also start a new count."]
+        mark = min((study_mark(tries, one["degrees_of_freedom"]) for one in experiments if one["status"] == "ok"), default=study_mark(tries)) if chosen.study else t_needed(tries)
+        uncertainty = [f"{several(tries, 'try', 'tries')} counted: {planned} planned in this job and {elsewhere} made in {several(len(same), 'other job')} on the same {'data' if chosen.study else 'prices'}. "
+                       f"A candidate needs a t-statistic of at least {mark:.2f}{'' if chosen.study else ', after its beta to the benchmark is taken out'}.",
+                       "Tries in other workspaces, in deleted jobs or outside Jarvis are not known here. " + ("A dataset that shares no unchanged row with this one also starts a new count." if chosen.study else "Slightly changed prices also start a new count.")]
         if tries > 1:
             uncertainty.append(f"Without any skill, the best of {tries} independent tries would still reach a t-statistic of about {lucky_t(tries):.1f}.")
         if best:
@@ -335,11 +506,14 @@ def report(state, job_id, **settings):
             odds = "less than 0.01%" if luck < 0.0001 else f"about {luck:.2%}" if luck < 0.01 else f"about {luck:.0%}"
             uncertainty.append(f"Experiment {best['number']}: " + ("luck alone easily gives such a t-statistic." if luck > 0.99 else f"a t-statistic like its lowest one after beta, {shown(best['t_deciding'])}, comes by luck somewhere in all tries in {odds} of such searches, if the assumptions of the rule hold.")
                                + (f" Its mean is likely between {shown(best['range_95_pp'][0], 4)} and {shown(best['range_95_pp'][1], 4)} pp a day (95%, before the correction for tries)." if best["range_95_pp"] else ""))
-        uncertainty.append(EARLIER if old else "The t-statistics allow for returns that depend on the 10 days before them. The rule adds an allowance for a standard error that is a quarter larger. Correlated tries get no discount.")
+        if chosen.study:
+            uncertainty += _study_uncertainty(chosen, experiments, tries, finished, later, sum(_looked(view(other)) for other in same))
+        else:
+            uncertainty.append(EARLIER if old else "The t-statistics allow for returns that depend on the 10 days before them. The rule adds an allowance for a standard error that is a quarter larger. Correlated tries get no discount.")
         uncertainty.append("The 5% holds for one search. Over many searches the chance of at least one false candidate is higher, so judge a candidate by all the searches made, not only by this one.")
         other_tries = sum(len(other.of("attempt")) for other in others) - elsewhere
         if other_tries:
-            uncertainty.append(f"{several(other_tries, 'try', 'tries')} on other prices in this workspace {'is' if other_tries == 1 else 'are'} not counted.")
+            uncertainty.append(f"{several(other_tries, 'try', 'tries')} on other {'data' if chosen.study else 'prices'} in this workspace {'is' if other_tries == 1 else 'are'} not counted.")
         if damaged:
             uncertainty.append(f"{several(len(damaged), 'job record')} in this workspace cannot be read and may hold more tries.")
         if stale is None:
@@ -351,13 +525,76 @@ def report(state, job_id, **settings):
                           "minutes": usage.get("minutes"), "model_calls": usage.get("model_calls"), "tokens": usage.get("tokens")},
                  "ended_because": job["ended_because"], "inputs_current": None if stale is None else not stale,
                  "tries": {"counted": tries, "planned_here": planned, "made_here": job["attempts"]["used"], "in_other_jobs": elsewhere, "other_jobs": len(same),
-                           "on_other_prices": other_tries, "damaged_jobs": len(damaged), "t_needed": t_needed(tries)},
-                 "experiments": experiments, "uncertainty": uncertainty, "not_tested": [NOT_TESTED[0], *NOT_TESTED[2:]] if old else NOT_TESTED,
+                           "on_other_prices": other_tries, "damaged_jobs": len(damaged), "t_needed": mark},
+                 "experiments": experiments, "uncertainty": uncertainty, "not_tested": STUDY_NOT_TESTED if chosen.study else [NOT_TESTED[0], *NOT_TESTED[2:]] if old else NOT_TESTED,
                  "remarks": [{"number": one["number"], "text": one["hypothesis"], "by": one["by"]} for one in sorted(experiments, key=lambda one: one["number"])],
-                 "next_step": _next(conclusion["outcome"], job, stale, old, damaged),
+                 "next_step": STUDY_NEXT if chosen.study and conclusion["outcome"] == "worth_review" else _next(conclusion["outcome"], job, stale, old, damaged),
                  "record": {**job["evidence"], "activity_sha256": chosen.activity.hashes[-1] or None, "build": service.build()}}
-        return {"report": {**found, "text": markdown(found)}, "job": job}
+        if chosen.study:
+            candidate = next((one for one in experiments if one["evidence_id"] == conclusion["candidate"]), None)
+            found.update(later_periods=later, for_brief=None if candidate is None else {
+                "search": {"job_id": job_id, "attempt": candidate["number"]}, "tries": tries, "dataset_id": chosen.study["dataset_id"],
+                "analysis_method": {**chosen.study["method"], "score": {"kind": "formula", "formula": candidate["formula"]}}})
+        return {"report": {**found, "text": (study_markdown if chosen.study else markdown)(found)}, "job": job}
     return service.answer(call)
+
+
+def _later(job, experiments, tries, stale):
+    """The numbers of the best passing experiment on the kept periods, or None if none passed. This is the only place that calculates them."""
+    best = next((one for one in experiments if not shortfalls(one, tries)), None)
+    if best is None:
+        return None
+    if stale is not False:
+        return {"evidence_id": best["evidence_id"], "problem": "This connection cannot read the dataset." if stale is None else "The data, the settings or the code changed since this job started."}
+    try:
+        return {"evidence_id": best["evidence_id"], **study_numbers(panel.Study(job.state, job.study).later(best["formula"]))}
+    except (RuntimeError, ValueError, OSError, sqlite3.Error) as problem:
+        return {"evidence_id": best["evidence_id"], "problem": str(problem)}
+
+
+def _looked(job):
+    """Whether the report of this other search could show its best candidate on the kept periods."""
+    return job["status"] in ENDED and any(not shortfalls(measured(one), max(job["attempts"]["limit"], job["attempts"]["used"])) for one in job["experiments"])
+
+
+def _registered(job):
+    """How many studies of this data the register of attempts knows, or None."""
+    try:
+        journal = Journal.reader(job.state)
+        try:
+            keys = attempts._data_keys(journal, [job.study["dataset_id"]])
+            return journal.db.execute(f"SELECT COUNT(DISTINCT attempt) FROM attempt_keys WHERE key IN ({','.join('?' * len(keys))})", keys).fetchone()[0], frozen_training(journal, job.study["dataset_id"]) is not None
+        finally:
+            journal.db.close()
+    except (sqlite3.Error, ValueError, OSError):
+        return None, None
+
+
+def _study_uncertainty(job, experiments, tries, finished, later, looked):
+    lines = ["The careful t-statistic allows for results that depend on the periods before them. The rule adds an allowance for a standard error that is a quarter larger. Correlated tries get no discount."]
+    if any(one["status"] == "ok" and study_mark(tries, one["degrees_of_freedom"]) > study_mark(tries) for one in experiments):
+        lines.append(f"The outcomes of neighbouring periods overlap, so few periods are independent. The t-statistic therefore has to be higher than the {study_mark(tries):.2f} that separate periods would need.")
+    if not job.study["method"].get("available_column"):
+        lines.append("No column says when the score inputs were known, so nothing here shows that they were known at the decision.")
+    best = next((one for one in experiments if one.get("n_periods") and one["standard_deviation"]), None)
+    if best and finished:
+        reach = (study_mark(tries, best["degrees_of_freedom"]) + NormalDist().inv_cdf(0.8)) * best["standard_deviation"] / math.sqrt(best["n_periods"])
+        lines.append(f"With {best['n_periods']:.0f} research periods as uneven as those of experiment {best['number']}, this search calls an effect of {reach:.3g} per period ({best['unit']}) in at most 8 of 10 cases. "
+                     "A weaker effect is mostly missed, so a search without a candidate does not show that there is none.")
+        lines.append("The research mean of the best experiment is too high on average, because it was chosen for being high.")
+    if later:
+        lines.append("The later periods were used once, for the best candidate only." if not looked else
+                     f"{several(looked, 'earlier or parallel search')} on the same data could already show results for these later periods, so here they are no independent check any more.")
+    elif finished and all(shortfalls(one, tries) for one in experiments):
+        lines.append("No experiment passed on the research periods, so the later periods were not looked at.")
+    known, opened = _registered(job)
+    if known is None:
+        lines.append("The register of attempts cannot be read here, so studies of this data are not counted.")
+    elif known:
+        lines.append(f"The register of attempts knows {several(known, 'study', 'studies')} of this data. {'It is' if known == 1 else 'They are'} not in the count above.")
+    if opened:
+        lines.append("The training choices for this dataset were frozen before, so its holdout may be open. It cannot confirm anything that is found now.")
+    return lines
 
 
 def compare(state, evidence_ids=None, **settings):
@@ -379,22 +616,24 @@ def compare(state, evidence_ids=None, **settings):
                 if int(parts[2]) not in {attempt["attempt"] for attempt in chosen[parts[1]].of("attempt")}:
                     raise unknown
             chosen = [job for job in jobs if job.id in chosen]
-        gathered = {}
+        gathered, today = {}, {}
         for job in chosen:
             rows = [measured(item) for item in view(job)["experiments"] if wanted is None or item["evidence_id"] in wanted]
             if rows:
-                gathered.setdefault(encode(job.entries[0]["inputs"]), (job.entries[0]["inputs"], []))[1].extend(rows)
+                key = encode(job.entries[0]["inputs"])
+                gathered.setdefault(key, (job.entries[0]["inputs"], []))[1].extend(rows)
+                today[key] = job.today(current)
         total, room, groups = sum(len(rows) for _, rows in gathered.values()), SHOWN, []
         # Today's inputs first, then the newest.
-        for inputs, rows in sorted(reversed(gathered.values()), key=lambda group: group[0] != current):
+        for inputs, rows in sorted(reversed(gathered.values()), key=lambda group: group[0] != today[encode(group[0])]):
             kept = best_first(rows)[:room]
             room -= len(kept)
             if wanted is None:
                 kept = [{name: value for name, value in one.items() if name != "hypothesis"} for one in kept]
             if kept:
-                groups.append({"inputs": inputs, "inputs_current": None if current is None else inputs == current, "total": len(rows), "experiments": kept})
+                groups.append({"inputs": inputs, "inputs_current": None if today[encode(inputs)] is None else inputs == today[encode(inputs)], "total": len(rows), "experiments": kept})
         found = {"total": total, "shown": SHOWN - room, "comparable": len(gathered) < 2, "groups_total": len(gathered), "groups": groups, "damaged_jobs": len(damaged)}
-        lines = ["# Comparison of experiments", "", f"{found['shown']} of {several(total, 'experiment')}. Synthetic data, research days only. Nothing here is validated.",
+        lines = ["# Comparison of experiments", "", f"{found['shown']} of {several(total, 'experiment')}. {'Research periods only' if any(job.study for job in chosen) else 'Synthetic data, research days only'}. Nothing here is validated.",
                  "A high place among many tries can be luck. The report of a job judges its candidates and corrects for all tries.", ""]
         if not found["comparable"]:
             lines += [f"These experiments used {len(gathered)} different sets of data or calculation. Compare numbers only within a group.", ""]
@@ -402,8 +641,9 @@ def compare(state, evidence_ids=None, **settings):
             lines += [f"{several(len(damaged), 'job record')} cannot be read, so experiments may be missing.", ""]
         for place, group in enumerate(groups, 1):
             when = {True: "the present data and calculation", False: "earlier data or an earlier calculation", None: "data that this connection cannot check"}[group["inputs_current"]]
-            lines += [f"## Group {place}: {when}", "", f"{len(group['experiments'])} of {group['total']} shown.", "", *table(group["experiments"], "evidence_id"), ""]
-        lines.append(UNITS if groups else "There are no experiments yet.")
+            lines += [f"## Group {place}: {when}", "", f"{len(group['experiments'])} of {group['total']} shown.", "", *(study_table if "training_rows" in group["inputs"] else table)(group["experiments"], "evidence_id"), ""]
+        units = {STUDY_UNITS if "training_rows" in group["inputs"] else UNITS: None for group in groups}
+        lines.append("\n\n".join(units) or "There are no experiments yet.")
         totals = {"jobs": len(jobs), "attempts_used": sum(len(job.of("attempt")) for job in jobs), "damaged_jobs": len(damaged)}
         return {"comparison": {**found, "text": "\n".join(lines) + "\n"}, "totals": totals}
     return service.answer(call)

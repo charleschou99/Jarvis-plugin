@@ -81,6 +81,7 @@ with open(os.path.join(sys.argv[1], "requests"), "rb") as requests:
 
 class ArchiveError(ValueError):
     """The archive cannot be written, or a replay did not complete."""
+    code = "evidence_not_verified"
 
 
 class Altered(ArchiveError):

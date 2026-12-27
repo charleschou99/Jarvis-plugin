@@ -18,7 +18,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from kit import engine, interpretations, outcomes  # noqa: E402
-from spec_support import specified  # noqa: E402
+from spec_support import approve_earlier, specified  # noqa: E402
+import evidence_support  # noqa: E402
+from test_plan import stated  # noqa: E402
 
 os.environ.pop("JARVIS_EXPOSURE_FILE", None)
 CUTOFF = "2025-01-31"
@@ -38,7 +40,8 @@ def days(start, count):
 
 def events(dates, word, before, after, note):
     return [{"date": day, "event_id": f"{word}-{index}", "cohort": "one" if index % 2 else "two",
-             "iv_before": before, "iv_after": after, "control_iv_change": "0", "note": note}
+             "iv_before": before, "iv_after": after, "control_iv_change": "0", "note": note,
+             "instrument": f"{word}-{index}", "event_type": "addition", "available_at": day + "T13:30:00Z"}
             for index, day in enumerate(dates)]
 
 
@@ -92,7 +95,7 @@ def dump(state):
 
 class Desk:
     def __init__(self, state):
-        self.state = Path(state)
+        self.state, self.ideas = Path(state), {}
 
     def do(self, action, **options):
         result = engine.operate(self.state, action, **options)
@@ -110,19 +113,28 @@ class Desk:
             raise AssertionError(f"{action} {options} was accepted")
         return result["output"]["error"]
 
-    def draft(self, idea="first", typed=None, **settings):
+    def draft(self, idea="first", typed=None, claim=None, tried=0, **settings):
         request = json.loads((ROOT / "examples/index-request.json").read_text(encoding="utf-8"))
         request.update(hypothesis=f"The {idea} idea in the holdout tests predicts a change.", round_trip_cost="0.10",
                        question=f"What does the {idea} idea in the holdout tests show?",
                        validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.1"})
         request.update(settings)
+        # An honest plan states the other ideas of this desk, and in ``tried`` the other data on which this one is trained. Without a specification nothing can be validated, so it claims to estimate.
+        earlier = self.ideas.setdefault(idea, len(self.ideas))
+        request = {"evidence_plan": stated(claim=claim or ("confirm" if typed else "estimate"), variability="0.50", expected_observations=30,
+                                           attempts_elsewhere={"count": earlier + tried, "note": "The earlier ideas and data of this desk."}), **request}
         if typed:
-            request = specified(request, typed)  # A result without a specification cannot be validated.
+            request = specified(request, typed)
         return self.do("framing", request=request, operation_id="draft-" + idea, topic="index-options")
 
-    def order(self, idea="first", **settings):
+    def order(self, idea="first", earlier=True, before_09=False, **settings):
+        """Approve and order. ``earlier`` puts the approval before the holdout days of ``known``. ``before_09`` makes it an older record."""
         draft = self.draft(idea, **settings)
         approved = self.do("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST")
+        if earlier:
+            approve_earlier(self.state, approved)
+        if before_09:
+            evidence_support.before_09(self.state, approved["run_id"])
         return self.do("order", parent=approved["run_id"])["run_id"]
 
     def split(self, name, cutoff=CUTOFF, column="date"):
@@ -132,7 +144,8 @@ class Desk:
         return self.do("study", parent=order, dataset_id=name, partition=partition, **others)
 
     def freeze(self, training):
-        return self.do("freeze-training", run=training["run_id"])
+        """The second decision of a person, with everything that has to be there before it."""
+        return self.do("freeze-training", run=training["run_id"], **evidence_support.ready(self.state, training["run_id"]))
 
     def opened(self, name, idea="first", cutoff=CUTOFF, column="date", **settings):
         """Everything up to the freeze. Returns the work order."""
@@ -197,15 +210,29 @@ class JournalCase(unittest.TestCase):
     def own_register(self):
         os.environ.pop("JARVIS_EXPOSURE_FILE", None)
 
+    def opening_refused(self, before):
+        """``before``, a dump, with nothing added but the one entry that every refused opening leaves. Returns that entry."""
+        after = dump(self.desk.state)
+        *earlier, refusal = after["journal.sqlite3:events"]
+        self.assertEqual({**after, "journal.sqlite3:events": earlier}, before)
+        self.assertEqual(refusal[3], "opening_refused")
+        return json.loads(refusal[4])
+
     def race(self, *commands, state=None):
-        """Start several Jarvis commands together. Returns [(exit code, output)]."""
+        """Start several Jarvis commands together. Returns [(exit code, output)]. An operation of the engine is given as (name, {options})."""
         go = self.root / "go"
         go.unlink(missing_ok=True)
         ready = [self.root / f"ready-{number}" for number in range(len(commands))]
         for path in ready:
             path.unlink(missing_ok=True)
         code = ("import sys,time;from pathlib import Path;import run;Path(sys.argv[1]).touch()\n"
-                "while not Path(sys.argv[2]).exists(): time.sleep(0.001)\nsys.exit(run.main(sys.argv[3:]))")
+                "while not Path(sys.argv[2]).exists(): time.sleep(0.001)\n"
+                "if sys.argv[7:8] != ['--engine']: sys.exit(run.main(sys.argv[3:]))\n"
+                "import json;from kit import engine\n"
+                "try: found = engine.operate(sys.argv[4], sys.argv[8], **json.loads(sys.argv[9]))\n"
+                "except (OSError, ValueError) as problem: found = {'status': 'failed', 'output': str(problem)}\n"
+                "print(json.dumps(found));sys.exit(found.get('status') == 'failed')")
+        commands = [("--engine", command[0], json.dumps(command[1])) if isinstance(command[-1], dict) else command for command in commands]
         started = [subprocess.Popen(
             [sys.executable, "-B", "-c", code, str(mark), str(go), "--state", str(where), "--trace", "off", *map(str, command)],
             cwd=ROOT, env=os.environ, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

@@ -13,8 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from holdout_fixtures import CUTOFF, ROOT, Desk, JournalCase, dump, known
+from test_plan import stated
 from daily import reflection, service
-from kit import attempts, authority, engine, interpretations, protocol, retrieval, views
+from kit import attempts, authority, engine, interpretations, protocol, retrieval, scope, views
 from kit.store import Journal, encode
 import review_http
 
@@ -55,6 +56,37 @@ def recount(state, run_id):
     for seq, _, _, source, record in rows:
         if seq in family:
             endings["declared" if source == "declared" else ended.get(seq, "open")] += (json.loads(record).get("count") or 1) if source == "declared" else 1
+    plans, jobs, content = {}, {}, {row[0]: row[2] for row in tables.get("journal.sqlite3:dataset_lineage", ())}
+    seen_ = {event[1] for event in tables["journal.sqlite3:attempt_events"] if event[3] == "ended" and json.loads(event[4])["result_seen"]}
+
+    def same(record):  # One design on one split of the same content is one try, however often it ran.
+        return record["design_sha256"], tuple(content.get(name, name) for name in record["datasets"]), (record["split"] or {}).get("training_through")
+    runs, finished = {row[0]: row for row in tables["journal.sqlite3:runs"]}, {}
+    for number, at, of, kind, _ in tables["journal.sqlite3:events"]:
+        if kind == "eval":
+            finished.setdefault(of, (number, at))
+
+    def decided(study):  # When a person approved the design of a study: the approval behind its order, or the one that this was carried from.
+        approval = runs[runs[runs[study][4]][4]]
+        return finished[(json.loads(approval[7]).get("carried") or {}).get("approval_id") or approval[0]]
+    for seq, identifier, _, source, text in sorted(rows):
+        if seq not in family:
+            continue
+        record = json.loads(text)
+        if source == "study":
+            number, at = decided(identifier)
+            others = [row for row in rows if row[0] in family and row[0] != seq]
+            before = {same(json.loads(row[4])) for row in others if row[3] == "study" and row[0] in seen_ and finished[row[1]][0] < number}
+            told = sum(json.loads(row[4]).get("count") or 1 for row in others if row[3] == "declared" and row[2] < at)
+            chosen = (record.get("plan") or {}).get("search") or {}
+            # The number of the chosen attempt stands for the tries up to it.
+            tried = sum(tries - (chosen["attempt"] if job == chosen.get("job_id") else 0) for job, tries in ((record.get("searched") or {}).get("before_approval") or {}).items())
+            # What a plan states has to cover what was on record when it was approved, so only the rest is new.
+            plans.setdefault(record["idea"]["profile_id"], [0]).append(max(0, (record.get("plan") or {}).get("attempts_elsewhere", 0) - len(before - {same(record)}) - told - tried))
+        for job, tries in ((record.get("searched") or {}).get("jobs") or {}).items():
+            jobs.setdefault(job, []).append(tries)
+    endings["declared"] += sum(map(max, plans.values()))
+    endings["in_research_jobs"] = sum(map(max, jobs.values()))
     return sum(endings.values()), {name: number for name, number in endings.items() if number}
 
 
@@ -239,6 +271,7 @@ class Family(AttemptCase):
         order = self.desk.order()
         self.desk.split("a")
         self.desk.study(order, "a")
+        self.desk.ideas.clear()  # Nobody knows yet that the two are one family, so the second plan states nothing.
         other = self.desk.order("second", universe="US-listed airlines", event_definition="Another event")
         self.desk.split("copy")
         run = self.desk.study(other, "copy")
@@ -249,6 +282,7 @@ class Family(AttemptCase):
         self.real("a", known("A"))
         self.real("b", known("B", SPRING, NEXT))
         first = self.desk.holdout("a")
+        self.desk.ideas.clear()  # Another subject: the second plan states nothing about the first.
         second = self.desk.holdout("b", "second", universe="US-listed airlines", event_definition="Another event")
         self.assertEqual(self.assess(second)["history"]["raw_attempts"], 2, "the control is one family already")
         return first, second
@@ -351,7 +385,7 @@ class Gaps(AttemptCase):
         self.share_register()
         run = self.desk.holdout("a")
         self.assertEqual(self.gaps(self.assess(run)), {})
-        Desk(self.root / "other").holdout("a")
+        Desk(self.root / "other").holdout("a", claim="estimate")  # A used holdout confirms nothing.
         self.assertEqual(self.gaps(self.assess(run)), {"looks_without_a_study": 2})
 
     def test_unrelated_looks_in_a_shared_register_are_not(self):
@@ -427,7 +461,7 @@ class Locked(AttemptCase):
     def test_a_holdout_that_is_not_shown_to_be_new_gives_hold(self):
         self.real("b", known("B"))  # Other names for events on the same days with the same numbers.
         self.desk.holdout("a")
-        found = self.assess(self.locked("b", "second"))
+        found = self.assess(self.desk.holdout("b", "second", claim="estimate", protocol=lock("b")))
         self.assertEqual(found["assessment"]["decision"], "HOLD")
         self.assertIn("not shown to be new", " ".join(found["assessment"]["reasons"]))
 
@@ -447,6 +481,7 @@ class Locked(AttemptCase):
                     if path.is_file():
                         (state / path.name).write_bytes(path.read_bytes())
                 before, self.desk = self.desk, Desk(state)
+                self.desk.ideas = {"first": 0}
                 self.share_register(f"copy-{size}")
                 run = self.locked("b", idea, accepted_gaps=[{"kind": "unregistered_studies", "count": size, "reason": "Run before the register."}])
                 if size == 1:
@@ -461,13 +496,14 @@ class Locked(AttemptCase):
         order = self.desk.order(typed=CUTOFF, protocol=lock("a"))
         self.desk.split("a")
         self.desk.study(order, "a")
-        changed = self.desk.order("second", typed=CUTOFF, protocol=lock("a", limits={"mean_excess_change": {"minimum": 0.01}}))
+        self.desk.ideas.update(second=0, third=1)  # The same design on the same data is one try, whatever its protocol says.
+        changed = self.desk.order("second", earlier=False, typed=CUTOFF, protocol=lock("a", limits={"mean_excess_change": {"minimum": 0.01}}))
         self.desk.freeze(self.desk.study(changed, "a"))
         run = self.desk.study(changed, "a", "holdout")
         self.hold(run, "changed after a result")
         change, = self.assess(run)["protocol"]["changed_after_results"]
         self.assertEqual([item["field"] for item in change["changes"]], ["limits"])
-        fresh = self.locked("b", "third", limits={"mean_excess_change": {"minimum": 0.01}})
+        fresh = self.desk.holdout("b", "third", earlier=False, protocol=lock("b", limits={"mean_excess_change": {"minimum": 0.01}}))
         found = self.assess(fresh)
         self.assertEqual((found["assessment"]["decision"], found["history"]["raw_attempts"]), ("limits met", 5))
         self.assertGreater(found["protocol"]["results_seen_before_the_lock"], 0)
@@ -528,11 +564,12 @@ class Unlocked(AttemptCase):
 
 
 def panel(number, good=True):
-    """Three training and three holdout days that no other number has, with their own names and amounts."""
+    """Three training and three holdout days that no other number has, with their own names and amounts. ``good`` is the holdout: the training is good
+    in any case, because a training result against the claim opens no holdout."""
     first, second = date(2024, 1, 8) + timedelta(days=7 * number), date(2025, 2, 3) + timedelta(days=7 * number)
-    change = 1.5 + number / 100 if good else -1.5 - number / 100
+    change = 1.5 + number / 100
     return known(f"W{number}", *([str(day + timedelta(days=step)) for step in range(3)] for day in (first, second)),
-                 iv_before=lambda row, day: str(20 + number), iv_after=lambda row, day: f"{20 + number + change + row / 1000:.4f}",
+                 iv_before=lambda row, day: str(20 + number), iv_after=lambda row, day: f"{20 + number + (change if good or row < 3 else -change) + row / 1000:.4f}",
                  control_iv_change=lambda row, day: f"0.0{number + 1}")
 
 
@@ -629,6 +666,7 @@ class Contradictions(AttemptCase):
     def test_a_refused_attempt_that_never_got_data_is_no_search(self):
         self.real("d0", panel(0))
         self.desk.refused("study", parent=self.desk.order("other", round_trip_cost="0.2"), dataset_id="d0")
+        self.desk.ideas["first"] = 0  # A refused try showed nobody a result.
         run = self.desk.holdout("d0")
         self.assertEqual(self.assess(run)["history"]["by_ending"]["refused"], 1)
         self.assertEqual(self.desk.validate(run), "validated")
@@ -722,6 +760,7 @@ class Related(AttemptCase):
     def two(self, **changes):
         self.real("d0", panel(0, False))
         self.real("d1", panel(1))
+        self.desk.ideas.update(first=0, second=0)  # To the person these are two subjects, and Jarvis only lists the other one.
         return self.desk.holdout("d0"), self.desk.holdout("d1", "second", **changes)
 
     def test_a_related_idea_is_listed_and_not_joined(self):
@@ -878,6 +917,388 @@ class Returns(AttemptCase):
         own["selected"] = self.run_["run_id"]
         with self.assertRaisesRegex(ValueError, "no return series"):
             self.assess(self.run_, returns=own)
+
+
+class Plans(AttemptCase):
+    """What an evidence plan says was tried elsewhere, and the tries of research jobs, count for the family."""
+
+    def setUp(self):
+        super().setUp()
+        self.real("a", known("A"))
+
+    def planned(self, count=0, search=None, **changes):
+        return stated(expected_observations=3, attempts_elsewhere={"count": count, "note": "As told."}, search=search, **changes)
+
+    def job(self, *formulas, study=None, limit=10):
+        """A research job with these formulas tried, the way the shared service records them."""
+        sys.path.append(str(ROOT / "tests"))
+        from lab_fixture import Stub
+        from lab.engine import Lab, Ledger
+        lab = Lab(self.desk.state, Stub(self.root))
+        self.number = getattr(self, "number", 0) + 1
+        if study:  # A search on a registered dataset names it in its first line.
+            job_id = f"{self.number:032x}"
+            ledger = Ledger(lab.folder / f"{900000 + self.number}-{job_id}")
+            ledger.append("start", job_id=job_id, study={"dataset_id": study}, inputs={"study": study}, max_attempts=limit)
+            for number, formula in enumerate(formulas, 1):
+                ledger.append("attempt", attempt=number, formula=formula)
+            return job_id
+        job, _, _ = lab.start(f"start-{self.number}", "Find a rule.", limit)
+        for number, formula in enumerate(formulas):
+            lab.propose(f"try-{self.number}-{number}", job.id, "A reason.", formula)
+        return job.id
+
+    def test_attempts_elsewhere_count_like_declared_ones(self):
+        run = self.desk.holdout("a", evidence_plan=self.planned(7))
+        found = self.assess(run)
+        self.assertEqual((found["history"]["raw_attempts"], found["history"]["by_ending"]["declared"], found["history"]["declared_and_not_verifiable"]), (9, 7, 7))
+        self.assertIn("7 of them are only declared", found["statement"])
+        self.assertEqual(found["attempts"][0]["plan"], {"attempts_elsewhere": 7, "search": None})
+        self.assertIn("attempts outside Jarvis were declared", self.desk.validate(run))
+        self.assertNotIn("in_research_jobs", found["history"]["by_ending"])
+
+    def test_a_plan_that_says_none_changes_nothing(self):
+        run = self.desk.holdout("a", evidence_plan=self.planned())
+        self.assertEqual(self.assess(run)["history"]["raw_attempts"], 2)
+        self.assertEqual(self.desk.validate(run), "validated")
+
+    def test_a_locked_budget_judges_what_a_plan_states(self):
+        for budget, decision in ((9, "limits met"), (8, "HOLD")):
+            with self.subTest(budget):
+                self.setUp()
+                run = self.desk.holdout("a", evidence_plan=self.planned(7), protocol=lock("a", trial_budget=budget))
+                self.assertEqual(self.assess(run)["assessment"]["decision"], decision)
+                self.assertEqual(self.desk.validate(run) == "validated", decision == "limits met")
+
+    def test_a_revision_states_the_whole_number_again(self):
+        first = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(5))
+        self.desk.split("a")
+        run = self.desk.study(first, "a")
+        idea, = self.assess(run)["family"]["ideas"]
+        for number, (count, total) in enumerate(((6, 8), (2, 9)), 1):  # A lower number later does not take back the higher one.
+            from kit import profiles
+            profiles.revise_profile(self.desk.state, idea, {"evidence_plan": self.planned(count)}, number, f"revise-{number}")
+            draft = self.desk.do("framing", profile=idea, operation_id=f"again-{number}")
+            approved = self.desk.do("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST")
+            again = self.desk.study(self.desk.do("order", parent=approved["run_id"])["run_id"], "a")
+            self.assertEqual(self.assess(again)["history"]["raw_attempts"], total)
+
+    def test_when_another_idea_was_tried_does_not_change_the_number(self):
+        """What came after the approval cannot be meant by the plan, whether it ran before or after the training of this idea."""
+        for between in (True, False):
+            with self.subTest(between=between):
+                self.setUp()
+                order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(3), protocol=lock("a", trial_budget=5))
+                self.desk.split("a")
+                other = self.desk.order("second", typed=CUTOFF, evidence_plan=self.planned(), validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.2"})
+                if between:
+                    self.desk.study(other, "a")
+                training = self.desk.study(order, "a")
+                if not between:
+                    self.desk.study(other, "a")
+                self.desk.freeze(training)
+                found = self.assess(self.desk.study(order, "a", "holdout"))
+                self.assertEqual((found["history"]["raw_attempts"], found["assessment"]["decision"]), (6, "HOLD"))
+
+    def test_work_that_was_declared_after_the_approval_adds_to_what_the_plan_states(self):
+        order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(3))
+        self.desk.split("a")
+        run = self.desk.study(order, "a")
+        idea, = self.assess(run)["family"]["ideas"]
+        attempts.declare(self.desk.state, idea, 2, "Ana", "Tried since.")
+        self.assertEqual(self.assess(run)["history"]["raw_attempts"], 6)
+        self.assertEqual(attempts.known(self.desk.state, run["run_id"])["tries"], 6)
+
+    def test_the_other_tries_of_the_named_job_are_counted_once(self):
+        """Four formulas, of which the second was chosen. The two later ones stand in the plan, and Jarvis has them on record."""
+        for budget, decision in ((6, "limits met"), (5, "HOLD")):
+            with self.subTest(budget):
+                self.setUp()
+                job = self.job("$iv_before", "$iv_after", "Rank($iv_before)", "Rank($iv_after)", study="a")
+                order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(2, {"job_id": job, "attempt": 2}), protocol=lock("a", trial_budget=budget))
+                self.desk.split("a")
+                training = self.desk.study(order, "a")
+                self.desk.freeze(training)
+                run = self.desk.study(order, "a", "holdout")
+                found = self.assess(run)
+                self.assertEqual((found["history"]["raw_attempts"], found["history"]["by_ending"]["declared"], found["assessment"]["decision"]), (6, 0, decision))
+                self.assertNotIn("only declared", found["statement"])
+                self.assertEqual(attempts.known(self.desk.state, run["run_id"])["tries"], 5)
+
+    def test_a_budget_that_the_next_study_breaks_is_said_before_it(self):
+        from kit import readiness
+        for budget, exceeded in ((3, False), (2, True)):
+            with self.subTest(budget):
+                self.setUp()
+                order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(1), protocol=lock("a", trial_budget=budget))
+                self.desk.split("a")
+                training = self.desk.study(order, "a")
+                found = readiness.check(self.desk.state, training["run_id"])
+                said = [item["statement"] for item in found["warnings"] if item["code"] == "not_countable"]
+                self.assertEqual(said, ["The locked protocol allows 2 attempts for this family, and this would be number 3."] if exceeded else [])
+                self.desk.freeze(training)
+                self.desk.study(order, "a", "holdout")
+                stands = readiness.confirmation(self.desk.state, order, "a")["blockers"]
+                said = [item["statement"] for item in stands if item["code"] == "not_countable"]
+                self.assertEqual(said, [f"The locked protocol allows {budget} attempts for this family, and this would be number 4."])
+
+    def test_every_try_of_the_named_job_counts(self):
+        job = self.job("Mean($close, 5)", "Std($close, 5)", "$close", "not a formula(")
+        run = self.desk.holdout("a", evidence_plan=self.planned(search={"job_id": job, "attempt": 1}))
+        found = self.assess(run)
+        self.assertEqual((found["history"]["raw_attempts"], found["history"]["by_ending"]["in_research_jobs"]), (5, 3))
+        self.assertIn("3 in research jobs", found["statement"])
+        self.assertIn("3 formulas were tried in research jobs", self.desk.validate(run))
+        known_ = attempts.known(self.desk.state, run["run_id"])
+        self.assertEqual((known_["unnamed_jobs"], known_["on_record"], known_["attempts"]), ([], 1, 5))  # The plan names the job, so its tries are stated.
+
+    def test_a_search_that_was_started_again_counts_with_the_first(self):
+        self.job("Mean($close, 5)", "Std($close, 5)")
+        job = self.job("$close", limit=1)
+        run = self.desk.holdout("a", evidence_plan=self.planned(1, search={"job_id": job, "attempt": 1}))
+        self.assertEqual(self.assess(run)["history"]["by_ending"]["in_research_jobs"], 3)
+
+    def test_the_tries_are_kept_when_the_job_is_gone_and_grow_when_it_goes_on(self):
+        job = self.job("Mean($close, 5)")
+        plan = self.planned(search={"job_id": job, "attempt": 1})
+        order = self.desk.opened("a", evidence_plan=plan)
+        from lab.engine import Lab
+        from lab_fixture import Stub
+        Lab(self.desk.state, Stub(self.root)).propose("more", job, "A reason.", "$close")
+        run = self.desk.study(order, "a", "holdout")
+        self.assertEqual(self.assess(run)["history"]["by_ending"]["in_research_jobs"], 2)
+        import shutil
+        shutil.rmtree(self.desk.state / "research")
+        self.assertEqual((self.assess(run)["history"]["by_ending"]["in_research_jobs"], self.gaps(self.assess(run))), (2, {}))
+
+    def test_a_job_that_cannot_be_counted_is_a_gap(self):
+        def absent():
+            return {"job_id": "f" * 32, "attempt": 1}
+
+        def no_such_attempt():
+            return {"job_id": self.job("$close"), "attempt": 2}
+
+        def damaged():
+            job = self.job("$close")
+            ledger, = (self.desk.state / "research").rglob("ledger.jsonl")
+            ledger.write_text(ledger.read_text(encoding="utf-8").replace("A reason", "A season"), encoding="utf-8")
+            return {"job_id": job, "attempt": 1}
+        for case in (absent, no_such_attempt, damaged):
+            with self.subTest(case.__name__):
+                self.setUp()
+                run = self.desk.holdout("a", evidence_plan=self.planned(search=case()))
+                self.assertEqual(self.gaps(self.assess(run)), {"searches_not_counted": 2})
+                self.assertFalse(attempts.known(self.desk.state, run["run_id"])["counted"])
+                self.assertIn("tries could not be counted", self.desk.validate(run))
+
+    def test_a_person_can_accept_a_job_that_is_gone(self):
+        gap = {"kind": "searches_not_counted", "count": 2, "reason": "The computer of the search was replaced."}
+        run = self.desk.holdout("a", evidence_plan=self.planned(search={"job_id": "f" * 32, "attempt": 1}), protocol=lock("a", accepted_gaps=[gap]))
+        self.assertEqual(self.desk.validate(run), "validated")
+
+    def test_a_job_on_the_same_dataset_counts_without_being_named(self):
+        self.job("$close")
+        own, _ = self.job("$x", "Mean($x, 3)", study="a"), self.job("$x", study="another")
+        run = self.desk.holdout("a", evidence_plan=self.planned(2))  # A plan has to cover what Jarvis has on record.
+        self.assertEqual(self.assess(run)["history"]["by_ending"]["in_research_jobs"], 2)
+        found = attempts.known(self.desk.state, run["run_id"])
+        self.assertEqual((found["attempts"], found["on_record"], found["in_research_jobs"], found["unnamed_jobs"], found["counted"]), (4, 3, 2, [own], True))
+
+    def test_naming_one_job_does_not_hide_another(self):
+        named, other = self.job("$x", "$y", study="a"), self.job("Mean($x, 3)", "$z", "$x", study="a")
+        run = self.desk.holdout("a", evidence_plan=self.planned(2, search={"job_id": named, "attempt": 1}))
+        found = attempts.known(self.desk.state, run["run_id"])
+        self.assertEqual((found["attempts"], found["on_record"], found["in_research_jobs"], found["unnamed_jobs"]), (7, 4, 5, [other]))
+
+    def test_a_job_on_the_same_data_under_another_id_counts(self):
+        """Also on a file that shares only some rows, whichever of the two Jarvis knew first."""
+        for name, rows in (("copy", known("A")), ("longer", known("A", holdout=("2025-02-03", "2025-02-04", "2025-02-05", "2025-06-02")))):
+            for first in ("a", name):
+                with self.subTest(name, first=first):
+                    self.setUp()
+                    self.real(name, rows)
+                    self.real("other", known("Z"))
+                    for dataset in dict.fromkeys((first, "a", name, "other")):
+                        self.desk.split(dataset)
+                    job, _ = self.job("$x", "$y", study=name), self.job("$x", study="other")
+                    order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned())
+                    found = attempts.known(self.desk.state, self.desk.study(order, "a")["run_id"])
+                    self.assertEqual((found["on_record"], found["unnamed_jobs"]), (3, [job]))
+
+    def test_known_answers_with_everything_or_says_that_it_cannot(self):
+        run = self.desk.holdout("a", evidence_plan=self.planned(4))
+        found = attempts.known(self.desk.state, run["run_id"])
+        self.assertEqual((found["attempts"], found["counted"], found["gaps"]), (6, True, []))
+        with patch.object(attempts.History, "closed_to", return_value=True):
+            found = attempts.known(self.desk.state, run["run_id"])
+            self.assertEqual((found["attempts"], found["counted"], found["statement"]), (None, False, attempts.CLOSED))
+        self.assertEqual(attempts.known(self.desk.state, "f" * 32)["attempts"], None)
+        self.forget()
+        self.assertEqual((attempts.known(self.desk.state, run["run_id"])["attempts"], attempts.known(self.desk.state, run["run_id"])["counted"]), (None, False))
+
+    def test_on_record_is_what_the_plan_may_have_left_out(self):
+        """The training run alone is 1. A repeat and a refused run show nothing new. Another design, whose result was seen, does."""
+        order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(4))
+        self.desk.split("a")
+        run = self.desk.study(order, "a")
+        self.desk.study(order, "a")
+        self.desk.refused("study", parent=order, dataset_id="a", partition="holdout")
+        self.assertEqual(attempts.known(self.desk.state, run["run_id"])["on_record"], 1)
+        other = self.desk.order("second", typed=CUTOFF, validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.2"})
+        self.desk.study(other, "a")
+        self.assertEqual(attempts.known(self.desk.state, run["run_id"])["on_record"], 2)
+        idea, _ = self.assess(run)["family"]["ideas"]
+        attempts.declare(self.desk.state, idea, 3, "Person", "Backtests elsewhere.")
+        found = attempts.known(self.desk.state, run["run_id"])
+        self.assertEqual((found["on_record"], found["attempts"]), (5, 11))
+        # Of a damaged record nobody can say that its result was not seen, so it counts too.
+        self.without_triggers(("UPDATE attempts SET record='{bad' WHERE id IN (SELECT id FROM runs WHERE status='failed')", ()))
+        self.assertEqual(attempts.known(self.desk.state, run["run_id"])["on_record"], 6)
+
+    def test_what_a_plan_states_covers_what_is_on_record(self):
+        """One earlier design is on record. A plan that states it adds nothing, a plan that states more adds the rest, and the statement says so."""
+        for count, total, declared in ((1, 4, 0), (3, 6, 2)):
+            with self.subTest(count):
+                self.setUp()
+                self.real("b", known("B", SPRING, NEXT))
+                self.desk.holdout("b")
+                self.desk.split("a")
+                run = self.desk.study(self.desk.order("second", typed=CUTOFF, evidence_plan=self.planned(count)), "a")
+                found = self.assess(run)
+                self.assertEqual((found["history"]["raw_attempts"], found["history"]["by_ending"]["declared"]), (total - 1, declared))
+                self.assertIn("1 attempt that an evidence plan states was taken to be on record already. If not, there were more.", found["statement"])
+                self.assertEqual("attempts outside Jarvis were declared" in " ".join(attempts.not_judged(self.desk.state, run["run_id"])), declared > 0)
+
+    def test_a_changed_number_is_noticed(self):
+        run = self.desk.holdout("a", evidence_plan=self.planned(4))
+        for wrong in ("-1", '"4"', "4.5", "null"):
+            with self.subTest(wrong):
+                self.without_triggers((f"UPDATE attempts SET record=json_set(record, '$.plan.attempts_elsewhere', json('{wrong}')) WHERE id=?", (run["run_id"],)))
+                self.assertEqual(self.gaps(attempts.assess(self.desk.state, run_id=run["run_id"])), {"unreadable_entries": 1})
+        for wrong in ('{"jobs": {"x": -3}}', '{"jobs": {"x": "3"}}', '{"jobs": [3]}', '"x"'):
+            with self.subTest(wrong):
+                self.without_triggers((f"UPDATE attempts SET record=json_set(record, '$.plan.attempts_elsewhere', 4, '$.searched', json('{wrong}')) WHERE id=?", (run["run_id"],)))
+                self.assertEqual(self.gaps(attempts.assess(self.desk.state, run_id=run["run_id"])), {"unreadable_entries": 1})
+
+
+class RecordedSeries(AttemptCase):
+    """A portfolio study records its returns, so the deflated Sharpe ratio needs no file. Its numbers stand in for the method here."""
+    SETTINGS = {"minimum_observations": 30, "minimum_lags": 1, "blocks": 4, "sensitivity_blocks": [6], "metric": "sharpe"}
+
+    def setUp(self):
+        super().setUp()
+        self.real("a", known("A"))
+        self.enterContext(patch.object(scope, "capabilities", lambda module: {"study_type": self.kind, "grades": ["confirmed"], "why": "Test."}))
+        self.kind = "event"
+        rule = lock("a", returns=self.SETTINGS, trial_budget=20)
+        self.desk.split("a")
+        self.tried = self.desk.study(self.desk.order(typed=CUTOFF, protocol=rule), "a")
+        order = self.desk.order("second", typed=CUTOFF, protocol=rule, validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.2"})
+        self.trained = self.desk.study(order, "a")
+        self.desk.freeze(self.trained)
+        self.run_ = self.desk.study(order, "a", "holdout")
+        self.kind = "portfolio"
+        self.without_triggers(("UPDATE attempts SET record=json_set(record, '$.parameters.trade_cost_column', 'cost', '$.parameters.periods_per_year', 52)", ()))
+        for seed, run in enumerate((self.tried, self.trained)):
+            self.record(run, self.series(seed))
+
+    def series(self, seed, first="2020-01-03", count=120):
+        import random
+        rng = random.Random(seed)
+        return [[str(date.fromisoformat(first) + timedelta(days=7 * week)), f"{rng.gauss(0.1, 1):.6f}"] for week in range(count)]
+
+    def record(self, run, series):
+        self.raw("UPDATE runs SET output=json_set(output, '$.return_series', json(?)) WHERE id=?", (json.dumps(series), run["run_id"]))
+
+    def diagnostics(self, **options):
+        return attempts.assess(self.desk.state, run_id=self.run_["run_id"], **options)
+
+    def test_the_recorded_series_are_used(self):
+        found = self.diagnostics()
+        sharpe = found["diagnostics"]["deflated_sharpe"]
+        self.assertEqual((sharpe["status"], sharpe["observations"], sharpe["raw_trial_count"]["trials"]), ("ok", 120, 3), sharpe)
+        values = [float(value) for _, value in self.series(1)]
+        mean = sum(values) / 120
+        self.assertAlmostEqual(sharpe["sharpe_per_period"], mean / (sum((value - mean) ** 2 for value in values) / 119) ** 0.5, places=12)
+        self.assertEqual(sharpe["annualised_sharpe"]["periods_per_year"], 52)
+        self.assertEqual(found["return_series_of"], sorted((self.tried["run_id"], self.trained["run_id"])))
+        self.assertIn("Jarvis recorded", found["returns_note"])
+        self.assertEqual(found["diagnostics"]["effective_trials"]["trials_with_returns"], 2)
+
+    def test_every_other_attempt_still_counts(self):
+        idea, = {item["idea"]["profile_id"] for item in self.diagnostics()["attempts"] if item["attempt_id"] == self.run_["run_id"]}
+        before = self.diagnostics()["diagnostics"]["deflated_sharpe"]["raw_trial_count"]
+        attempts.declare(self.desk.state, idea, 30, "Person", "Backtests elsewhere.")
+        found = self.diagnostics()["diagnostics"]
+        self.assertEqual(found["deflated_sharpe"]["raw_trial_count"]["trials"], 33)
+        self.assertGreater(found["deflated_sharpe"]["raw_trial_count"]["expected_maximum_sharpe"], before["expected_maximum_sharpe"])
+        self.assertEqual(found["probability_of_overfitting"]["status"], "insufficient")
+
+    def test_formulas_tried_in_a_research_job_have_no_series_here(self):
+        """Without them every configuration that was tried has a series. The holdout is none of its own."""
+        self.assertEqual(self.diagnostics()["diagnostics"]["probability_of_overfitting"]["status"], "ok")
+        self.without_triggers(("UPDATE attempts SET record=json_set(record, '$.searched', json(?)) WHERE id=?", (json.dumps({"jobs": {"f" * 32: 5}}), self.run_["run_id"])))
+        found = self.diagnostics()["diagnostics"]
+        self.assertEqual(found["deflated_sharpe"]["raw_trial_count"]["trials"], 8)
+        self.assertEqual(found["probability_of_overfitting"]["status"], "insufficient")
+
+    def test_an_attempt_on_other_dates_is_not_compared(self):
+        self.record(self.tried, self.series(0, "2021-01-01"))
+        found = self.diagnostics()
+        self.assertEqual(found["return_series_of"], [self.trained["run_id"]])
+        self.assertEqual(found["diagnostics"]["deflated_sharpe"]["status"], "insufficient")
+
+    def test_a_series_that_cannot_be_read_is_no_series(self):
+        good = self.series(1)
+        for wrong in ([], None, "x", [["2020-01-03"]], [["2020-01-03", "nan"], ["2020-01-10", "1"]], [["2020-01-03", "many"]], good[::-1], [good[0], *good], [[3, "1"], [4, "2"]]):
+            self.record(self.trained, wrong)
+            with self.subTest(str(wrong)[:40]):
+                found = self.diagnostics()
+                self.assertNotIn("return_series_of", found)
+                self.assertEqual(found["diagnostics"]["deflated_sharpe"]["status"], "insufficient")
+
+    def test_no_file_replaces_what_jarvis_recorded(self):
+        with self.assertRaisesRegex(ValueError, "without a file"):
+            self.diagnostics(returns={"measure": Returns.MEASURE, "frequency": "daily", "selected": self.trained["run_id"], "series": {self.trained["run_id"]: self.series(3)}})
+
+    def test_a_series_before_costs_or_of_correlations_is_no_return(self):
+        self.kind = "prediction"
+        self.assertEqual(self.diagnostics()["diagnostics"]["deflated_sharpe"]["status"], "inapplicable")
+        self.kind = "portfolio"
+        self.without_triggers(("UPDATE attempts SET record=json_remove(record, '$.parameters.trade_cost_column')", ()))
+        found = self.diagnostics()["diagnostics"]["deflated_sharpe"]
+        self.assertEqual((found["status"], found["reason"]), ("inapplicable", "The returns are not stated to be net of costs."))
+
+
+class Confirmations(AttemptCase):
+    """A confirmation is the same frozen design on rows of a dataset of its own. Its record is written here the way the gate will write it."""
+
+    def confirmed(self, historical):
+        self.real("a", known("A"))
+        self.real("b", known("B", SPRING, NEXT))
+        order = self.desk.opened("a")
+        self.first = self.desk.study(order, "a", "holdout") if historical else None
+        self.desk.split("b")
+        run = self.desk.study(order, "b", "training")
+        self.without_triggers(("UPDATE attempts SET record=json_set(record, '$.partition', 'confirmation') WHERE id=?", (run["run_id"],)))
+        return run
+
+    def problems(self, run):
+        return attempts.assess(self.desk.state, run_id=run["run_id"])["protocol"].get("search")
+
+    def test_it_is_a_holdout_and_its_own_training_is_no_other_pick(self):
+        for historical in (True, False):
+            with self.subTest(historical=historical):
+                self.setUp()
+                run = self.confirmed(historical)
+                self.assertEqual(self.problems(run), [])
+                history = attempts.History(self.desk.state)
+                self.assertEqual(len(history.holdouts), 1 + historical)
+
+    def test_a_historical_holdout_that_missed_speaks_against_it(self):
+        run = self.confirmed(True)
+        self.raw("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '-1') WHERE id=?", (self.first["run_id"],))
+        self.assertEqual([item["kind"] for item in self.problems(run)], ["contradicted"])
 
 
 class Surface(AttemptCase):

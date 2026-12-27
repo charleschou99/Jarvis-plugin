@@ -51,6 +51,7 @@ BADGE_TEXT = {
     "synthetic": "SYNTHETIC",
     "training": "TRAINING",
     "holdout": "HOLDOUT",
+    "confirmation": "CONFIRMATION",
     "real": "AUTHORIZED REAL",
 }
 PROBES = (
@@ -283,6 +284,7 @@ def holdout_manifest(directory):
         {
             "date": date, "event_id": f"h{index}", "cohort": "c" + str(index % 2),
             "iv_before": "20", "iv_after": "20.80", "control_iv_change": control,
+            "instrument": f"SYN-{index}", "event_type": "addition", "available_at": date + "T13:30:00Z",
         }
         for index, (date, control) in enumerate(zip(dates, controls))
     ]
@@ -332,7 +334,7 @@ def seed_payloads(work):
     previous = os.environ.get("JARVIS_DATASETS_FILE")
     os.environ.pop("JARVIS_DATASETS_FILE", None)
     from daily.memory import remember
-    from kit import approval, datasets, engine, interpretations, outcomes, profiles
+    from kit import approval, datasets, engine, interpretations, outcomes, profiles, readiness
     from kit.store import Journal
     from kit import views
 
@@ -370,12 +372,18 @@ def seed_payloads(work):
         os.environ.pop("JARVIS_DATASETS_FILE", None)
         hold_state = work / "holdout"
         holdout_manifest(hold_state / "panels")
-        profile, order = approve(engine, approval, profiles, hold_state, "holdout-idea", request)
+        plan = {"study_type": "event", "claim": "estimate", "expected_effect": "0.5", "effect_basis": "A guess for this check.", "variability": "0.2",
+                "variability_basis": "A guess for this check.", "expected_observations": 3, "earlier_looks": [],
+                "attempts_elsewhere": {"count": 0, "note": "Nothing else was tried."}, "search": None}
+        profile, order = approve(engine, approval, profiles, hold_state, "holdout-idea", {**request, "evidence_plan": plan})
         operate(engine, hold_state, "split-dataset", dataset_id="panel-train-hold", training_through="2025-01-03")
         trained = operate(
             engine, hold_state, "study", parent=order["run_id"], dataset_id="panel-train-hold", partition="training",
         )
-        operate(engine, hold_state, "freeze-training", run=trained["run_id"])
+        readiness.attach_log(hold_state, trained["run_id"], nothing_to_add=True, person=REVIEWER)
+        found = readiness.check(hold_state, trained["run_id"])
+        operate(engine, hold_state, "freeze-training", run=trained["run_id"], readiness_sha256=found["readiness_sha256"], person=REVIEWER,
+                accepted_warnings=readiness.warning_codes(found["warnings"]))
         operate(
             engine, hold_state, "study", parent=order["run_id"], dataset_id="panel-train-hold", partition="holdout",
         )

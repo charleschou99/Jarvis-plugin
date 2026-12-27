@@ -34,7 +34,7 @@ class WholePathTests(FundCase):
     def test_a_researcher_with_every_permission_gets_from_idea_to_holdout(self):
         order, training = self.trained()
         self.assertEqual(training["status"], "ok")
-        self.signed("freeze-training", training["run_id"])
+        self.signed(self.opening(training))
         holdout = self.signed(*self.study(order, partition="holdout"))
         self.assertEqual(holdout["output"]["exposure"]["holdout_freshness"], "fresh")
         self.assertEqual({item["run_id"] for item in self.findings()}, {training["run_id"], holdout["run_id"]})
@@ -45,11 +45,12 @@ class WholePathTests(FundCase):
                       db.execute("SELECT action, input, output FROM runs")]
         self.assertEqual({given["host_identity"]["principal"] for _, given, _ in stored}, {ANA})
         self.assertEqual([output["reviewer"] for action, _, output in stored if action == "approve"], [ANA])
+        self.assertEqual((holdout["output"].get("training_run_id"), self.ok("show", holdout["run_id"])["opening"]["person"]), (training["run_id"], ANA))
         self.assertEqual(self.ok("show", next(iter(self.runs()))[0])["run_id"], training["run_id"])
 
     def test_the_order_is_permission_then_exposure_then_rows(self):
         order, training = self.trained()
-        self.signed("freeze-training", training["run_id"])
+        self.signed(self.opening(training))
         seen, looks = [], self.looks()
         signed, compare, rows = gate.Operation.signed, datasets.compare, datasets.partition_rows
 
@@ -68,7 +69,7 @@ class WholePathTests(FundCase):
 
     def test_a_refused_holdout_records_no_look_and_reads_no_row(self):
         order, training = self.trained()
-        self.signed("freeze-training", training["run_id"])
+        self.signed(self.opening(training))
         looks, count = self.looks(), len(self.runs())
         with patch.object(datasets, "_partition_rows", side_effect=AssertionError("rows were read")):
             self.no("authorisation_required", *self.study(order, partition="holdout"))
@@ -373,33 +374,69 @@ class HoldoutTests(FundCase):
                 return db.execute("SELECT count(*) FROM dataset_freezes").fetchone()[0], db.execute(
                     "SELECT count(*) FROM dataset_partitions").fetchone()[0]
         order, training = self.trained()
-        before = opened()
-        wanted = self.wanted(self.no("authorisation_required", "freeze-training", training["run_id"]))
+        before, freeze = opened(), self.opening(training)
+        wanted = self.wanted(self.no("authorisation_required", freeze))
         self.decide(wanted, decision="decline")
-        self.no("declined", "freeze-training", training["run_id"])
+        self.no("declined", freeze)
         self.assertEqual(opened(), before)
         self.decide(wanted, issued=stamp())
-        self.ok("freeze-training", training["run_id"])
+        self.ok(freeze)
         self.assertEqual(opened(), (1, before[1] + 1))
 
     def test_a_holdout_needs_the_shared_register(self):
         order, training = self.trained()
-        freeze = "freeze-training", training["run_id"]
+        freeze = self.opening(training)
         shared = os.environ["JARVIS_EXPOSURE_FILE"]
         for value in ("", "relative.sqlite3", str(self.root / "register/other.sqlite3")):
             with self.subTest(value), patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": value}):
-                self.no("register_missing", *freeze)
+                self.no("register_missing", freeze)
         self.assertFalse((self.root / "register/other.sqlite3").exists())
-        self.signed(*freeze)
+        self.signed(freeze)
         self.assertEqual(os.environ["JARVIS_EXPOSURE_FILE"], shared)
         with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": ""}):
             self.decide(self.wanted(self.no("authorisation_required", *self.study(order, partition="holdout"))))
             self.no("register_missing", *self.study(order, partition="holdout"))
         self.assertEqual(self.signed(*self.study(order, partition="holdout"))["status"], "ok")
 
+    def test_later_data_needs_both_signatures_for_exactly_this_study(self):
+        order, training = self.trained()
+        self.signed(self.opening(training))
+        self.signed(*self.study(order, partition="holdout"))
+        self.register("later", known("CCC", (), [f"2025-03-{day:02}" for day in range(3, 29)]), OPEN_DATA, "internal", evidence="operator_registered")
+        asked = {"parent": order, "dataset_id": "later", "partition": "confirmation"}
+        other = self.order("second", earlier=1)  # A person signs for one frozen design. Without one there is nothing to sign.
+        self.assertIsNotNone(gate._study_subject(self.state, gate._wanted(asked)))
+        self.assertIsNone(gate._study_subject(self.state, gate._wanted({**asked, "parent": other})))
+
+        def confirm():
+            return gate.run(self.state, "cli:study", lambda: engine.operate(self.state, "study", session=gate.current(), **asked), study=asked)
+
+        def missing():
+            with self.assertRaises(authority.Denied) as caught:
+                confirm()
+            return self.wanted(str(caught.exception))
+        looks, first = self.looks(), missing()
+        self.decide(first)
+        second = missing()
+        self.assertEqual((first[0], second[0], first[2]), ("run_study", "expose_holdout", second[2]))
+        self.decide(second)
+        self.assertEqual(self.looks(), looks)
+        with patch.object(gate, "release_holdout", side_effect=AssertionError("asked")):
+            self.assertIn("asked", str(self.attempt(confirm)))
+        # Another file under the same name is another study.
+        self.register("later", known("DDD", (), [f"2025-03-{day:02}" for day in range(3, 29)]), OPEN_DATA, "internal", evidence="operator_registered")
+        self.assertNotEqual(missing()[2], first[2])
+
+    @staticmethod
+    def attempt(call):
+        try:
+            return call()
+        except (AssertionError, ValueError) as refused:
+            return refused
+
     def test_a_training_decision_does_not_open_a_holdout(self):
         order, training = self.trained()
-        self.signed("freeze-training", training["run_id"])
+        self.signed(self.opening(training))
         run_study = self.wanted(self.no("authorisation_required", *self.study(order, partition="holdout")))
         self.decide(run_study)
         expose = self.wanted(self.no("authorisation_required", *self.study(order, partition="holdout")))

@@ -12,6 +12,8 @@ def paired_event_change(method):
         benchmark_field = "Benchmark change column or fixed-zero rule to be specified"
     elif benchmark["kind"] == "zero":
         benchmark_field = "0 for every pair (fixed zero)"
+    elif benchmark["kind"] != "matched_control":
+        benchmark_field = "Benchmark change column or fixed-zero rule to be specified"
     else:
         benchmark_field = f"{benchmark['name']} change from the {benchmark['column']} column"
     return {
@@ -128,6 +130,8 @@ def benchmark_text(rule):
             return f"Control {rule['control']}, treatment {rule['treatment']} from the {rule['column']} column"
         if rule.get("kind") == "matched_control":
             return f"Matched control {rule['name']} from the {rule['column']} column"
+        if rule.get("kind") == "column":
+            return f"Benchmark return of each period from the {rule['column']} column"
         if rule.get("kind") == "zero":
             return "Fixed zero"
         if rule.get("kind") == "custom":

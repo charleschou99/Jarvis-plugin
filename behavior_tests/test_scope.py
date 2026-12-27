@@ -488,5 +488,80 @@ class Wording(ScopeCase):
                         self.refused(lambda: self.ask(topic, question, f"{len(name)}-{number}"))
 
 
+EQUITY_TOPIC, RETURN, EVENT = scope.TOPIC_ASSETS["equity-events"], "Monthly return after costs", "Five-day abnormal return"
+# What trades and what is measured decide. Universe, population, topic, stated market, and whether it is taken.
+TRADED = (
+    ("US-listed crude oil producers", "", EQUITY_TOPIC, None, True), ("Shares of crude oil shippers", "", EQUITY_TOPIC, ["equities"], True),
+    ("Listed software sellers holding bitcoin", "", EQUITY_TOPIC, None, True), ("Listed landlords without corporate bonds", "", EQUITY_TOPIC, None, True),
+    ("Publicly traded exporters in years of large currency moves", "", EQUITY_TOPIC, None, True), ("US-listed airlines", "Crude oil shock days", EQUITY_TOPIC, None, True),
+    ("S&P 500 companies ranked by their credit spreads", "", EQUITY_TOPIC, None, True), ("Crude oil futures", "Contracts whose price follows airline stocks", ("commodities",), None, True),
+    ("Orange juice futures", "", ("commodities",), None, True), ("Options on US-listed airlines", "Airlines with large crude oil bills", ("listed-options",), None, True),
+    ("Crude oil futures", "", ("equities", "commodities"), ["equities"], False), ("US-listed airlines", "Front-month crude oil futures", EQUITY_TOPIC, None, False),
+    ("US-listed banks", "Treasury bonds held by them", EQUITY_TOPIC, None, False), ("Contracts that are crude oil futures", "", EQUITY_TOPIC, ["equities"], False),
+    ("Bitcoin and ether, ranked by their correlation with US stocks", "", EQUITY_TOPIC, ["equities"], False), ("G10 currencies, weighted by equities volatility", "", EQUITY_TOPIC, None, False),
+    ("Listed commodity futures", "", EQUITY_TOPIC, None, False), ("Shares of US airlines", "", ("commodities",), ["commodities"], False),
+    ("Banks sorted by the government bonds they own", "", ("rates",), None, False), ("Airlines that do not hedge crude oil", "", ("commodities",), None, False),
+)
+# Changes to a study of the monthly return of US-listed retailers, and whether it is taken.
+OUTCOMES = (
+    ({"question": "Do retailers whose websites gain visitors beat those that lose visitors?"}, True), ({"question": "Rank them by wait times and hold the shortest."}, True),
+    ({"question": "Does the infection rate foretell share prices of retailers?"}, True), ({"hypothesis": "The first by children per shop return more."}, True),
+    ({"hypothesis": "The market learns slowly of visitors, so returns drift."}, True), ({"test": "Regress returns on the count of visitors."}, True),
+    ({"metric": "Rank correlation of page views with next-month return"}, True), ({"metric": "Return of the top third by accident rate minus the bottom third"}, True),
+    ({"specification": {"mechanism": {"kind": "statement", "text": "Students buy first and tell others."}}}, True),
+    ({"specification": {"assumptions": {"kind": "list", "items": ["Patients are counted the same way each year."]}}, "question": "Do clinic shares with more patients earn higher returns?"}, True),
+    ({"specification": {"assumptions": {"kind": "list", "items": ["Patients keep to the diet."]}}}, False),
+    ({"specification": {"mechanism": {"kind": "statement", "text": "The diet lowers the blood pressure of patients."}}}, False),
+    ({"question": "Do higher share prices raise the blood pressure of traders?"}, False), ({"question": "Do stock returns predict test scores?"}, False),
+    ({"question": "Do retailers' visitors stay longer when music plays?"}, False), ({"question": "Do patients return to work sooner after surgery?"}, False),
+    ({"question": "Do wounds dressed by nurses heal faster?"}, False), ({"question": "Do students own more stocks after a course?"}, False),
+    ({"hypothesis": "Pupils in small classes read faster."}, False), ({"test": "Compare the mean cholesterol of both groups."}, False),
+    ({"metric": "Rank correlation of the monthly return with exam results"}, False), ({"metric": "Rank correlation of returns with voters' trust"}, False),
+    ({"universe": "Patients of US-listed hospital operators"}, False), ({"population": "Pupils sorted by age"}, False),
+    ({"specification": {"falsifier": {"kind": "statement", "text": "The heart rate of the runners does not fall."}}}, False),
+)
+
+
+class Structure(unittest.TestCase):
+    """The signal, the reason and the way of choosing never decide whether a study is finance. The outcome and what trades do."""
+    def taken(self, research, assets=tuple(scope.ASSET_CLASSES)):
+        try:
+            scope.check(research, assets)
+        except scope.ScopeError:
+            return False
+        return True
+
+    def test_the_market_is_what_trades_and_not_how_it_was_chosen(self):
+        for universe, population, assets, market, expected in TRADED:
+            with self.subTest(universe, population=population, market=market):
+                research = {"question": "Do the first win?", "universe": universe, "population": population, "metric": EVENT, **({"market": market} if market else {})}
+                self.assertEqual(self.taken(research, assets), expected)
+
+    def test_the_outcome_has_to_be_of_a_market_and_the_signal_need_not(self):
+        for changes, expected in OUTCOMES:
+            with self.subTest(changes):
+                self.assertEqual(self.taken({"question": "Does it pay?", "universe": "US-listed retailers", "metric": RETURN, **changes}), expected)
+
+    def test_a_score_column_may_hold_anything_and_an_outcome_column_may_not(self):
+        method = read(ROOT / "recipes/prediction_rank.json")
+        for role, column, expected in (("score", "patients_in_trials", True), ("score", "latency_ms", True), ("outcome_column", "test_score", False), ("outcome_column", "sleep_hours", False)):
+            with self.subTest(role, column=column):
+                old = "score" if role == "score" else method[role]
+                changed = {**method, role: {"kind": "column", "column": column} if role == "score" else column, "required_inputs": [column if name == old else name for name in method["required_inputs"]]}
+                self.assertEqual(self.taken({"question": "Does it pay?", "universe": "US-listed retailers", "metric": method["measure"], "unit": "rank correlation", "analysis_method": changed}), expected)
+
+    def test_a_topic_reads_its_market_from_what_trades(self):
+        for about, market in (("Shares of parent companies after a spin-off", ["equities"]), ("Do bank shares drift after stress tests?", ["equities"]), ("Airline shares after fuel shocks", ["equities"]),
+                              ("US-listed airlines that hedge crude oil", ["equities"]), ("Listed schools ranked by students", ["equities"]), ("Copper futures and gold futures", ["commodities"]),
+                              ("Who shares a desk with whom", None), ("Vote shares of parties", None), ("Market shares of phone makers", None), ("Stocks of goods in warehouses", None),
+                              ("Listed buildings in London", None), ("Do stock returns change how long traders sleep?", None), ("Do patients of listed hospitals recover?", None)):
+            with self.subTest(about):
+                try:
+                    found = scope.declare("Topic", about)
+                except scope.ScopeError:
+                    found = None
+                self.assertEqual(found, market)
+
+
 if __name__ == "__main__":
     unittest.main()

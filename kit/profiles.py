@@ -11,15 +11,17 @@ import sqlite3
 import tempfile
 import uuid
 
-from . import calculations, design as designs, protocol, scope as finance, specification
-from .store import MALFORMED, cause, digest, encode, read
+from . import calculations, design as designs, plan, protocol, scope as finance, specification
+from .store import MALFORMED, cause, coded, digest, encode, read
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILT_INS = ("index-options", "equity-events", "software-ab", "general")
 TEXT_FIELDS = ("question", "hypothesis", "universe", "population", "window", "metric", "test",
                "risk", "deliverable", "unit", "pnl_currency", "benchmark_description")
 LIST_FIELDS = ("open_questions", "implementation_requirements", "clarifications")
-EVIDENCE_FIELDS = ("event_definition", "round_trip_cost", "validation_criteria", "market", "specification", "protocol")
+EVIDENCE_FIELDS = ("event_definition", "round_trip_cost", "validation_criteria", "market", "specification", "protocol", "evidence_plan")
+NO_PLAN = ("This brief has no evidence plan. It can be approved and trained, and its holdout stays shut: add evidence_plan before the "
+           "approval. Adding it later changes the design and needs a new approval.")
 FIELDS = {*TEXT_FIELDS, *LIST_FIELDS, *EVIDENCE_FIELDS, "benchmark", "analysis_method"}
 NEEDS_IMPLEMENTATION = "Analysis method needs implementation."
 IMPLEMENTATION_CHANGED = ("The analysis method no longer matches its installed implementation. "
@@ -28,13 +30,13 @@ IMPLEMENTATION_CHANGED = ("The analysis method no longer matches its installed i
 
 def identifier(value):
     if not isinstance(value, str) or len(value) > 64 or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", value):
-        raise ValueError("Use an ID of up to 64 lowercase letters, digits, and hyphen-separated words.")
+        raise coded("request_invalid", "Use an ID of up to 64 lowercase letters, digits, and hyphen-separated words.")
     return value
 
 
 def operation(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 128:
-        raise ValueError("Supply an operation ID of 1 to 128 characters and reuse it on retries.")
+        raise coded("request_invalid", "Supply an operation ID of 1 to 128 characters and reuse it on retries.")
     return value
 
 
@@ -45,29 +47,31 @@ def blank(value):
 
 def settings(value):
     if not isinstance(value, dict) or value.keys() - FIELDS:
-        raise ValueError("Unknown research profile settings.")
+        raise coded("settings_invalid", "Unknown research profile settings.")
     for key, item in value.items():
         if key == "event_definition" and not isinstance(item, str):
-            raise ValueError("Supply text for event_definition.")
+            raise coded("settings_invalid", "Supply text for event_definition.")
         if key == "round_trip_cost" and item is not None:
             if not _decimal(item) or Decimal(item) < 0:
-                raise ValueError("Specify a nonnegative round-trip cost in study units as decimal text.")
+                raise coded("settings_invalid", "Specify a nonnegative round-trip cost in study units as decimal text.")
         if key == "validation_criteria" and item is not None:
             if (not isinstance(item, dict) or set(item) != {"min_sample_size", "mean_excess_above"}
                     or type(item["min_sample_size"]) is not int or item["min_sample_size"] < 1
                     or not _decimal(item["mean_excess_above"])):
-                raise ValueError("Predefine a positive minimum sample size and a decimal mean excess threshold.")
+                raise coded("settings_invalid", "Predefine min_sample_size as a whole number of at least 1, without quotation marks, and mean_excess_above as a decimal number written as text, such as \"0.5\".")
         if key == "specification" and not blank(item):
             specification.validate(item)
         if key == "protocol" and not blank(item):
             protocol.validate(item)
+        if key == "evidence_plan" and not blank(item):
+            plan.validate(item)
         if key in TEXT_FIELDS and not isinstance(item, str):
-            raise ValueError(f"Supply text for {key}.")
+            raise coded("settings_invalid", f"Supply text for {key}.")
         if (key in LIST_FIELDS or key == "market" and item is not None) and (not isinstance(item, list) or
                                    any(not isinstance(text, str) or not text.strip() for text in item)):
-            raise ValueError(f"Supply a list of nonblank text for {key}.")
+            raise coded("settings_invalid", f"Supply a list of nonblank text for {key}.")
         if key in ("benchmark", "analysis_method") and item is not None and not isinstance(item, dict):
-            raise ValueError(f"Supply an object or null for {key}.")
+            raise coded("settings_invalid", f"Supply an object or null for {key}.")
     encode(value)
     return deepcopy(value)
 
@@ -78,7 +82,7 @@ def _decimal(value):
 
 def rule_list(value):
     if not isinstance(value, list) or any(not isinstance(text, str) or not text.strip() for text in value):
-        raise ValueError("Supply the topic rules as a list of nonblank text.")
+        raise coded("settings_invalid", "Supply the topic rules as a list of nonblank text.")
     return list(value)
 
 
@@ -106,7 +110,7 @@ def publish(path, value):
                 os.rename(staged, path)
         except FileExistsError:
             if read(path) != value:
-                raise ValueError("A different record already exists. Reload before retrying.") from None
+                raise coded("record_exists", "A different record already exists. Reload before retrying.") from None
 
 
 @contextmanager
@@ -118,8 +122,8 @@ def framing_lock(state):
         try:
             db.execute("BEGIN IMMEDIATE")
         except sqlite3.OperationalError:
-            raise ValueError("Another framing request is still running in this state directory. "
-                             "Retry with the same operation ID.") from None
+            raise coded("journal_busy", "Another framing request is still running in this state directory. "
+                                        "Retry with the same operation ID.") from None
         yield
         db.commit()
     finally:
@@ -129,7 +133,7 @@ def framing_lock(state):
 def legacy_context(path):
     value = read(path)
     if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object in {Path(path).name}.")
+        raise coded("file_invalid", f"Expected a JSON object in {Path(path).name}.")
     if isinstance(value.get("recipe"), str):
         value["recipe"] = read(Path(path).parent / value["recipe"])
     return value
@@ -145,7 +149,7 @@ def context_topic_id(context):
 
 def discovery_selection(run_id, candidate, inputs, output):
     if candidate not in output["candidates"]:
-        raise ValueError("This discovery run did not produce that candidate.")
+        raise coded("step_missing", "This discovery run did not produce that candidate.")
     context = inputs.get("profile_snapshot") or inputs["desk"]
     return context_topic_id(context), {
         "discovery_run": run_id, "candidate": candidate,
@@ -171,12 +175,12 @@ def saved_topic(topic_id, value):
     """Check a topic file and fill in its optional rules and defaults."""
     if value.get("schema_version") != 2:
         if not isinstance(value.get("desk"), str) or not value["desk"].strip():
-            raise ValueError("The topic file needs schema_version 2 with a name and scope.")
+            raise coded("topic_invalid", "The topic file needs schema_version 2 with a name and scope.")
         return topic_from_legacy(topic_id, value)
     if value.get("topic_id") != topic_id:
-        raise ValueError("The topic file's topic_id differs from its file name.")
+        raise coded("topic_invalid", "The topic file's topic_id differs from its file name.")
     if not all(isinstance(value.get(key), str) and value[key].strip() for key in ("name", "scope")):
-        raise ValueError("The topic file needs a name and scope.")
+        raise coded("topic_invalid", "The topic file needs a name and scope.")
     if "market" in value:
         value = {**value, "market": finance.asset_classes(value["market"])}
     return {**value, "rules": rule_list(value.get("rules", [])), "defaults": settings(value.get("defaults", {}))}
@@ -196,7 +200,7 @@ def get_topic(state, topic_id):
         return topic
     if topic_id in BUILT_INS:
         return topic_from_legacy(topic_id, legacy_context(ROOT / "profiles" / f"{topic_id}.json"))
-    raise ValueError("Unknown topic ID. List the available topics first.")
+    raise coded("topic_unknown", "Unknown topic ID. List the available topics first.")
 
 
 def list_topics(state):
@@ -233,19 +237,21 @@ def create_topic(state, topic_id, name, scope, rules=None, defaults=None, market
     """Save a custom topic with its market. Repeating an older topic with ``market`` declares it."""
     identifier(topic_id)
     if topic_id in BUILT_INS:
-        raise ValueError("Choose an ID distinct from the built-in topics.")
+        raise coded("topic_invalid", "Choose an ID distinct from the built-in topics.")
     if not all(isinstance(text, str) and text.strip() for text in (name, scope)):
-        raise ValueError("Supply a topic name and scope.")
+        raise coded("topic_invalid", "Supply a topic name and scope.")
     rules = rule_list(rules or [])
     defaults = settings(defaults or {})
     if {"question", "hypothesis"} & defaults.keys():
-        raise ValueError("Save each research question and hypothesis in its own idea profile.")
+        raise coded("settings_invalid", "Save each research question and hypothesis in its own idea profile.")
     if "specification" in defaults:
-        raise ValueError("Save each specification in its own idea profile.")
+        raise coded("settings_invalid", "Save each specification in its own idea profile.")
     if "protocol" in defaults:
-        raise ValueError("Lock each protocol in its own idea profile.")
+        raise coded("settings_invalid", "Lock each protocol in its own idea profile.")
+    if "evidence_plan" in defaults:
+        raise coded("settings_invalid", "State each evidence plan in its own idea profile.")
     if "market" in defaults:
-        raise ValueError("Declare the market on the topic itself, not in its defaults.")
+        raise coded("settings_invalid", "Declare the market on the topic itself, not in its defaults.")
     topic = {"schema_version": 2, "topic_id": topic_id, "name": name.strip(), "scope": scope.strip(),
              "rules": rules, "defaults": defaults}
     path = Path(state) / "topics" / f"topic-{topic_id}.json"
@@ -287,10 +293,10 @@ def check_scope(state, profile, *, executing=False):
 
 def validate_profile(value):
     if not isinstance(value, dict):
-        raise ValueError("The profile content hash is invalid.")
+        raise coded("record_changed", "The profile content hash is invalid.")
     expected = value.get("profile_sha256")
     if value.get("schema_version") != 2 or expected != digest({k: v for k, v in value.items() if k != "profile_sha256"}):
-        raise ValueError("The profile content hash is invalid.")
+        raise coded("record_changed", "The profile content hash is invalid.")
     identifier(value["profile_id"])
     identifier(value["topic_id"])
     settings(value["research"])
@@ -303,17 +309,17 @@ def get_profile(state, profile_id, revision=None, *, whole=False):
     gate.entered()
     directory = Path(state) / "profiles" / identifier(profile_id)
     if gate.governed() and not whole and not (directory.is_dir() and gate.idea_open(profile_id)):
-        raise ValueError("Unknown research profile ID.")
+        raise coded("record_unknown", "Unknown research profile ID.")
     if revision is None:
         versions = [int(path.stem) for path in directory.glob("*.json") if path.stem.isdecimal()]
         if not versions:
-            raise ValueError("Unknown research profile ID.")
+            raise coded("record_unknown", "Unknown research profile ID.")
         revision = max(versions)
     if type(revision) is not int or revision < 1:
-        raise ValueError("Choose a positive profile revision.")
+        raise coded("request_invalid", "Choose a positive profile revision.")
     value = validate_profile(read(directory / f"{revision}.json"))
     if value["profile_id"] != profile_id or value["revision"] != revision:
-        raise ValueError("The profile identity differs from its file.")
+        raise coded("record_changed", "The profile identity differs from its file.")
     return value
 
 
@@ -412,7 +418,7 @@ def create_profile(state, topic_id, research, operation_id, selected=None, topic
     identifier(topic_id)
     research = settings(research)
     if not research.get("question", "").strip():
-        raise ValueError("Supply the original research question.")
+        raise coded("question_missing", "Supply the original research question.")
     profile_id = uuid.uuid5(uuid.NAMESPACE_URL, "jarvis-profile:" + operation_id).hex
     request_hash = digest({"topic_id": topic_id, "research": research, "selected": selected,
                            "topic_context": topic_context})
@@ -420,17 +426,23 @@ def create_profile(state, topic_id, research, operation_id, selected=None, topic
     if first.is_file():
         existing = get_profile(state, profile_id, 1)
         if existing["request_sha256"] != request_hash:
-            raise ValueError("This operation ID was used for a different research idea.")
+            raise coded("operation_id_used", "This operation ID was used for a different research idea.")
         return existing
     topic, effective, supplied = plan_profile(state, topic_id, research, selected, topic_context)
     with finance.guard(state, "create-profile", topic_id=topic_id, request_sha256=request_hash):
         finance.check(effective, assets_for(state, topic_id, topic), defaults=topic["defaults"])
     if distinct_from is not None and (not isinstance(distinct_from, list)
                                       or not all(isinstance(item, str) for item in distinct_from)):
-        raise ValueError("Name the saved profile IDs in distinct_from as a list of text.")
+        raise coded("request_invalid", "Name the saved profile IDs in distinct_from as a list of text.")
     matches = find_duplicates(state, topic_id, effective, {*supplied, *(["hypothesis"] if selected else [])})
+    if any(match["profile_id"] == profile_id for match in matches):
+        # The same request arrived twice, and the other one was saved a moment ago. It is no repetition of itself.
+        existing = get_profile(state, profile_id, 1)
+        if existing["request_sha256"] != request_hash:
+            raise coded("operation_id_used", "This operation ID was used for a different research idea.")
+        return existing
     if matches and sorted(distinct_from or []) != [match["profile_id"] for match in matches]:
-        raise ValueError(duplicate_refusal(matches, distinct_from))
+        raise coded("duplicate_idea", duplicate_refusal(matches, distinct_from))
     value = {"schema_version": 2, "profile_id": profile_id, "revision": 1, "topic_id": topic_id,
              "original_question": research["question"], "topic_snapshot": topic, "research": effective,
              "discovery": selected, "operation_id": operation_id, "request_sha256": request_hash,
@@ -463,7 +475,7 @@ def plan_profile(state, topic_id, research, selected=None, topic_context=None):
 def revise_profile(state, profile_id, changes, expected_revision, operation_id):
     operation(operation_id)
     if type(expected_revision) is not int or expected_revision < 1:
-        raise ValueError("Choose a positive expected revision.")
+        raise coded("request_invalid", "Choose a positive expected revision.")
     changes = settings(changes)
     current = get_profile(state, profile_id)
     request_hash = digest({"changes": changes, "expected_revision": expected_revision})
@@ -472,15 +484,15 @@ def revise_profile(state, profile_id, changes, expected_revision, operation_id):
         prior = validate_profile(read(path))
         if prior["operation_id"] == operation_id:
             if prior["request_sha256"] != request_hash:
-                raise ValueError("This operation ID was used for different changes.")
+                raise coded("operation_id_used", "This operation ID was used for different changes.")
             return prior
     if current["revision"] != expected_revision:
-        raise ValueError("The profile has a newer revision. Reload before applying changes.")
+        raise coded("revision_outdated", "The profile has a newer revision. Reload before applying changes.")
     research = {**current["research"], **changes}
     # Every revision needs a fresh approval, so it binds the implementation installed now.
     research["analysis_method"] = bind_method(research["analysis_method"])
     if not research["question"].strip():
-        raise ValueError("Supply a research question.")
+        raise coded("question_missing", "Supply a research question.")
     value = {**current, "revision": expected_revision + 1, "research": research,
              "operation_id": operation_id, "request_sha256": request_hash,
              "previous_sha256": current["profile_sha256"], "method_calculation": method_calculation(research)}
@@ -555,25 +567,53 @@ def execution_readiness(research):
         require_compatible_recipe(research, method)
         for key in ("required_inputs", "checks"):
             if not isinstance(method.get(key), list) or any(not isinstance(value, str) or not value.strip() for value in method[key]):
-                raise ValueError(NEEDS_IMPLEMENTATION)
+                raise coded("method_missing", NEEDS_IMPLEMENTATION)
         if method.get("module") == "paired_event_change":
             for key in ("before", "after"):
                 if not isinstance(method.get(key), str) or method[key] not in method["required_inputs"]:
-                    raise ValueError(NEEDS_IMPLEMENTATION)
+                    raise coded("method_missing", NEEDS_IMPLEMENTATION)
         if method.get("module") == "software_ab":
             rule = method.get("benchmark", {})
             if (research.get("unit") != "percentage points" or rule.get("kind") != "control_group"
                     or method.get("user_column") not in method["required_inputs"]
                     or method.get("outcome_column") not in method["required_inputs"]):
-                raise ValueError(NEEDS_IMPLEMENTATION)
+                raise coded("method_missing", NEEDS_IMPLEMENTATION)
         if method.get("module") in ("paired_event_change", "daily_range_gap", "software_ab") and not research.get("unit", "").strip():
-            raise ValueError(NEEDS_IMPLEMENTATION)
+            raise coded("method_missing", NEEDS_IMPLEMENTATION)
     except (ValueError, KeyError, TypeError):
         return NEEDS_IMPLEMENTATION
+    if problem := _panel_problem(research, method):
+        return problem
     if not blank(locked := research.get("protocol")) and (problem := protocol.conflicts(locked, research)):
+        return problem
+    if not blank(planned := research.get("evidence_plan")) and (problem := plan.conflicts(planned, research)):
         return problem
     stated = research.get("specification")
     return "ready" if blank(stated) else specification.conflicts(stated, research, method) or "ready"
+
+
+def readiness_code(words):
+    """The stable code of an answer of ``execution_readiness`` that is not "ready"."""
+    if words == IMPLEMENTATION_CHANGED:
+        return "method_changed"
+    if words == NEEDS_IMPLEMENTATION:
+        return "method_missing"
+    if words.startswith(specification.CONFLICT):
+        return "specification_conflict"
+    return "brief_conflict" if words.startswith((protocol.CONFLICT, plan.CONFLICT)) else "method_settings_invalid"
+
+
+def _panel_problem(research, method):
+    """Why a panel method cannot run with these settings, said before a person approves them. None for other methods."""
+    from . import panel_spec
+    study_type = panel_spec.METHODS.get(method.get("module"))
+    if study_type is None:
+        return None
+    try:
+        panel_spec.require_settings(method, study_type, research.get("unit"))
+    except (ValueError, KeyError, TypeError, AttributeError) as problem:
+        return str(problem) if type(problem) is ValueError else NEEDS_IMPLEMENTATION
+    return None
 
 
 def method_calculation(research, *, legacy=False):
@@ -619,6 +659,7 @@ def frame(profile, *, legacy=False):
     return {"brief": brief, "brief_sha256": digest(brief),
             "readiness": "clarify" if brief["open_questions"] else "review",
             "execution_readiness": execution_readiness(spec),
+            **({} if legacy or "evidence_plan" in brief else {"notice": NO_PLAN}),
             "profile_id": profile["profile_id"], "revision": profile["revision"],
             "profile_sha256": profile["profile_sha256"]}
 
@@ -626,7 +667,7 @@ def frame(profile, *, legacy=False):
 def bound_profile(profile, brief):
     """Require that a brief is exactly what its named profile revision frames."""
     if not isinstance(profile, dict) or profile.get("profile_sha256") != brief.get("profile_sha256"):
-        raise ValueError("The brief differs from its research profile snapshot.")
+        raise coded("record_changed", "The brief differs from its research profile snapshot.")
     expected = frame(profile)["brief"]
     if "method_calculation" not in profile and "test_calculation" not in brief:
         expected.pop("test_calculation")
@@ -635,7 +676,7 @@ def bound_profile(profile, brief):
         if "method_calculation" not in profile and "test_calculation" not in brief:
             old_expected.pop("test_calculation")
         if old_expected != brief:
-            raise ValueError("The brief differs from its research profile snapshot.")
+            raise coded("record_changed", "The brief differs from its research profile snapshot.")
     return profile
 
 
@@ -647,7 +688,7 @@ def work_order(approval, profile):
     require_compatible_recipe(brief, method)
     readiness = execution_readiness(spec)
     if readiness != "ready":
-        raise ValueError(readiness)
+        raise coded(readiness_code(readiness), readiness)
     return {"question": brief["question"], "approved": brief, "brief_sha256": approval["brief_sha256"],
             "profile_id": profile["profile_id"], "revision": profile["revision"],
             "profile_sha256": profile["profile_sha256"], "topic_id": profile["topic_id"],

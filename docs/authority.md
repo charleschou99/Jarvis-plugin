@@ -38,6 +38,8 @@ Set these in the environment that starts Jarvis. A tool argument, a request or a
 
 The person who runs Jarvis should not be able to write the policy, the signers file, the dataset registry or the decisions folder.
 
+A policy decides what Jarvis gives out. It does not close a data file for other programs of the same account. A [custodian](custody.md), which is a second Windows account, does that for a holdout.
+
 To start using a policy:
 
 1. Without a policy set, run `python -m kit.gate setup --state FOLDER`. It creates `authority.sqlite3` there and prints its `history_id`. A folder that has the [mark](#the-mark-in-the-state-folder) of an earlier policy is refused: remove the mark first. With `JARVIS_EXPOSURE_FILE` set it also creates the register.
@@ -106,7 +108,7 @@ Every field below is required and no other field is accepted. The names are plac
 
 - `history_id` names the one decision history this policy accepts. Run `setup(db)` first, read the identity with `history_identity(db)`, then sign the policy with it.
 - `approved_tier` is `none`, `T1`, `T2` or `T3`.
-- Names are lowercase ASCII and match exactly. Wildcards, paths and look-alike letters are refused.
+- Names are lowercase ASCII and match exactly. Only the name in a resource may have capital letters. Wildcards, paths and look-alike letters are refused.
 - Resources are `workspace:NAME` or `collection:NAME`. Destinations are names such as `chat:desk` or `model.fund.example:443`, never full web addresses.
 - Times are UTC and end in `Z` or `+00:00`.
 - A grant carries the version and issuer of the policy that contains it. Reissue every grant when the version changes.

@@ -17,7 +17,7 @@ class StandingTools(FundCase, unittest.TestCase):  # Named here, because the rel
             self.split()
             run = json.loads(self.cli(*self.study(order))[1])["run_id"]
             sha = tool("jarvis_recall")["findings"][0]["evidence_sha256"]
-            conclusion = {"operation_id": "c", "run_id": run, "evidence_sha256": sha, "conclusion": "promising", "rationale": "r", "revisit": "v"}
+            conclusion = {"operation_id": "c", "run_id": run, "evidence_sha256": sha, "conclusion": "inconclusive", "rationale": "r", "revisit": "v"}
             tool("jarvis_record_conclusion", **conclusion)
             calls = {"jarvis_list_runs": {}, "jarvis_get_run": {"run_id": run}, "jarvis_recall": {}, "jarvis_search_studies": {"query": "What does the first idea show?"},
                      "jarvis_daily": {"operation_id": "d"}, "jarvis_investigate": {"position": 1}, "jarvis_review_research": {"operation_id": "r"},

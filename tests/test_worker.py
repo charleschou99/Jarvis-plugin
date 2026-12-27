@@ -17,11 +17,12 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "behavior_tests")]
 from kit import identity  # noqa: E402
 from lab import engine, service, worker  # noqa: E402
 import lab_fixture  # noqa: E402
 import scripted_model  # noqa: E402
+import search_support  # noqa: E402
 
 KEY = "sk-test-0123456789"
 RD_AGENT, QLIB = os.environ.get("LAB_TEST_WORKER_PYTHON"), os.environ.get("LAB_TEST_PYTHON")
@@ -145,9 +146,38 @@ class WorkerCase(unittest.TestCase):
     def events(self, job):
         return [(entry["event"], entry.get("because")) for entry in self.activity(job) if entry["kind"] == "worker" and entry["event"] != "step"]
 
+    def study(self, operation="study", attempts=3, **panel):
+        """A background search on a registered dataset."""
+        registry = self.state / "datasets.json"
+        if not registry.is_file():
+            registry.write_text("{}", encoding="utf-8")
+            os.environ["JARVIS_DATASETS_FILE"] = str(registry)
+            search_support.register(self.state, registry, "made-up", *search_support.with_holdout(search_support.panel(**panel)))
+        found = service.start(self.state, operation, "Which score says something?", attempts, "background", study={"dataset_id": "made-up", "method": search_support.PORTFOLIO})
+        self.assertIsNone(found["error"])
+        return found["job"]["job_id"]
+
     def control(self, job, action):
         found = service.control(self.state, f"{action}-{time.monotonic()}", job, action)
         self.assertIsNone(found["error"])
+
+
+class WithoutResearchData(WorkerCase):
+    def test_the_worker_starts_for_a_search_on_a_registered_dataset_only(self):
+        with self.assertRaises(SystemExit):
+            worker.prepared()
+        job = self.study()
+        with mock.patch.object(worker, "say") as said:
+            worker.prepared()
+        self.assertIn("Only searches on registered datasets", said.call_args[0][0])
+        self.control(job, "stop")
+        with self.assertRaises(SystemExit):
+            worker.prepared()
+
+    def test_such_a_search_does_not_wait_behind_a_job_that_cannot_be_calculated(self):
+        service.start(self.state, "older", "Momentum", 2, "background", evaluator=lab_fixture.Stub(self.state))
+        job = self.study()
+        self.assertEqual(engine.Lab(self.state).next_job().id, job)
 
 
 class Supervisor(WorkerCase):
@@ -573,6 +603,27 @@ class RealLoop(WorkerCase):
             self.assertIn(json.dumps(formula), first)
         self.assertIn('"Does short-term momentum survive costs?"', first)
         self.assertEqual((self.job(second)["attempts"]["used"], self.starts()), (1, 4))
+
+    def test_a_search_on_a_registered_dataset(self):
+        # No Qlib and no research data: the method's own code calculates.
+        for name in (engine.PYTHON_ENV, engine.DATA_ENV):
+            del os.environ[name]
+        rows = search_support.panel(effect=0.02)
+        job = self.study(effect=0.02)
+        self.once()
+        found = self.job(job)
+        self.assertEqual((found["status"], [item["status"] for item in found["experiments"]], self.starts()), ("exhausted", ["ok"] * 3, 0))
+        self.assertEqual([item["kind"] for item in found["uncounted_proposals"]], ["duplicate", "refused"])
+        asked = [line["asked"] for line in self.asked()]
+        text = "\n".join(asked)
+        self.assertIn('["$close","$volume"]', asked[0])
+        self.assertIn("Rank(x) compares the instruments of one period", asked[0])
+        self.assertIn('"Which score says something?"', asked[0])
+        self.assertIn('"t_stat_careful"', text)
+        # No assumption about a market, and nothing of the periods kept back or the holdout.
+        for word in ("crypto", "coin", "momentum", "Momentum", "beta", "market", "Qlib expression", "77777", *{row[name] for row in rows[-50 * 8:] for name in ("decided", "closed", "gain")}):
+            self.assertNotIn(word, text)
+        self.assertEqual(service.report(self.state, job)["report"]["tries"]["counted"], 3)
 
     def test_which_session_is_continued(self):
         code = f"""

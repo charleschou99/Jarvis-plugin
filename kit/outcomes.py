@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import archive, gate, warm
-from .store import Journal, clean, digest, encode, loads, masked_values
+from .store import Journal, clean, coded, digest, encode, loads, masked_values
 
 _TAMPERED = "tampered"
 _UNVERIFIABLE = "unverifiable"
@@ -36,6 +36,7 @@ def _sources(db, run):
             return 'mismatch', None
         request = approval.review_request(draft['id'], draft['output'])
         approval.validate(request, approved['output'])
+        approval.require_carried(db, approved['output'])
         brief = request['brief']
         if order['output'].get('approved') != brief or order['output'].get('brief_sha256') != request['brief_sha256']:
             return 'mismatch', None
@@ -96,7 +97,7 @@ def observation_dates(db, run):
     from . import datasets
     inp = run['input']
     if not isinstance(inp, dict):
-        raise ValueError('Incomplete observation input.')
+        raise coded("evidence_incomplete", 'Incomplete observation input.')
     if ('rows' not in inp and run['status'] != 'ok' and not inp.get('input_provenance')
             and not (run['output'] or {}).get('input_provenance')):
         return []
@@ -105,12 +106,12 @@ def observation_dates(db, run):
     split = datasets.split_record(db, obs['dataset_id'])
     if (not split or split['rule']['kind'] != 'chronological'
             or not isinstance(rows, list) or not rows):
-        raise ValueError('Incomplete observation split evidence.')
+        raise coded("evidence_incomplete", 'Incomplete observation split evidence.')
     part = split['partitions'][obs['role']]
     if (part['partition_id'] != obs['partition_id'] or digest(rows) != part['sha256']
             or part['partition_id'] != digest({'source': split['source'], 'rule': split['rule'],
                                               'role': obs['role'], 'sha256': part['sha256']})):
-        raise ValueError('Observation rows do not match the saved split.')
+        raise coded("record_changed", 'Observation rows do not match the saved split.')
     column = split['rule']['date_column']
     return [datasets.session_date(row[column]).isoformat() for row in rows]
 

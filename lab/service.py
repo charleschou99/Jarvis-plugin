@@ -57,7 +57,7 @@ def view(job, last=None, running=False, current=None, alive=False):
             uncounted.append({"kind": entry["kind"], "proposed_at": entry["at"], "hypothesis": entry["hypothesis"], "text": entry["text"],
                               "reason": entry.get("reason") or "This formula already has a result.", "same_as": entry.get("same_as"), "by": entry["by"]})
     used, limit = len(experiments), start["max_attempts"]
-    now = job.progress if last is None else progress([])
+    now, current = job.progress if last is None else progress([]), job.today(current) if last is None else None
     background = job.background
     working = any(item["status"] == "running" for item in experiments)
     working = working or background and alive and now["at_work"]
@@ -80,11 +80,13 @@ def view(job, last=None, running=False, current=None, alive=False):
                        "provider": now["provider"], "components": now["components"], "last_event_at": now["last_at"]} if background else None,
             "experiments": experiments, "uncounted_proposals": uncounted,
             "controls": [{name: entry[name] for name in ("action", "reason", "at", "by")} for entry in job.done if entry["kind"] == "control"] if last is None else [],
-            "evidence": {"record_sha256": job.ledger.hashes[len(entries)], "lines": len(entries), "inputs": start["inputs"]}}
+            "evidence": {"record_sha256": job.ledger.hashes[len(entries)], "lines": len(entries), "inputs": start["inputs"]},
+            **({"study": {"dataset_id": job.study["dataset_id"], "method": job.study["method"]}} if job.study else {})}
 
 
 def summary(job):
-    return {name: job[name] for name in ("job_id", "objective", "status", "created_at", "updated_at", "synthetic", "attempts", "next_action", "mode", "waiting_for")}
+    return {name: job[name] for name in ("job_id", "objective", "status", "created_at", "updated_at", "synthetic", "attempts", "next_action", "mode", "waiting_for")} | (
+        {"study": {"dataset_id": job["study"]["dataset_id"]}} if "study" in job else {})
 
 
 def answer(call):
@@ -120,8 +122,9 @@ def _changed(lab, operation_id, call):
             "job": view(job, last if replayed else None)}
 
 
-def start(state, operation_id, objective, max_attempts, mode="interactive", max_minutes=None, max_model_calls=None, **settings):
-    return answer(lambda: _changed(Lab(state, **settings), operation_id, lambda lab: lab.start(operation_id, objective, max_attempts, mode, max_minutes, max_model_calls)))
+def start(state, operation_id, objective, max_attempts, mode="interactive", max_minutes=None, max_model_calls=None, study=None, **settings):
+    """``study`` = {"dataset_id", "method"} searches on the training part of a registered dataset. ``method`` are the settings without a score."""
+    return answer(lambda: _changed(Lab(state, **settings), operation_id, lambda lab: lab.start(operation_id, objective, max_attempts, mode, max_minutes, max_model_calls, study)))
 
 
 def control(state, operation_id, job_id, action, reason="", **settings):

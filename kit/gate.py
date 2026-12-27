@@ -41,7 +41,7 @@ DESTINATION_ENV, EXPORT_DESTINATION_ENV = "JARVIS_DESTINATION", "JARVIS_EXPORT_D
 # Only the environment Jarvis was started with may set these. An .env file is a file the model could write.
 HOST_NAMES = (authority.POLICY_ENV, authority.SIGNERS_ENV, *IDENTITY.values(), WORKSPACE_ENV, CLASS_ENV, DESTINATION_ENV,
               EXPORT_DESTINATION_ENV, DECISIONS_ENV, EXPORT_ENV, "JARVIS_DATASETS_FILE", "JARVIS_EXPOSURE_FILE",
-              "JARVIS_STATE_DIR", "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR", "PATH")
+              "JARVIS_IMPORT_DIR", "JARVIS_STATE_DIR", "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR", "PATH")
 
 # Said by every answer that leaves things out, also when nothing was left out. So it reveals nothing.
 COVERAGE = "This answer covers only what this request may use. Other records may exist."
@@ -468,10 +468,11 @@ def _inputs(db, catalog, names, role):
     from . import datasets
     contract = {}
     for kind, name in names.items():
-        row = db.execute("SELECT record FROM dataset_splits WHERE dataset_id=?", (name,)).fetchone()
-        entry, record = catalog[name], loads(row[0])
-        contract[kind] = {"registered": datasets.metadata(name, entry), "collection": entry["collection"],
-                          "data_class": entry["data_class"], "split": record["rule"], "partition": record["partitions"][role]}
+        entry = catalog[name]
+        contract[kind] = {"registered": datasets.metadata(name, entry), "collection": entry["collection"], "data_class": entry["data_class"]}
+        if role != "confirmation":  # The rows of one are pinned by the hash of the registered file. It gets its record when it is used.
+            record = loads(db.execute("SELECT record FROM dataset_splits WHERE dataset_id=?", (name,)).fetchone()[0])
+            contract[kind].update(split=record["rule"], partition=record["partitions"][role])
     return contract
 
 
@@ -494,8 +495,11 @@ def _study_subject(state, wanted):
                 # The frozen training run supplies the fitted parameters.
                 value["frozen"] = {kind: loads(db.execute("SELECT receipt FROM dataset_freezes WHERE dataset_id=?", (name,)
                                                                ).fetchone()[0]) for kind, name in names.items()}
+            elif role == "confirmation":
+                receipts = [loads(row[0]) for row in db.execute("SELECT receipt FROM dataset_freezes ORDER BY dataset_id")]
+                value["frozen"] = next(receipt for receipt in receipts if receipt.get("order_id") == order_id)
             return Subject("study", digest(value), _authors(db, order_id))
-        except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError):
+        except (sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, StopIteration):
             return None
 
 
@@ -607,7 +611,7 @@ class Operation:
                     if problem:
                         raise problem
                     raise self._unsigned("run_study", self.subject, action)
-                if self.study[2] == "holdout":
+                if self.study[2] in ("holdout", "confirmation"):
                     # Asked before the run approval is spent, because a missing one would waste it.
                     _register(action)
                     if _evidence(self, "expose_holdout", self.subject, action) is None:

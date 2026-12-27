@@ -1,7 +1,7 @@
 {
   "contract": "jarvis.memory/1",
   "build": {
-    "version": "0.8.0",
+    "version": "0.8.1",
     "source_sha256": "351dda73680b65ab797596dc1a506769b572eeebfc888c0539022440e17c4455"
   },
   "binding": {

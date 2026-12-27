@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from .store import digest, encode
+from .store import coded, digest, encode
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = "jarvis-configuration/v1"
@@ -99,7 +99,7 @@ def _known(value):
 def fingerprint(parts):
     """One digest and the list of parts. Any part that was not supplied is listed as unknown."""
     if extra := set(parts) - set(PARTS):
-        raise ValueError(f"Unknown configuration part: {', '.join(sorted(extra))}.")
+        raise coded("configuration_invalid", f"Unknown configuration part: {', '.join(sorted(extra))}.")
     listed = {name: _part(parts.get(name)) for name in PARTS}
     counted = {name: [part["state"], part.get("sha256")] for name, part in listed.items()}
     missing = [name for name, part in listed.items() if part["state"] == "unknown"]

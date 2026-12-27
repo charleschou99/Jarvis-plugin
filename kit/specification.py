@@ -7,12 +7,16 @@ clause beside what the method does, and ``select`` applies the row rules. One co
 After it runs, ``attach`` recomputes each row from the specification alone and requires the same numbers.
 
 The clause table describes the reviewed method. ``attach`` is what notices when the method differs from it.
+
+This table is for events: one row is one observation. A specification with ``study_type`` "portfolio" or "prediction" has periods
+as observations. Its clauses and its second calculation are in ``kit/panel_spec.py``, and the functions here pick the right ones.
 """
 from decimal import Decimal, localcontext
+from fractions import Fraction
 import re
 
-from .datasets import session_date
-from .store import digest
+from .datasets import _later, _moment, session_date
+from .store import coded, digest
 
 LABEL = "No typed specification: Jarvis cannot show that this calculation tests the stated idea."
 CONFLICT = "The specification does not match what would run."
@@ -50,13 +54,17 @@ def _texts(value):
 
 
 def _one_of(*choices):
-    return lambda value: isinstance(value, str) and value in choices
+    def check(value):
+        return isinstance(value, str) and value in choices
+    check.takes = f"one of {', '.join(choices)}"
+    return check
 
 
 _NUMBERS = {"above": lambda a, b: a > b, "at_least": lambda a, b: a >= b,
             "below": lambda a, b: a < b, "at_most": lambda a, b: a <= b}
-_DAYS = {"after": lambda a, b: a > b, "on_or_after": lambda a, b: a >= b,
-         "before": lambda a, b: a < b, "on_or_before": lambda a, b: a <= b}
+# A cell holds a plain date or a time. Two times are compared by their moment, and everything else by its calendar day.
+_DAYS = {"after": _later, "on_or_after": lambda a, b: not _later(b, a),
+         "before": lambda a, b: _later(b, a), "on_or_before": lambda a, b: not _later(a, b)}
 _WORDS = {"equals": lambda a, b: a == b, "not_equals": lambda a, b: a != b}
 _LISTS = {"in": lambda a, b: a in b, "not_in": lambda a, b: a not in b}
 _BLANKS = {"is_blank": lambda a, b: not a, "is_present": lambda a, b: bool(a)}
@@ -130,32 +138,53 @@ CLAUSES = {
 UNTYPED = {"not_applicable": "Not applicable", "judgement": "Left to judgement"}
 # Clauses the engine cannot run without. Here "judgement" would hide what the method decides by itself.
 _MUST_BE_TYPED = ("identity", "direction", "outcome", "comparator", "units", "aggregation", "weights", "costs", "splits", "tolerance")
-_RECORDED = ("mechanism", "falsifier", "assumptions")
+RECORDED = ("mechanism", "falsifier", "assumptions")
+
+
+# What a field takes, by its check. A refusal has to say it, because a client cannot see the code.
+_TAKES = {_text: "text without a space at either end", _decimal: 'a decimal number written as text, such as "0.5"', _amount: 'a decimal number of at least 0 written as text, such as "0.5"',
+          _day: "a date as text, such as 2020-12-31", _count: "a whole number of at least 1, without quotation marks", _texts: "a list of texts"}
+
+
+def is_panel(specification):
+    return "study_type" in specification
+
+
+def clauses(specification):
+    """The clause table for the study type of this specification."""
+    return panel_spec.CLAUSES[specification["study_type"]] if is_panel(specification) else CLAUSES
 
 
 def validate(value):
     """Refuse an unknown or missing clause, kind, field or value, naming it."""
     if not isinstance(value, dict):
-        raise ValueError("Supply the specification as an object with one entry per clause.")
-    if unknown := sorted(set(value) - set(CLAUSES)):
-        raise ValueError(f"Unknown specification clause: {', '.join(unknown)}. Use {', '.join(CLAUSES)}.")
-    if missing := [name for name in CLAUSES if name not in value]:
-        raise ValueError(f"The specification does not state: {', '.join(missing)}. State each one, or mark it "
-                         "not_applicable or judgement with a reason.")
-    for name, clause in value.items():
-        kinds = CLAUSES[name]
+        raise coded("specification_invalid", "Supply the specification as an object with one entry per clause.")
+    if is_panel(value) and (not isinstance(value["study_type"], str) or value["study_type"] not in panel_spec.CLAUSES):
+        raise coded("specification_invalid", f"study_type must be {' or '.join(panel_spec.CLAUSES)}. Leave it out for a study of events with one row each.")
+    table, named = clauses(value), {name: clause for name, clause in value.items() if name != "study_type"}
+    if unknown := sorted(set(named) - set(table)):
+        raise coded("specification_invalid", f"Unknown specification clause: {', '.join(unknown)}. Use {', '.join(table)}.")
+    if missing := [name for name in table if name not in named]:
+        raise coded("specification_invalid", f"The specification does not state: {', '.join(missing)}. State each one, or mark it "
+                                             "not_applicable or judgement with a reason.")
+    for name, clause in named.items():
+        kinds = table[name]
         kind = clause.get("kind") if isinstance(clause, dict) else None
         if not isinstance(kind, str) or kind not in (*kinds, *UNTYPED):
-            raise ValueError(f"Unknown kind for the specification clause {name}. Use {', '.join((*kinds, *UNTYPED))}.")
+            raise coded("specification_invalid", f"Unknown kind for the specification clause {name}. Use {', '.join((*kinds, *UNTYPED))}.")
         fields = {"reason": _text} if kind in UNTYPED else kinds[kind][1]
         checks = {field.rstrip("?"): check for field, check in fields.items()}
         needed = {field for field in fields if not field.endswith("?")}
         given = set(clause) - {"kind"}
         if given - set(checks) or needed - given:
-            raise ValueError(f"The specification clause {name} ({kind}) takes: {', '.join(checks) or 'no other fields'}.")
+            raise coded("specification_invalid", f"The specification clause {name} ({kind}) takes: {', '.join(checks) or 'no other fields'}.")
         for field in sorted(given):
             if not checks[field](clause[field]):
-                raise ValueError(f"The specification clause {name} has an invalid {field}.")
+                takes = _TAKES.get(checks[field]) or getattr(checks[field], "takes", None)
+                left_out = " Leave it out if there is none." if field not in needed else ""
+                raise coded("specification_invalid", f"The specification clause {name} has an invalid {field}." + (f" It takes {takes}." if takes else "") + left_out)
+    if is_panel(value):
+        panel_spec.validate(value)
 
 
 def _say_rule(rule):
@@ -165,20 +194,29 @@ def _say_rule(rule):
     return " ".join(f"{rule['column']} {rule['op'].replace('_', ' ')} {against}".split()) + f" ({rule['reason']})"
 
 
-def say(name, clause):
+def sentence(table, name, clause):
     """One clause as a sentence, for the brief a person approves and for conflict messages."""
     if clause["kind"] in UNTYPED:
         return f"{UNTYPED[clause['kind']]}. {clause['reason']}"
+    template = table[name][clause["kind"]][0]
+    if callable(template):
+        return template(clause)
     words = {key: "; ".join(_say_rule(item) if isinstance(item, dict) else item for item in value) if isinstance(value, list)
              else _say_rule(value) if isinstance(value, dict) else value for key, value in clause.items()}
     if name == "timestamps":
         words["available_by"] = f". It must be known by then, per column {clause['available_by']}" if "available_by" in clause else ""
-    sentence = CLAUSES[name][clause["kind"]][0].format(**words)
-    return sentence[:1].upper() + sentence[1:] if name == "comparator" else sentence
+    said = template.format(**words)
+    return said[:1].upper() + said[1:] if name == "comparator" else said
+
+
+def say(name, clause):
+    return sentence(CLAUSES, name, clause)
 
 
 def lines(specification):
-    return [(name.replace("_", " ").capitalize(), say(name, specification[name])) for name in CLAUSES]
+    table = clauses(specification)
+    kind = [("Study type", specification["study_type"].capitalize())] if is_panel(specification) else []
+    return kind + [(name.replace("_", " ").capitalize(), sentence(table, name, specification[name])) for name in table]
 
 
 def markdown(specification):
@@ -237,6 +275,8 @@ def mapping(specification, settings, method):
     Returns [{clause, status, specified, applied}]. The status is ``checked`` (the engine enforces it),
     ``recorded`` (kept for the reader, not checked) or ``conflict``.
     """
+    if is_panel(specification):
+        return panel_spec.mapping(specification, settings, method)
     module = "paired_event_change" if method.get("module") is None and method.get("id") == "paired-event-change" else method.get("module")
     describe = METHODS.get(module)
     applied = describe(settings, method) if describe else {}
@@ -245,7 +285,7 @@ def mapping(specification, settings, method):
         clause = specification[name]
         untyped = clause["kind"] in UNTYPED
         does = applied.get(name)
-        if name in _RECORDED:
+        if name in RECORDED:
             status, words = "recorded", "Recorded only. Jarvis cannot check it."
         elif describe is None:
             status, words = "conflict", f"Jarvis has no clause mapping for the method {module}"
@@ -269,9 +309,36 @@ def mapping(specification, settings, method):
 
 def conflicts(specification, settings, method):
     """None, or one message naming each conflicting clause with both values."""
+    if problem := panel_spec.problem(specification, settings, method):
+        return f"{CONFLICT} {problem}"  # The clauses cannot be compared before this is settled.
     found = [f"{item['clause']}: the specification says \"{item['specified']}\". What would run: \"{item['applied']}\"."
              for item in mapping(specification, settings, method) if item["status"] == "conflict"]
     return " ".join([CONFLICT, *found]) if found else None
+
+
+def too_wide(specification, research):
+    """None, or why no comparison under this tolerance could tell agreement from disagreement. Said at framing, before anything is approved.
+
+    The gate looks again after the training, at the result itself (``readiness._about_tolerance``). Here only the plan and the criteria are known:
+    the mean that is expected, and the one it has to exceed. If a calculation may miss by the whole distance between the two, then one that finds
+    the planned effect agrees with one that fails the criteria. Without a plan only the limit itself is known, so it is measured from zero.
+    """
+    clause, plan, criteria = (value if isinstance(value, dict) else {} for value in (specification.get("tolerance"), research.get("evidence_plan"), research.get("validation_criteria")))
+    if clause.get("kind") != "absolute":
+        return None
+    allowed, limit = Decimal(clause["total"]), criteria.get("mean_excess_above")
+    limit, effect = None if limit is None else Decimal(str(limit)), Decimal(plan["expected_effect"]) if plan else None
+    if effect is not None and limit is not None and 0 < limit < effect:
+        least, why = effect - limit, (f"The plan expects {effect:f} and the criteria ask for more than {limit:f}, so a calculation that finds the planned effect "
+                                      "would agree with one that does not meet the criteria.")
+    elif effect is not None:
+        least, why = effect, f"The plan expects {effect:f}, so a calculation that finds the planned effect would agree with one that finds nothing."
+    elif limit is not None and limit > 0:
+        least, why = limit, f"The criteria ask for more than {limit:f}, so a calculation that just meets them would agree with one that finds nothing."
+    else:
+        return None
+    return None if allowed < least else (f"The tolerance of the specification is too wide. It lets an independent calculation differ by {clause['total']} in total. {why} "
+                                         "State a tolerance that only covers rounding, such as 0.000000001.")
 
 
 def check_split(specification, rule):
@@ -279,46 +346,60 @@ def check_split(specification, rule):
     clause = specification["splits"]
     actual = {"kind": rule.get("kind"), "column": rule.get("date_column"), "training_through": rule.get("training_through")}
     if clause != actual:
-        raise ValueError(f"{CONFLICT} splits: the specification says \"{say('splits', clause)}\". What would run: \"Training through "
-                         f"{actual['training_through']} by column {actual['column']}, holdout after it\".")
+        raise coded("specification_conflict", f"{CONFLICT} splits: the specification says \"{say('splits', clause)}\". What would run: \"Training through "
+                                              f"{actual['training_through']} by column {actual['column']}, holdout after it\".")
 
 
 # --- Rows ---------------------------------------------------------------------------------------
 
-def _cell(row, name, column, position):
+def cell(row, name, column, position):
     if column not in row:
-        raise ValueError(f"The specification clause {name} needs the column {column}, which the data does not have.")
+        raise coded("columns_missing", f"The specification clause {name} needs the column {column}, which the data does not have.")
     return row[column].strip()
 
 
 def _holds(rule, row, name, position):
     op, used = rule["op"], [rule["column"], *([rule["value_column"]] if "value_column" in rule else [])]
-    cells = [_cell(row, name, column, position) for column in used]
+    cells = [cell(row, name, column, position) for column in used]
     if op in _BLANKS:
         return _BLANKS[op](cells[0], None)
     where = f"The specification clause {name} cannot be decided for row {position}"
     if not all(cells):
         # Guessing here would drop or keep an event for a reason nobody approved.
-        raise ValueError(f"{where}: column {used[cells.index('')]} is blank. Add an is_blank or is_present rule before this one.")
+        raise coded("values_missing", f"{where}: column {used[cells.index('')]} is blank. Add an is_blank or is_present rule before this one.")
     left, right = cells[0], cells[1] if len(cells) > 1 else rule["value"]
     if op in _NUMBERS or op in _DAYS:
         try:
-            parse = session_date if op in _DAYS else _number
+            parse = _moment if op in _DAYS else _number
             left, right = parse(left), parse(right)
         except ValueError:
-            raise ValueError(f"{where}: column {' or '.join(used)} does not hold a "
-                             f"{'YYYY-MM-DD date' if op in _DAYS else 'number'}.") from None
+            raise coded("values_invalid", f"{where}: column {' or '.join(used)} does not hold a "
+                                          f"{'date such as 2025-01-31, or a full time with its UTC offset' if op in _DAYS else 'number'}.") from None
     return _OPS[op](left, right)
+
+
+def _stamp(row, column, position):
+    try:
+        return _moment(cell(row, "timestamps", column, position))
+    except ValueError as problem:
+        if getattr(problem, "code", None) != "time_invalid":
+            raise
+        raise coded("time_invalid", f"The specification clause timestamps cannot be checked for row {position}: column {column} does not hold a date such as "
+                                    "2025-01-31, or a full time with its UTC offset. Correct the file and register it as a new version.") from None
 
 
 def _number(value):
     try:
         parsed = Decimal(value)
     except ArithmeticError:
-        raise ValueError("Not a number.") from None
+        raise coded("values_invalid", "Not a number.") from None
     if not parsed.is_finite():
-        raise ValueError("Not a number.")
+        raise coded("values_invalid", "Not a number.")
     return parsed
+
+
+def fraction(value):
+    return Fraction(_number(value.strip()))
 
 
 def _row_rules(specification):
@@ -326,15 +407,16 @@ def _row_rules(specification):
     for name, leaves_out in (("eligibility", False), ("exclusions", True)):
         if specification[name]["kind"] == "rows":
             yield from ((name, number, rule, leaves_out) for number, rule in enumerate(specification[name]["rules"], 1))
-    if specification["signal"]["kind"] == "threshold":
+    if not is_panel(specification) and specification["signal"]["kind"] == "threshold":
         yield "signal", 1, specification["signal"]["rule"], False
 
 
 def select(specification, rows):
     """Decide every row, in file order. The first clause that leaves a row out is the one recorded."""
     decisions = []
+    named = panel_spec.row_id if is_panel(specification) else lambda value, row, position: cell(row, "identity", value["identity"]["column"], position)
     for position, row in enumerate(rows, 1):
-        decision = {"row": position, "id": _cell(row, "identity", specification["identity"]["column"], position), "included": True}
+        decision = {"row": position, "id": named(specification, row, position), "included": True}
         for name, number, rule, leaves_out in _row_rules(specification):
             if _holds(rule, row, name, position) is leaves_out:
                 decision.update(included=False, clause=name, rule=number, reason=rule["reason"])
@@ -358,35 +440,44 @@ def prepare(order, rows, provenance, partition):
     validate(specification)
     method = order.get("analysis_method") or {}
     if problem := conflicts(specification, {**brief, "unit": order["unit"]}, method):
-        raise ValueError(problem)
+        raise coded("specification_conflict", problem)
     if not provenance:
-        raise ValueError(f"{CONFLICT} splits: the specification fixes a split, but these rows carry no split record.")
+        raise coded("split_missing", f"{CONFLICT} splits: the specification fixes a split, but these rows carry no split record.")
     if set(provenance) != {"observations"}:
-        raise ValueError(f"{CONFLICT} No clause covers a P&L ledger or marks. Run them under a brief without a specification.")
+        raise coded("specification_conflict", f"{CONFLICT} No clause covers a P&L ledger or marks. Run them under a brief without a specification.")
     cutoff = specification["splits"]["training_through"]
     if provenance["observations"].get("training_through") != cutoff:
-        raise ValueError(f"{CONFLICT} splits: the specification says \"Training through {cutoff}\". What would run: "
-                         f"\"Training through {provenance['observations'].get('training_through')}\".")
+        raise coded("specification_conflict", f"{CONFLICT} splits: the specification says \"Training through {cutoff}\". What would run: "
+                                              f"\"Training through {provenance['observations'].get('training_through')}\".")
     decisions = select(specification, rows)
     included = [row for row, decision in zip(rows, decisions) if decision["included"]]
     if not included:
-        raise ValueError("The specification leaves out every row of this partition.")
-    seen = set()
+        raise coded("no_rows", "The specification leaves out every row of this partition.")
+    seen, unnamed, late = set(), [], []
     stamp = specification["timestamps"]
     for row, decision in zip(rows, decisions):
         position = decision["row"]
-        if (session_date(_cell(row, "splits", specification["splits"]["column"], position)) <= session_date(cutoff)) != (partition == "training"):
-            raise ValueError(f"{CONFLICT} splits: row {position} is on the other side of the cutoff {cutoff}.")
+        if (session_date(cell(row, "splits", specification["splits"]["column"], position)) <= session_date(cutoff)) != (partition == "training"):
+            raise coded("split_does_not_fit", f"{CONFLICT} splits: row {position} is on the other side of the cutoff {cutoff}.")
         if not decision["included"]:
             continue
         if not decision["id"] or decision["id"] in seen:
-            raise ValueError(f"The specification clause identity needs one row per event. Row {position} repeats an event or has none.")
+            unnamed.append(position)
+            continue
         seen.add(decision["id"])
         if stamp["kind"] == "session_date":
-            day = session_date(_cell(row, "timestamps", stamp["column"], position))
-            if "available_by" in stamp and session_date(_cell(row, "timestamps", stamp["available_by"], position)) > day:
-                raise ValueError(f"The specification clause timestamps fails for row {position}: column {stamp['available_by']} "
-                                 f"is later than column {stamp['column']}, so the event was not yet known.")
+            day = _stamp(row, stamp["column"], position)
+            if "available_by" in stamp and _later(_stamp(row, stamp["available_by"], position), day):
+                late.append(position)
+
+    def more(positions):
+        return f" The same holds for {len(positions) - 1} other row{'s' * (len(positions) > 2)}." if len(positions) > 1 else ""
+    if unnamed:
+        one = "event" if not is_panel(specification) else "instrument and period"
+        raise coded("not_identified", f"The specification clause identity needs one row per {one}. Row {unnamed[0]} repeats an {one} or has none.{more(unnamed)}")
+    if late:
+        raise coded("future_data", f"The specification clause timestamps fails for row {late[0]}: column {stamp['available_by']} "
+                                   f"is later than column {stamp['column']}, so the event was not yet known.{more(late)}")
     return decisions, included
 
 
@@ -398,6 +489,8 @@ def trace(specification, rows, decisions):
     A contribution is the row's amount in the sum. The reported value is that exact sum over the sum of
     the weights, so nothing is lost when the division does not end.
     """
+    if is_panel(specification):
+        return panel_spec.trace(specification, rows, decisions)
     outcome, comparator = specification["outcome"], specification["comparator"]
     control, by = comparator.get("column"), specification["aggregation"]["by"]
     rule_columns = [column for _, _, rule, _ in _row_rules(specification)
@@ -425,6 +518,11 @@ def trace(specification, rows, decisions):
     return {"rows": entries, "totals": totals}
 
 
+def trace_digest(traced):
+    """Names the whole trace. A trace over periods keeps the rows that were left out beside them."""
+    return digest({key: traced[key] for key in ("rows", "left_out")} if "left_out" in traced else traced["rows"])
+
+
 def reported(result):
     """The method's own numbers, in the shape the trace and a blind answer use."""
     return {"contributions": result["by_event"], "n": result["n"], "value": result["mean_excess_change"],
@@ -438,23 +536,33 @@ def attach(order, rows, decisions, result):
     traced = trace(specification, rows, decisions)
     totals, method = traced["totals"], reported(result)
     expected = {entry["id"]: entry["contribution"] for entry in traced["rows"] if entry["included"]}
-    for what, wanted, got in (
-            ("events", set(expected), set(method["contributions"])),
-            ("contributions", *({key: Decimal(value) for key, value in side.items()} for side in (expected, method["contributions"]))),
-            ("number of events", totals["n"], method["n"]), ("mean", Decimal(totals["value"]), Decimal(method["value"])),
-            ("groups", *({name: (group["n"], Decimal(group["value"])) for name, group in side.items()} for side in (totals["groups"], method["groups"])))):
-        if wanted != got:
-            raise ValueError(f"The method's result differs from the approved specification in its {what}, so it is withheld.")
+    same = panel_spec.same if is_panel(specification) else lambda wanted, got: Decimal(wanted) == Decimal(got)
+    checks = {
+        "events": expected.keys() == method["contributions"].keys(),
+        "contributions": lambda: all(same(value, method["contributions"][key]) for key, value in expected.items()),
+        "number of events": totals["n"] == method["n"],
+        "mean": lambda: same(totals["value"], method["value"]),
+        "groups": lambda: totals["groups"].keys() == method["groups"].keys() and all(
+            group["n"] == method["groups"][name]["n"] and same(group["value"], method["groups"][name]["value"]) for name, group in totals["groups"].items()),
+        "positions": panel_spec.positions(traced) == panel_spec.positions(result) if is_panel(specification) else True}
+    for what, holds in checks.items():
+        if not (holds() if callable(holds) else holds):
+            raise coded("result_differs", f"The method's result differs from the approved specification in its {what}, so it is withheld.")
     left_out = {}
-    for entry in traced["rows"]:
-        if not entry["included"]:
-            key = f"{entry['clause']} rule {entry['rule']}: {entry['reason']}"
+    for decision in decisions:
+        if not decision["included"]:
+            key = f"{decision['clause']} rule {decision['rule']}: {decision['reason']}"
             left_out[key] = left_out.get(key, 0) + 1
-    stored = len(rows) <= TRACE_LIMIT
+    kept = {key: traced[key] for key in ("rows", "left_out") if key in traced}
+    stored = sum(map(len, kept.values())) <= TRACE_LIMIT
     notes = [f"The specification left out {count} of {len(rows)} rows. {key[:1].upper() + key[1:]}" for key, count in left_out.items()]
     return {**result, "limitations": [*notes, *result.get("limitations", [])], "specification": {
         "specification_sha256": digest(specification),
         "clauses": mapping(specification, {**brief, "unit": order["unit"]}, order["analysis_method"]),
         "excluded": left_out,
-        "trace": {"row_count": len(rows), "row_limit": TRACE_LIMIT, "rows_stored": stored, "rows_sha256": digest(traced["rows"]),
-                  "totals": totals, **({"rows": traced["rows"]} if stored else {})}}}
+        "trace": {"row_count": len(rows), "row_limit": TRACE_LIMIT, "rows_stored": stored, "rows_sha256": trace_digest(traced),
+                  "totals": totals, **(kept if stored else {})}}}
+
+
+# At the end, because that module builds its clause tables from the checks above.
+from . import panel_spec

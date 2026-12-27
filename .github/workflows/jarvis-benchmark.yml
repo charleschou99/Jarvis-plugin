@@ -30,7 +30,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUTF8: '1'
       # Release builds compare with the last released plugin. PRs compare with their base.
-      BASE_SHA: ${{ github.event.pull_request.base.sha || '0553179a06650e28996f9fd569d0b395f4e759ab' }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha || 'd9f08cc00ecfa00d2ba812cccce953ba5f537638' }}
     steps:
       - uses: actions/checkout@v4
         with:

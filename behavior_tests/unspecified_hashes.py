@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
+ADDED = ("evidence_rules", "design_sha256", "notice")  # What 0.8.1 adds to a new approval, and what it says about a draft without an evidence plan.
+
 
 def collect(root):
     from kit import engine, profiles
@@ -36,8 +38,8 @@ def collect(root):
             study["output"].pop("exposure", None)  # It says what was looked at before, and older checkouts do not have it.
             revised = profiles.revise_profile(state, draft["output"]["profile_id"], {"risk": "Changed"}, 1, "fixed-revision")
             found[name] = {
-                "profile": draft["output"]["profile_sha256"], "brief": draft["output"]["brief_sha256"], "draft": digest(draft["output"]),
-                "approval": digest({key: value for key, value in approved["output"].items() if key != "draft_id"}),
+                "profile": draft["output"]["profile_sha256"], "brief": draft["output"]["brief_sha256"], "draft": digest({key: value for key, value in draft["output"].items() if key not in ADDED}),
+                "approval": digest({key: value for key, value in approved["output"].items() if key not in ("draft_id", *ADDED)}),
                 "order": digest(order["output"]), "study": digest(study["output"]), "revision": revised["profile_sha256"],
                 "revised_brief": profiles.frame(revised)["brief_sha256"]}
     return found

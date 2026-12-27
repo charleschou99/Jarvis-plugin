@@ -2,6 +2,6 @@
   "name": "jarvis",
   "displayName": "Jarvis",
   "description": "Use Jarvis financial research from Cursor.",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "mcpServers": "./mcp.plugin.json"
 }

@@ -1,16 +1,19 @@
 """A registered dataset, an approved specification and one study, through the public operations."""
+from contextlib import closing
 import csv
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from kit import engine
 from kit.store import read
+from test_plan import stated
 
 ROOT = Path(__file__).resolve().parents[1]
 CUTOFF = "2025-01-31"
@@ -47,10 +50,25 @@ def example(eligible=True):
     }
 
 
+def approve_earlier(state, approval, at="2025-01-31T12:00:00+00:00"):
+    """Put a recorded approval back in time, so that the fixed dates of a test holdout come after it. Returns the approval.
+
+    Only a confirmed result can be validated: its observations come after the approval of the design. Jarvis has no way to do this, so
+    the test writes into the journal. Call it before the work order is made.
+    """
+    with closing(sqlite3.connect(Path(state) / "journal.sqlite3")) as db, db:
+        assert db.execute("UPDATE runs SET created=? WHERE id=? AND action='approve'", (at, approval["run_id"])).rowcount == 1
+    return approval
+
+
 def specified(request, cutoff):
-    """An existing index-options request with the specification that matches it, split by its date column."""
+    """An existing index-options request with the specification that matches it, split by its date column.
+
+    One with criteria also gets an evidence plan, if it has none, because only a plan that sets claim to confirm can be validated. The made-up
+    events differ little from each other, so few of them show the planned effect.
+    """
     criteria = request.get("validation_criteria")
-    return {**request, "specification": {
+    return {**({"evidence_plan": stated(expected_effect="8.00", variability="0.50", expected_observations=max(8, criteria["min_sample_size"]))} if criteria else {}), **request, "specification": {
         **example(eligible=False), "units": {"kind": "unit", "unit": read(ROOT / "profiles/index-options.json")["unit"]},
         "splits": {"kind": "chronological", "column": "date", "training_through": cutoff},
         **({"acceptance": {"kind": "mean_above", "value": criteria["mean_excess_above"], "min_sample_size": criteria["min_sample_size"]}}
@@ -74,6 +92,8 @@ LATER = event("SEALED-HOLDOUT", 5, 77, 1, day="2025-02-03")
 
 
 class Pipeline(unittest.TestCase):
+    older = False  # Whether approvals are records from before the evidence rules of 0.8.1.
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -112,10 +132,19 @@ class Pipeline(unittest.TestCase):
     def order(self, request, name="one", *, fails=None):
         draft = self.op("framing", request=request, operation_id=name, topic="index-options")
         approved = self.op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
+        approve_earlier(self.state, approved)
+        if self.older:
+            from evidence_support import before_09
+            before_09(self.state, approved["run_id"])
         return self.op("order", parent=approved["run_id"], fails=fails)
 
     def split(self, name, cutoff=CUTOFF):
         self.op("split-dataset", dataset_id=name, training_through=cutoff)
+
+    def freeze(self, run_id):
+        """The second decision of a person, with everything that has to be there before it."""
+        from evidence_support import ready
+        return self.op("freeze-training", run=run_id, **ready(self.state, run_id))
 
     def study(self, rows, specification=None, name="one", *, fails=None, **changes):
         self.register(name, [*rows, LATER] if rows[-1].get("date") != LATER["date"] and set(rows[0]) == set(LATER) else rows)

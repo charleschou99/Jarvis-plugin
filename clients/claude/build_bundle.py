@@ -25,17 +25,17 @@ ALLOW = tuple(sorted((
     *(f"daily/{name}" for name in (
         "__init__.py", "agenda.py", "feasibility.py", "lessons.py", "memory.py", "reflection.py", "service.py")),
     *(f"kit/{name}" for name in (
-        "__init__.py", "approval.py", "archive.py", "attempts.py", "authority.py", "blind.py", "calculations.py", "cli_output.py", "configuration.py", "datasets.py", "design.py", "engine.py", "exposure.py", "extension.py", "gate.py",
-        "identity.py", "interpretations.py", "lesson_experiment.py", "model.py", "monitoring.py", "outcomes.py", "profiles.py", "protocol.py", "research.py", "retrieval.py", "scope.py", "specification.py", "standing.py", "store.py",
+        "__init__.py", "answer.py", "approval.py", "archive.py", "attempts.py", "authority.py", "blind.py", "calculations.py", "checks.py", "cli_output.py", "configuration.py", "cost_words.py", "custody.py", "datasets.py", "design.py", "engine.py", "exposure.py", "extension.py", "gate.py", "grades.py",
+        "identity.py", "interpretations.py", "lesson_experiment.py", "model.py", "monitoring.py", "objections.py", "outcomes.py", "panel_spec.py", "panels.py", "plain_words.py", "plan.py", "power.py", "profiles.py", "protection_words.json", "protection_words.py", "protocol.py", "readiness.py", "register.py", "research.py", "retrieval.py", "scope.py", "specification.py", "standing.py", "store.py",
         "study.py", "telemetry.py", "validation.py", "validity.py", "views.py", "warm.py")),
     *(f"graph/{name}" for name in ("__init__.py", "discovery.py", "discovery_format.py", "personal.py", "project.py", "query.py", "service.py")),
-    *(f"lab/{name}" for name in ("__init__.py", "engine.py", "evaluate.py", "formula.py", "rd_worker.py", "report.py", "service.py", "store.py", "worker.py")),
+    *(f"lab/{name}" for name in ("__init__.py", "engine.py", "evaluate.py", "formula.py", "panel.py", "panel_formula.py", "rd_worker.py", "report.py", "service.py", "store.py", "worker.py")),
     *(f"recipes/{name}" for name in (
-        "__init__.py", "daily-range-gap.json", "daily_range_gap.py", "equity-events.json",
-        "index-options.json", "paired_event_change.py", "software-ab.json", "software_ab.py")),
+        "__init__.py", "catalog.json", "daily-range-gap.json", "daily_range_gap.py", "equity-events.json",
+        "index-options.json", "paired_event_change.py", "portfolio_rebalance.json", "portfolio_rebalance.py", "prediction_rank.json", "prediction_rank.py", "software-ab.json", "software_ab.py")),
     *(f"profiles/{name}" for name in ("equity-events.json", "index-options.json", "general.json", "software-ab.json")),
     *(f"examples/{name}" for name in (
-        "discovery-replay.json", "equity-events-split.csv", "equity-request.json", "index-events-split.csv",
+        "discovery-replay.json", "drift-events-split.csv", "drift-request.json", "equity-events-split.csv", "equity-request.json", "index-events-split.csv",
         "index-request.json", "software-ab-request.json", "software-ab.csv", "ledger-split.csv", "marks-split.csv", "packet.json", "range-gap.csv")),
     *(f"review_assets/{name}" for name in ("katex-LICENSE", "katex.min.js", "review-math.js")),
     "ui_assets/graph_view.html", "ui_assets/research_view.html",

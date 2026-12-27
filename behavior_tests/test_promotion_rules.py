@@ -41,7 +41,7 @@ class SharedRegister(Case):
     def test_with_the_register_only_the_first_is_new(self):
         first, second = Desk(self.root / "one"), Desk(self.root / "two")
         self.assertEqual(first.validate(first.holdout("panel")), "validated")
-        again = second.holdout("panel", "second")
+        again = second.holdout("panel", "second", claim="estimate")  # A plan that claims to confirm keeps a used holdout shut.
         self.assertEqual(freshness(again), "repeated")
         self.assertIn("Previously seen events", second.validate(again))
 
@@ -90,7 +90,7 @@ class SharedRegister(Case):
         self.share_register()
         self.assertEqual(self.add_looks(first), (0, {"added": 2, "complete": True, "note": "Every look of this folder is in the shared register now."}))
         self.assertEqual(self.add_looks(first)[1]["added"], 0)
-        self.assertEqual(freshness(second.holdout("panel", "second")), "repeated")
+        self.assertEqual(freshness(second.holdout("panel", "second", claim="estimate")), "repeated")
 
     def add_looks(self, desk):
         out = io.StringIO()

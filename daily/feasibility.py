@@ -13,6 +13,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from kit import datasets, gate, profiles
+from kit.plan import CONFLICT as PLAN_CONFLICT
 from kit.protocol import CONFLICT as LOCK_CONFLICT
 from kit.specification import CONFLICT
 
@@ -81,6 +82,8 @@ def _benchmark_label(rule):
         name = rule.get("name") if isinstance(rule.get("name"), str) else ""
         column = rule.get("column") if isinstance(rule.get("column"), str) else ""
         return f"matched_control {name!r} column {column!r}"
+    if rule.get("kind") == "column" and isinstance(rule.get("column"), str):
+        return f"column {rule['column']!r}"
     return "unrecognized"
 
 
@@ -101,7 +104,7 @@ def _recipe_gaps(research, method):
             "Benchmark mismatch: research is "
             f"{_benchmark_label(rule)}; installed method is {_benchmark_label(recipe)}."
         )
-    elif (isinstance(rule, dict) and rule.get("kind") == "matched_control"
+    elif (isinstance(rule, dict) and rule.get("kind") in ("matched_control", "column")
           and isinstance(rule.get("column"), str) and isinstance(method.get("required_inputs"), list)
           and rule["column"] not in method["required_inputs"]):
         gaps.append(f"Benchmark mismatch: column {rule['column']!r} is not required by the installed method.")
@@ -151,7 +154,7 @@ def _readiness(profile):
     execution = framed["execution_readiness"]
     method_ready = execution == "ready"
     gaps = [] if method_ready or not bound else _recipe_gaps(research, method)
-    if execution.startswith((CONFLICT, LOCK_CONFLICT)):
+    if execution.startswith((CONFLICT, PLAN_CONFLICT, LOCK_CONFLICT)):
         gaps = [execution]
     status = _method_status(installed, bound, method_ready, gaps)
     blockers = list(open_questions) if not reviewable else []

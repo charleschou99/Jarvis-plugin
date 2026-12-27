@@ -18,7 +18,8 @@ import unittest
 import blind_reference
 from daily import reflection
 from kit import blind, datasets, engine, interpretations, outcomes
-from kit.store import encode, read
+from kit.store import Journal, digest, encode, read
+from evidence_support import before_09
 from spec_support import A, B, C, LATER, Pipeline, ROOT, event, example, request_for
 
 
@@ -46,8 +47,32 @@ class Packet(Pipeline):
                        encode(run["output"]["cohorts"]), "excluded", "rows_sha256"):
             self.assertNotIn(hidden, text)
         # Row C is outside the sample. The packet lists it like any other row and does not say so.
-        self.assertEqual([row["values"]["event_id"] for row in packet["rows"]], ["A", "B", "C"])
-        self.assertTrue(all(set(row) == {"row", "values"} for row in packet["rows"]))
+        self.assertEqual([(row[0], row[1 + packet["columns"].index("event_id")]) for row in packet["rows"]], [(1, "A"), (2, "B"), (3, "C")])
+        self.assertTrue(all(len(row) == 1 + len(packet["columns"]) for row in packet["rows"]))
+
+    def test_it_holds_the_columns_that_the_specification_names_and_no_others(self):
+        """A chat has to carry the whole packet, so a long file with columns nobody uses costs a second calculation."""
+        rows = [{**row, "remark": "x" * 200, "spare": "1"} for row in (A, B, C, LATER)]
+        run = self.study(rows, example())["run_id"]
+        packet = blind.packet(self.state, run)
+        self.assertTrue({"event_id", "iv_before", "iv_after"} <= set(packet["columns"]))
+        self.assertFalse({"remark", "spare"} & set(packet["columns"]))
+        self.assertNotIn("xxx", encode(packet))
+        self.assertEqual(blind.compare(self.state, blind_reference.answer(packet), run)["blind_check"]["state"], "agreed")
+        self.assertEqual(blind.used_columns({"score": {"formula": "Mean($close, 5) / $volume"}, "identity": {"instrument": "name"}}, ["name", "open", "close", "volume"]), ["name", "close", "volume"])
+
+    def test_a_packet_that_jarvis_0_8_handed_out_is_still_good(self):
+        run = self.study([A, B, C], example())["run_id"]
+        journal = Journal(self.state)
+        try:
+            study, spec = blind._study(journal, run)
+            old = blind._build(study, spec, "0" * 32, first_format=True)
+            journal.event(run, "blind_packet", {"packet_id": old["packet_id"], "packet_sha256": digest(old)})
+        finally:
+            journal.db.close()
+        self.assertEqual((old["format"], old["rows"][0]), ("jarvis-blind-packet/1", {"row": 1, "values": study["input"]["rows"][0]}))
+        self.assertEqual(blind.reissued(self.state, run, old["packet_id"]), old)
+        self.assertEqual(blind.compare(self.state, {**blind_reference.answer(blind.packet(self.state, run)), "packet_id": old["packet_id"]}, run)["blind_check"]["state"], "agreed")
 
     def test_a_separate_program_agrees_through_the_command_line(self):
         run = self.study([{**A, "iv_after": "6"}, B, C], example())["run_id"]
@@ -192,6 +217,7 @@ class Agreement(Pipeline):
                         "splits": {"kind": "chronological", "column": "date", "training_through": datasets.DEMO_CUTOFF}}
                 draft = self.op("framing", request={**request, "specification": spec}, operation_id=prefix, topic=topic)
                 approved = self.op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
+                before_09(self.state, approved["run_id"])  # The shipped files do not identify their events, so the present rules open no holdout of them.
                 order = self.op("order", parent=approved["run_id"])
                 self.split(f"synthetic-{prefix}-events", datasets.DEMO_CUTOFF)
                 for partition in ("training", "holdout"):
@@ -274,7 +300,7 @@ class MethodMutations(unittest.TestCase):
                 text = (copy / path).read_bytes().decode("utf-8")
                 self.assertEqual(text.count(before), 1, before)
                 (copy / path).write_bytes(text.replace(before, after).encode("utf-8"))
-            for path in ("kit/scope.py", "kit/calculations.py"):  # The changed method went through review.
+            for path in ("recipes/catalog.json", "kit/calculations.py"):  # The changed method went through review.
                 (copy / path).write_bytes((copy / path).read_bytes().replace(old.encode(), recipe_hash().encode()))
             spec = example() if signal is None else {**example(), "signal": signal}
             (copy / "work.json").write_text(json.dumps({"rows": rows, "request": request_for(spec)}), encoding="utf-8")
@@ -314,7 +340,7 @@ class FixtureMethods(unittest.TestCase):
     """Costs and horizons do not exist in the paired-event method, so the smallest methods that have them are here."""
 
     def outcome(self, spec, rows, contribution):
-        packet = {"packet_id": "fixture", "specification": spec, "rows": [{"row": number, "values": row} for number, row in enumerate(rows, 1)]}
+        packet = {"packet_id": "fixture", "specification": spec, **blind.table(rows, list(rows[0]))}
         amounts = [contribution(row) for row in rows]
         mean = str(sum(amounts) / len(amounts))
         primary = {"rows": [{"row": number, "id": row["event_id"], "included": True, "group": "c", "contribution": str(amount)}
@@ -345,7 +371,7 @@ class FixtureMethods(unittest.TestCase):
 
     def test_the_reference_itself(self):
         """The reference against numbers worked out by hand: +2, -2, mean 0, and C left out."""
-        packet = {"packet_id": "p", "specification": example(), "rows": [{"row": number, "values": row} for number, row in enumerate((A, B, C), 1)]}
+        packet = {"packet_id": "p", "specification": example(), **blind.table((A, B, C), list(A))}
         answer = blind_reference.answer(packet)
         self.assertEqual([(row["id"], row["included"], Fraction(row.get("contribution", "0"))) for row in answer["rows"]],
                          [("A", True, 2), ("B", True, -2), ("C", False, 0)])

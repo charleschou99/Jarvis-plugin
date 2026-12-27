@@ -1,0 +1,49 @@
+{
+  "id": "portfolio-rebalance",
+  "module": "portfolio_rebalance",
+  "measure": "net return of a rebalanced long-short portfolio",
+  "instrument_column": "instrument",
+  "decision_column": "decision_date",
+  "available_column": "available_at",
+  "entry_column": "entry_date",
+  "session_column": "exit_date",
+  "score": {
+    "kind": "column",
+    "column": "score"
+  },
+  "weighting": {
+    "kind": "long_short",
+    "per_side": 3
+  },
+  "return_column": "period_return",
+  "trade_cost_column": "trade_cost",
+  "hold_cost_column": "hold_cost",
+  "benchmark": {
+    "kind": "zero"
+  },
+  "periods_per_year": 12,
+  "required_inputs": [
+    "instrument",
+    "decision_date",
+    "available_at",
+    "entry_date",
+    "exit_date",
+    "score",
+    "period_return",
+    "trade_cost",
+    "hold_cost"
+  ],
+  "checks": [
+    "One row for each instrument and period. All rows of a period share one decision and one entry, and periods do not overlap.",
+    "The score was known at the decision, and the decision is not after the entry.",
+    "Returns are decimal fractions from entry to exit before costs. Costs are decimal fractions of the traded or held weight.",
+    "The list of instruments does not leave out those that failed later.",
+    "Split the snapshot on the exit date, so that every period lies inside one partition."
+  ],
+  "outputs": [
+    "Mean net return per period with its gross and cost parts, both t-statistics and an interval",
+    "Results by calendar year and by instrument, and the result of every period",
+    "Long and short names in every period, and how many different decisions the book holds",
+    "Sharpe ratio and the deepest fall of the running sum"
+  ]
+}

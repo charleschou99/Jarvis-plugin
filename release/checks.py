@@ -91,14 +91,18 @@ def required_ids(directory):
 
 def may_skip(directory):
     """{test ID: the only reason for which it may be skipped}. A mandatory test is never in this list."""
+    found = _skips(directory)
+    both = required_ids(directory).intersection(found)
+    require(not both, f"Mandatory tests may not be skipped: {sorted(both)}")
+    return found
+
+
+def _skips(directory):
     require(directory in SUITES.values(), f"Unknown suite: {directory}")
     lines = [line.split("\t") for line in (PLUGIN / "release/may-skip.txt").read_text(encoding="utf-8").splitlines()]
     require(lines == sorted(lines) and all(len(line) == 3 and all(line) and line[0] in SUITES.values() for line in lines)
             and len({(suite_dir, test) for suite_dir, test, _ in lines}) == len(lines), "Invalid list of tests that may be skipped")
-    found = {test: reason for suite_dir, test, reason in lines if suite_dir == directory}
-    both = required_ids(directory).intersection(found)
-    require(not both, f"Mandatory tests may not be skipped: {sorted(both)}")
-    return found
+    return {test: reason for suite_dir, test, reason in lines if suite_dir == directory}
 
 
 def test_ids(tests):
@@ -107,6 +111,27 @@ def test_ids(tests):
             yield from test_ids(test)
         else:
             yield test.id()
+
+
+def inventory(directory, write=False, removed=False):
+    """Compare the tests of a folder with its list: {"directory", "added", "removed", "written"}. For a person who reviews the difference, never for CI.
+
+    ``write`` adds the new tests. One that is gone is named, and it is only taken off the list with ``removed``, so that nobody loses coverage unseen.
+    """
+    sys.path[0] = str(Path.cwd())
+    name = next((name for name, path in SUITES.items() if path == Path(directory).as_posix()), None)
+    require(name, f"Unknown suite: {directory}")
+    path = PLUGIN / "release" / f"{name}-tests.txt"
+    found = sorted(test_ids(unittest.TestLoader().discover(directory)))
+    broken = [item for item in found if item.startswith("unittest.")]
+    require(found and not broken and len(found) == len(set(found)), f"Not every test of {directory} can be found: {broken or 'none, or one name twice'}")
+    listed = set(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else set()
+    free = set(_skips(Path(directory).as_posix()))  # These may be skipped, so they are never mandatory.
+    found = [item for item in found if item not in free]
+    gone = sorted(listed - set(found))
+    if write:
+        path.write_text("\n".join(found if removed else sorted({*found, *gone})) + "\n", encoding="utf-8", newline="\n")
+    return {"directory": Path(directory).as_posix(), "added": sorted(set(found) - listed), "removed": gone, "written": write}
 
 
 def validate_suite(directory, report):
@@ -191,11 +216,13 @@ def evidence(directory, base, candidate, evaluator):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("digest", "ref", "check-pin", "verify", "identity", "suite", "evidence"))
+    parser.add_argument("action", choices=("digest", "ref", "check-pin", "verify", "identity", "suite", "inventory", "evidence"))
     parser.add_argument("path", nargs="?", type=Path)
     parser.add_argument("--base")
     parser.add_argument("--evaluator", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--write", action="store_true", help="inventory: replace the list")
+    parser.add_argument("--removed", action="store_true", help="inventory: also take tests off the list that are gone")
     args = parser.parse_args()
     if args.action == "ref":
         print("ref=refs/tags/bench-" + pin())
@@ -205,6 +232,9 @@ def main():
         return
     if args.action == "check-pin":
         print(verify_pin(args.path.resolve()))
+        return
+    if args.action == "inventory":
+        print(json.dumps(inventory(str(args.path), args.write, args.removed), indent=2))
         return
     if args.action == "verify":
         result = {"benchmark_sha256": verify_pin(args.path.resolve()),

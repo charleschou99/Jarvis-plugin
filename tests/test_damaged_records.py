@@ -91,8 +91,9 @@ class Damaged(unittest.TestCase):
 
     def conclude(self, word, operation="c-2", run_id=None, words="Seen again."):
         run_id = run_id or self.study
-        self.tool("jarvis_record_conclusion", operation_id=operation, run_id=run_id, evidence_sha256=self.tool("jarvis_get_run", run_id=run_id)["evidence_sha256"],
-                  conclusion=word, rationale=words, revisit="With new data.")
+        with graph_fixture.as_08_recorded():
+            self.tool("jarvis_record_conclusion", operation_id=operation, run_id=run_id, evidence_sha256=self.tool("jarvis_get_run", run_id=run_id)["evidence_sha256"],
+                      conclusion=word, rationale=words, revisit="With new data.")
 
 
 class RunTests(Damaged):

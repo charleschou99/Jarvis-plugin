@@ -24,12 +24,12 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.types import PaginatedRequestParams
 
 REVIEWER = "SYNTHETIC FIXTURE DECISION"
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 SKILLS = (
     "jarvis-daily", "jarvis-start", "jarvis-create-topic", "jarvis-create-profile", "idea-discovery",
     "outsmart", "research-framing", "study", "engineering", "analysis-recipe",
 )
-TOOL_COUNT = 63
+TOOL_COUNT = 72
 VIEW_TOOLS = ("jarvis_view_evidence",)
 VIEW_RESOURCE_URI = "ui://jarvis/research-view.html"
 VIEW_MIME_TYPE = "text/html;profile=mcp-app"

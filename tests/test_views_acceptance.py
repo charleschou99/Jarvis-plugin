@@ -28,7 +28,7 @@ from tests.outcome_fixtures import packet_registry, packet_studies
 
 WIDGET_URI = "ui://jarvis/research-view.html"
 WIDGET_MIME = "text/html;profile=mcp-app"
-TOOL_COUNT = 63
+TOOL_COUNT = 72
 REVISIT = "Revisit only with new authorized evidence or a changed research design."
 
 

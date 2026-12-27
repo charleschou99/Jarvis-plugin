@@ -28,9 +28,12 @@ import run  # noqa: E402
 ROOT = Path(run.__file__).resolve().parent
 
 
-def limits_file(path, *, limit=1000, drop=(), window=30, **changes):
+def limits_file(path, *, limit=1, drop=(), window=30, **changes):
+    """Limits that nothing exceeds, apart from the changes. All are shares except the seconds of ``run_time``."""
     entry = {"limit": limit, "owner": "head of research", "response": "Stop and look at each case."}
     metrics = {name: dict(entry) for name in monitoring.METRICS if name not in drop}
+    if "run_time" in metrics:
+        metrics["run_time"]["limit"] = 1000
     for name, change in changes.items():
         metrics[name] = {key: value for key, value in {**metrics.get(name, {}), **change}.items() if value is not None}
     path.write_text(json.dumps({"schema": "jarvis-limits/1", **({"window_days": window} if window else {}), "metrics": metrics,
@@ -83,6 +86,7 @@ class MonitorCase(JournalCase):
         super().setUp()
         for name in ("JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR", "JARVIS_APPROVED_BUILD"):
             os.environ.pop(name, None)
+        self.enterContext(patch("holdout_fixtures.approve_earlier"))  # The counts are about a window of time, so every run keeps its own.
         self.real("one", known("AAA"))
         self.state, self.limits = self.desk.state, self.root / "limits.json"
 
@@ -135,7 +139,7 @@ class BeforeTests(MonitorCase):
         from kit import interpretations
 
         def record(name):
-            return interpretations.record(self.state, operation_id=name, run_id=conclude[1], evidence_sha256=conclude[2], conclusion="promising",
+            return interpretations.record(self.state, operation_id=name, run_id=conclude[1], evidence_sha256=conclude[2], conclusion="inconclusive",
                                           rationale="r", revisit="v")
         os.environ["JARVIS_APPROVED_BUILD"] = "0" * 64
         self.assertIn(f"This is build {running}", self.desk.refused("study", parent=order, dataset_id="one", partition="training"))
@@ -267,12 +271,27 @@ class CountTests(MonitorCase):
         self.assertEqual((line["numerator"], line["denominator"]), (str(sum(wrong)), len(wrong)))
         self.assertEqual(wrong, [True, False])
 
+    def test_a_study_that_came_back_counts_by_its_last_ending(self):
+        """A person said that it had stopped, and then it finished."""
+        _, done = self.trained()
+        before = monitoring.report(self.state, days=30)["metrics"]
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db, db:
+            attempt, at, details = db.execute("SELECT e.attempt, e.at, e.details FROM attempt_events e JOIN attempts a ON a.seq=e.attempt WHERE a.id=? AND e.kind='ended'", (done["run_id"],)).fetchone()
+            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+                db.execute(f'DROP TRIGGER "{name}"')
+            db.execute("UPDATE attempt_events SET details=? WHERE attempt=? AND kind='ended'", (json.dumps({"ending": "aborted", "result_seen": False}), attempt))
+            db.execute("INSERT INTO attempt_events(attempt, at, kind, details) VALUES (?,?,'ended',?)", (attempt, at, details))
+        after = monitoring.report(self.state, days=30)["metrics"]
+        for name in ("refused_and_aborted_studies", "run_time"):
+            self.assertEqual((after[name]["numerator"], after[name]["denominator"]), (before[name]["numerator"], before[name]["denominator"]), name)
+        self.assertEqual((after["refused_and_aborted_studies"]["numerator"], after["run_time"]["denominator"]), ("0", 1))
+
     def test_every_other_count_is_right_when_it_is_not_zero(self):
         self.real("two", panel(3))
-        order = self.desk.opened("one")
+        order = self.desk.opened("one", claim="estimate")  # Without a second calculation of its own.
         holdout = self.desk.study(order, "one", "holdout")
         self.desk.study(order, "one", "holdout")  # The same holdout again is not new.
-        good = self.desk.holdout("two", "second")
+        good = self.desk.holdout("two", "second", claim="estimate")
         for run_id, shift in ((holdout["run_id"], "1"), (good["run_id"], "0")):
             answer = blind_reference.answer(blind.packet(self.state, run_id=run_id))
             answer["totals"]["value"] = str(Decimal(answer["totals"]["value"]) + Decimal(shift))
@@ -305,7 +324,8 @@ class CountTests(MonitorCase):
     def test_an_unreadable_source_or_file_reads_unknown(self):
         self.busy()
         for text in ("{", '{"schema": "jarvis-limits/1", "metrics": {"failed_call": {"limit": 1}}}', '{"schema": "jarvis-limits/1", "metrics": {"failed_calls": {"limit": "NaN"}}}',
-                     '{"schema": "jarvis-limits/1", "metrics": {"failed_calls": {"limit": -1}}}', '{"schema": "jarvis-limits/1", "metrics": {"failed_calls": {"limit": true}}}'):
+                     '{"schema": "jarvis-limits/1", "metrics": {"failed_calls": {"limit": -1}}}', '{"schema": "jarvis-limits/1", "metrics": {"failed_calls": {"limit": true}}}',
+                     '{"schema": "jarvis-limits/1", "metrics": {"missing_sources": {"limit": 5}}}'):  # Somebody who means 5 percent.
             self.limits.write_text(text, encoding="utf-8")
             os.environ["JARVIS_LIMITS_FILE"] = str(self.limits)
             self.assertEqual({line["state"] for line in monitoring.report(self.state, days=5)["metrics"].values()}, {"unknown"}, text)
@@ -333,7 +353,7 @@ class CountTests(MonitorCase):
         later = self.desk.study(order, "one")
         finding = outcomes.findings(self.state, run_id=later["run_id"])[0]
         from kit import interpretations
-        interpretations.record(self.state, operation_id="x", run_id=later["run_id"], evidence_sha256=finding["evidence_sha256"], conclusion="promising", rationale="r", revisit="v")
+        interpretations.record(self.state, operation_id="x", run_id=later["run_id"], evidence_sha256=finding["evidence_sha256"], conclusion="inconclusive", rationale="r", revisit="v")
         self.assertEqual(monitoring.report(self.state)["metrics"]["unverified_results"]["state"], "within limits")
         shutil.copy2(self.root / "older", self.state / "journal.sqlite3")
         self.assertEqual(monitoring.report(self.state)["metrics"]["unverified_results"]["state"], "breach")
@@ -486,6 +506,7 @@ class AlertTests(MonitorCase):
 class PolicyMonitorTests(FundCase):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch("policy_support.approve_earlier"))
         self.limits = self.root / "limits.json"
 
     def test_a_decision_history_that_cannot_be_written_stops_everything(self):

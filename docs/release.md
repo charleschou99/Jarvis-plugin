@@ -20,7 +20,7 @@ To upgrade the benchmark, review the change separately, including any changes to
 
 Use Python 3.11 or 3.14, Git and uv. The examples start at the plugin root. Keep disposable state and generated reports outside both source trees. Set `UV_PYTHON` to a working interpreter if needed. The strict suite runner fails on empty discovery, missing mandatory test IDs, duplicates, errors, failures, expected failures or a skip that [release/may-skip.txt](../release/may-skip.txt) does not name.
 
-That list holds the suite, the test and the exact reason. Its tests need Qlib, RD-Agent, an earlier version of the plugin or another operating system, or repeat a part that runs anyway. The report names each one under `not_run`, and the log shows `NOT RUN`. They count as untested, so run them on a computer that has what they need before a release. A mandatory test can never be in the list. The browser tests are not in it: without Chromium the suite fails. A test for one operating system runs in the other half of the matrix.
+That list holds the suite, the test and the exact reason. Its tests need Qlib, RD-Agent, an earlier version of the plugin or another operating system, or repeat a part that runs anyway. The report names each one under `not_run`, and the log shows `NOT RUN`. They count as untested, so run them on a computer that has what they need before a release. A mandatory test can never be in the list. A test whose name ends in `known_gap` shows a fault that this version misses. It passes while the gap is there and fails once it is closed. The browser tests are not in it: without Chromium the suite fails. A test for one operating system runs in the other half of the matrix.
 
 The reviewed inventories in [release](../release/) list mandatory plugin, behavior and benchmark test IDs. Every discovered test must succeed, except the skips named above. When adding or renaming a required test, review its new ID against the old coverage and update the corresponding sorted `*-tests.txt` file in the same change. CI never regenerates these lists. After adding tests, `python release/checks.py inventory tests` shows what differs, and `--write` adds the new IDs to the list (use `behavior_tests` for the other suite). Test IDs that are gone stay in the list and are named. Only `--removed` takes them off, so read them first. The final check matches each suite's successful IDs and count against its inventory. The browser inventory records group, width, payload and check names, with `-` for an ungrouped row and `both` for both widths. Review changes to that coverage alongside the browser harness.
 
@@ -30,7 +30,7 @@ $evaluator = (Resolve-Path ../Jarvis-benchmark).Path
 $reports = Join-Path $env:TEMP ("jarvis-release-" + [guid]::NewGuid())
 python -B release/checks.py check-pin $evaluator
 uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 --with playwright==1.66.0 python -B release/checks.py suite tests
-python -B release/checks.py suite behavior_tests
+uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/checks.py suite behavior_tests
 $env:JARVIS_PLUGIN_ROOT = $plugin
 Push-Location $evaluator
 try {

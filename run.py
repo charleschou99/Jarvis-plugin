@@ -11,12 +11,19 @@ import sqlite3
 import subprocess
 import sys
 
-from kit import attempts, blind, exposure, gate, lessons, monitoring, profiles, standing, trials
+from kit import attempts, blind, datasets, exposure, gate, lessons, monitoring, objections, profiles, readiness, register, standing, trials
 from kit.authority import LOCAL
 from kit.cli_output import write_json_result
 from kit.engine import FACTORY, ROOT, TRIALS, evidence, operate
-from kit.store import Journal, clean, encode, read, told
+from kit.store import Journal, clean, coded, described, encode, read, told
 from kit.trace_tools import readback
+
+
+def decision(cmd, default):
+    """What a person gives with a decision that uses data up."""
+    cmd.add_argument("--readiness-sha256", default=default, help="readiness_sha256 of the check that the person read")
+    cmd.add_argument("--person", default=default, help="Name of the person who decided")
+    cmd.add_argument("--accept-warning", dest="accepted_warnings", action="append", default=default, metavar="CODE", help="Code of an open warning that the person accepted. Repeat it for each one. All of them have to be accepted")
 
 
 def parser():
@@ -84,18 +91,33 @@ def parser():
     cmd.add_argument("parent")
     cmd.add_argument("--hash", required=True, help="Hash of the reviewed brief")
     cmd.add_argument("--reviewer", default="Researcher")
+    cmd.add_argument("--carries", default=argparse.SUPPRESS, metavar="APPROVAL_ID", help="Move this earlier approval to the draft, whose design is the same and whose code was verified by recipe-review. Its person and time stay")
     cmd = sub.add_parser("approval-request", help="Display the exact stored brief for review")
     cmd.add_argument("draft_id")
     cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
     sub.add_parser("list-datasets", help="List server-resolved study snapshots")
+    cmd = sub.add_parser("register-dataset", help="Check a CSV file in the import folder and add it to the registry. No row or value is shown")
+    cmd.add_argument("file", type=Path)
+    cmd.add_argument("--meta", type=Path, required=True, help="JSON file with dataset_id, source, version, asset_class, date_column, by and request")
     cmd = sub.add_parser("split-dataset", help="Record an immutable chronological or user-level split before analysis")
     cmd.add_argument("dataset_id")
     cmd.add_argument("--date-column")
     cmd.add_argument("--training-through")
     cmd.add_argument("--user-column")
     cmd.add_argument("--training-percent", type=int)
-    cmd = sub.add_parser("freeze-training", help="Freeze the approved choices and inputs of a successful training run")
+    cmd.add_argument("--entry-column", default=argparse.SUPPRESS, help="Column with the day on which each observation began, if it has no usual name")
+    cmd = sub.add_parser("attach-log", help="Record what was tried or seen before the brief. Opening the holdout needs it")
     cmd.add_argument("run")
+    cmd.add_argument("--log", type=Path, help='JSON file {"entries": [{"at", "what", "rows_through", "result_seen", "design"}], "texts": [...], "cost_basis": text}. Each part can be left out')
+    cmd.add_argument("--nothing-to-add", action="store_true", help="The person named with --person says that nothing came before")
+    cmd.add_argument("--person")
+    cmd = sub.add_parser("check-study", help="Say what stands against opening the holdout of a training run. Opens and changes nothing")
+    cmd.add_argument("run")
+    cmd.add_argument("--confirmation-dataset", metavar="DATASET_ID", help="Ask instead whether this later dataset can confirm the frozen design")
+    cmd.add_argument("--screen", action="store_true", help="Print only the page for the person who decides")
+    cmd = sub.add_parser("freeze-training", help="Open the holdout of a training run, after a person read check-study and decided")
+    cmd.add_argument("run")
+    decision(cmd, default=None)
     cmd = sub.add_parser("order")
     source = cmd.add_mutually_exclusive_group(required=True)
     source.add_argument("--approval", dest="parent")
@@ -108,7 +130,9 @@ def parser():
     cmd.add_argument("--marks-dataset-id")
     cmd.add_argument("--ledger", type=Path)
     cmd.add_argument("--marks", type=Path)
-    cmd.add_argument("--partition", choices=("training", "holdout"), default="training")
+    cmd.add_argument("--partition", choices=("training", "holdout", "confirmation"), default="training",
+                     help="confirmation tests the frozen design once on the later data of --dataset-id")
+    decision(cmd, default=argparse.SUPPRESS)  # For later data with open warnings only.
     cmd.add_argument("--variation-reason", default=argparse.SUPPRESS, help="Why this attempt differs from the one before it")
     cmd.add_argument("--unverified-source", choices=("local_csv", "inline_mcp_rows"), help=argparse.SUPPRESS)
     cmd = sub.add_parser("assess-family", help="Count every attempt in a research family and judge it against its locked protocol")
@@ -133,6 +157,10 @@ def parser():
     cmd.add_argument("--kind", required=True, choices=attempts.NOTES)
     cmd.add_argument("--by", required=True)
     cmd.add_argument("--note", required=True)
+    cmd = sub.add_parser("release-confirmation", help="Say that a confirmation study stopped, as on another computer, before anybody saw a result. Data that was given out stays used")
+    cmd.add_argument("run", help="Run ID of the study, from the refusal")
+    cmd.add_argument("--by", required=True, help="Name of the person who says so")
+    cmd.add_argument("--note", required=True, help="How you know that it stopped and that no result was seen")
     cmd = sub.add_parser("row-trace", help="Show how each input row led to a study's reported number")
     cmd.add_argument("run")
     cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
@@ -146,6 +174,17 @@ def parser():
     cmd.add_argument("--decision", required=True, choices=blind.DECISIONS)
     cmd.add_argument("--reviewer", required=True)
     cmd.add_argument("--note", required=True, help="What explains the difference")
+    cmd = sub.add_parser("review-packet", help="Export a training run for a fresh reviewer who looks for its faults, without its results")
+    cmd.add_argument("run")
+    cmd.add_argument("-o", "--output", type=Path, help="Write UTF-8 JSON to this file")
+    cmd = sub.add_parser("review-submit", help="Run the check of each objection in a reviewer's answer and keep the outcome")
+    cmd.add_argument("answer", type=Path, help="JSON answer in the packet's answer_format")
+    cmd = sub.add_parser("review-resolve", help="Record a person's decision about an open objection")
+    cmd.add_argument("run")
+    cmd.add_argument("objection")
+    cmd.add_argument("--decision", required=True, choices=objections.DECISIONS)
+    cmd.add_argument("--reviewer", required=True)
+    cmd.add_argument("--note", required=True, help="The person's reason")
     cmd = sub.add_parser("withdraw", help="Stop the use of a dataset, method, model configuration, build or run. Nothing is deleted")
     cmd.add_argument("kind", choices=standing.KINDS)
     cmd.add_argument("subject", help="Dataset ID, method module or SHA-256, configuration SHA-256, build SHA-256 or run ID")
@@ -164,7 +203,7 @@ def parser():
     cmd = sub.add_parser("preflight", help="Check whether a study may start. Changes nothing")
     cmd.add_argument("order", help="Work order run ID")
     cmd.add_argument("--dataset-id", required=True, action="append", help="Name each dataset of the study")
-    cmd.add_argument("--partition", choices=("training", "holdout"), default="training")
+    cmd.add_argument("--partition", choices=("training", "holdout", "confirmation"), default="training")
     cmd = sub.add_parser("monitor", help="Count failures and breaches in a time window. Changes nothing")
     cmd.add_argument("--days", type=int)
     cmd = sub.add_parser("record-alerts", help="Write an alert for each breach and suspend what the host marked")
@@ -359,7 +398,7 @@ def standing_command(args):
     if action == "acknowledge-alert":
         return monitoring.acknowledge(state, args.alert, reason=args.reason, by=args.by), 0
     if len(args.target) != 1 + (args.step == "open"):
-        raise ValueError("Give KIND and SUBJECT to open an incident, and the incident ID for everything else.")
+        raise coded("request_invalid", "Give KIND and SUBJECT to open an incident, and the incident ID for everything else.")
     if args.step == "open":
         return standing.open_incident(state, *args.target, reason=args.reason, by=args.by, caused_by=args.caused_by), 0
     if args.step == "show":
@@ -367,6 +406,43 @@ def standing_command(args):
     if args.step == "step":
         return standing.step_incident(state, args.target[0], note=args.reason, by=args.by, affected_items=args.affected, outcome=args.outcome), 0
     return standing.close_incident(state, args.target[0], reason=args.reason, by=args.by), 0
+
+
+def before_opening(args):
+    """(answer, exit code) of the steps between a training run and its holdout. The code is 1 while something stands against going on."""
+    state, action = args.state, args.action
+    if action == "check-study":
+        if args.confirmation_dataset:
+            found = readiness.confirmation(state, order_of(state, args.run), args.confirmation_dataset)
+            if found["training_run_id"] not in (None, args.run):
+                raise coded("already_frozen", f"Another training run of this work order was frozen: {found['training_run_id']}. Ask about that one.")
+            return found, int(not found["ready"])
+        found = readiness.check(state, args.run)
+        return found["screen"] if args.screen else found, int(found["stage"] == "blocked")
+    if action == "attach-log":
+        told = read(args.log) if args.log else {}
+        if not isinstance(told, dict) or set(told) - {"entries", "texts", "cost_basis"}:
+            raise coded("log_invalid", "The log file is one JSON object with entries, texts and cost_basis. Each can be left out.")
+        return readiness.attach_log(state, args.run, **told, nothing_to_add=args.nothing_to_add, person=args.person), 0
+    if action == "review-submit":
+        found = objections.submit(state, read(args.answer))
+        return found, int(bool(found["review"]["open"]))
+    if action == "review-resolve":
+        found = objections.resolve(state, args.run, args.objection, args.decision, args.reviewer, args.note)
+        return found, int(found["review"]["state"] != "answered")
+    return register.register(args.file, read(args.meta), state=state), 0
+
+
+def order_of(state, run_id):
+    gate.record(run_id)
+    db = Journal.reader(state)
+    try:
+        run = db.get(run_id)
+    finally:
+        db.db.close()
+    if run["action"] != "study" or not run["parent"]:
+        raise coded("study_required", "Give the run ID of a successful training study.")
+    return run["parent"]
 
 
 def main(argv=None):
@@ -424,8 +500,15 @@ def command(args):
                       attempts.note(args.state, args.attempt, args.kind, args.by, args.note))
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        if args.action in ("row-trace", "blind-packet"):
-            result = (blind.row_trace if args.action == "row-trace" else blind.packet)(args.state, args.run)
+        if args.action == "release-confirmation":
+            print(json.dumps(datasets.release_confirmation(args.state, args.run, args.by, args.note), ensure_ascii=False, indent=2))
+            return 0
+        if args.action in ("check-study", "attach-log", "review-submit", "review-resolve", "register-dataset"):
+            result, code = before_opening(args)
+            print(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=2))
+            return code
+        if args.action in ("row-trace", "blind-packet", "review-packet"):
+            result = {"row-trace": blind.row_trace, "blind-packet": blind.packet, "review-packet": readiness.review_packet}[args.action](args.state, args.run)
             write_json_result({**result, **standing.shown(args.state, args.run)}, args.output, what=args.action, run_id=args.run, state=args.state)
             return 0
         if args.action in ("blind-compare", "blind-resolve"):
@@ -443,7 +526,7 @@ def command(args):
         if needs_env and (args.env_file or path.is_file()):
             from dotenv import load_dotenv
             if not path.is_file():
-                raise ValueError("Environment file unavailable.")
+                raise coded("file_unavailable", "Environment file unavailable.")
             with gate.host_settings():
                 load_dotenv(path, override=False, interpolate=False)
         if args.action in FACTORY or args.action in ("split-dataset", "freeze-training", "approval-request", "show"):
@@ -475,6 +558,8 @@ def command(args):
     except (ImportError, OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError, csv.Error, subprocess.TimeoutExpired, sqlite3.Error) as exc:
         # A ValueError can be about the person's own file, for example no JSON, and then says where.
         print(clean(str(exc)) if isinstance(exc, ValueError) else told(exc), file=sys.stderr)
+        if known := described(exc):  # The next line is for a program: the code of the refusal and, where there are any, its findings.
+            print(json.dumps(clean(known), ensure_ascii=False), file=sys.stderr)
         return 1
     finally:
         if db:

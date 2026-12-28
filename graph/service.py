@@ -8,6 +8,7 @@ Actions: search, expand, explain, connect, gaps, view, items, suggest, link, dec
 save_layout, delete_layout.
 Models use the MCP tools in ``server.py``, which call the same functions.
 """
+from contextlib import suppress
 from functools import cache
 from hashlib import sha256
 import inspect
@@ -24,7 +25,7 @@ if __package__ in (None, ""):
 
 from graph import discovery, personal, project, query
 from graph.query import QueryError
-from kit import gate, identity, standing
+from kit import gate, identity, profiles, standing
 
 CONTRACT = "jarvis.memory/1"
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,23 +179,38 @@ def connect(state, start, end, limit=3):
     return answer(call, state)
 
 
+def _taken_up(state):
+    """The search that each saved idea names in its evidence plan. Its report was read, so it waits for nobody."""
+    found = set()
+    for name in [one.get("profile_id") for one in profiles.list_profiles(state)]:
+        with suppress(ValueError, OSError, KeyError, TypeError, AttributeError):  # The graph shows a damaged idea as such.
+            found.add(profiles.get_profile(state, name)["research"]["evidence_plan"]["search"]["job_id"])
+    return found
+
+
 def _judged(state):
-    """{job node ID: outcome} by the fixed rule of ``lab/report.py``, for every job of this workspace in one pass."""
+    """{job node ID: outcome} by the fixed rule of ``lab/report.py``, for every job of this workspace in one pass.
+
+    A search on a registered dataset also has later periods, which the rule asks for last. They are calculated in its report and never here,
+    so an ended search with a passing experiment is ``report_needed`` until an idea takes it up."""
     from lab import report
     lab, (jobs, damaged), _, view = report._look(state, {})
     tries = {}
     for job in jobs:
         prices = json.dumps(report._prices(job), sort_keys=True, default=str)
         tries[prices] = tries.get(prices, 0) + len(job.of("attempt"))
-    found = {}
+    found, taken = {}, _taken_up(state) if any(job.study for job in jobs) else set()
     for job in jobs:
         try:
             shown = view(job)
         except Exception:  # The graph shows this job as damaged.
             continue
         used, planned = len(job.of("attempt")), max(shown["attempts"]["limit"], shown["attempts"]["used"])
-        counted = planned + tries[json.dumps(report._prices(job), sort_keys=True, default=str)] - used
-        found[f"job:{job.id}"] = report.conclude(report.best_first(map(report.measured, shown["experiments"])), counted, shown["status"] in report.ENDED, len(damaged))["outcome"]
+        counted = planned + (sum(len(other.of("attempt")) for other in report._same_data(job, [other for other in jobs if other.id != job.id])) if job.study else
+                             tries[json.dumps(report._prices(job), sort_keys=True, default=str)] - used)
+        ended = shown["status"] in report.ENDED
+        outcome = report.conclude(report.best_first(map(report.measured, shown["experiments"])), counted, ended, len(damaged))["outcome"]
+        found[f"job:{job.id}"] = "report_needed" if job.study and ended and outcome == "not_finished" and job.id not in taken else outcome
     return found
 
 

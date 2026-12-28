@@ -334,7 +334,7 @@ function sendInitialize() {
     method: "ui/initialize",
     params: {
       protocolVersion: PROTOCOL,
-      appInfo: {name: "Jarvis Research Evidence", version: "0.8.0"},
+      appInfo: {name: "Jarvis Research Evidence", version: "0.8.1"},
       appCapabilities: {}
     }
   });
@@ -488,6 +488,7 @@ function structuredView(spec, warning) {
 function badge(token) {
   if (token === "training") return '<span class="badge training" title="Partition">TRAINING</span>';
   if (token === "holdout") return '<span class="badge holdout" title="Partition">HOLDOUT</span>';
+  if (token === "confirmation") return '<span class="badge holdout" title="Partition">CONFIRMATION</span>';
   if (token === "synthetic") return '<span class="badge synthetic" title="Provenance">SYNTHETIC</span>';
   return '<span class="badge real" title="Provenance ' + esc(token) + '">AUTHORIZED REAL</span>';
 }

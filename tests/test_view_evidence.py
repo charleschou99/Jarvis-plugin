@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,16 @@ def valid_view():
             "check_count": len(rows), "checks": rows,
             "server_runtime": {"expected": list(sys.version_info[:3]), "actual": {
                 "version": list(sys.version_info[:3]), "executable": "python", "pid": 1}}}
+
+
+class LabelTests(unittest.TestCase):
+    def test_every_partition_has_a_label_of_its_own_on_the_page(self):
+        """A token without one is drawn as the provenance AUTHORIZED REAL, whatever it says."""
+        root = Path(__file__).resolve().parents[1]
+        page = (root / "ui_assets/research_view.html").read_text(encoding="utf-8")
+        labels = dict(re.findall(r'if \(token === "(\w+)"\) return \'<span class="badge \w+" title="Partition">(\w+)</span>\'', page))
+        self.assertEqual(labels, {name: name.upper() for name in ("training", "holdout", "confirmation")})
+        self.assertEqual({name: check_view_host.BADGE_TEXT[name] for name in labels}, labels)
 
 
 class EvidenceTests(unittest.TestCase):

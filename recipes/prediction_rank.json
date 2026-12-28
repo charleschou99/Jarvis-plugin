@@ -1,0 +1,40 @@
+{
+  "id": "prediction-rank",
+  "module": "prediction_rank",
+  "measure": "rank correlation of the score with the later return",
+  "instrument_column": "instrument",
+  "decision_column": "decision_date",
+  "available_column": "available_at",
+  "outcome_start_column": "outcome_start",
+  "outcome_end_column": "outcome_end",
+  "entry_column": "outcome_start",
+  "session_column": "outcome_end",
+  "outcome_column": "outcome",
+  "score": {
+    "kind": "column",
+    "column": "score"
+  },
+  "benchmark": {
+    "kind": "zero"
+  },
+  "required_inputs": [
+    "instrument",
+    "decision_date",
+    "available_at",
+    "outcome_start",
+    "outcome_end",
+    "score",
+    "outcome"
+  ],
+  "checks": [
+    "One row for each instrument and period. All rows of a period share one decision and one outcome window.",
+    "The score was known at the decision, and the outcome starts after it.",
+    "Each period has at least three instruments with a score and an outcome.",
+    "Split the snapshot on the end of the outcome. Rows whose outcome is open across the cutoff are left out."
+  ],
+  "outputs": [
+    "Mean rank correlation per period with both t-statistics and an interval",
+    "Results by calendar year and by instrument, and the correlation of every period",
+    "How many outcome windows do not overlap, and how often the order of the instruments really changed"
+  ]
+}

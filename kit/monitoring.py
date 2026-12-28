@@ -19,7 +19,7 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 
 from . import archive, authority, configuration, datasets, exposure, gate, profiles, standing
-from .store import MALFORMED, Journal, Unreadable, encode, loads, read
+from .store import MALFORMED, Journal, Unreadable, coded, encode, loads, read
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ENV, LIMITS_ENV, ALERTS_ENV = "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR"
@@ -93,7 +93,7 @@ def require_build(state):
     with standing.Standing(state) as found:
         checked = build_check(found)
     if checked["status"] == "failed":
-        raise ValueError(checked["reason"])
+        raise coded("build_not_approved", checked["reason"])
 
 
 # ---------------------------------------------------------------- may this run start?
@@ -161,20 +161,17 @@ def _model(db, order_id):
     return _check("ok", f"Configuration {receipt['sha256']}.")
 
 
-def _holdout(db, names, partition):
-    if partition != "holdout":
+def _holdout(db, order_id, names, partition):
+    if partition not in ("holdout", "confirmation"):
         return _check("ok", "This is a training run. It does not open the holdout.")
-    if any(datasets.frozen_training(db, name) is None for name in names):
+    # The data of a confirmation is never frozen itself. It confirms the design that was frozen for this order.
+    if not datasets.frozen_orders(db, order_id) if partition == "confirmation" else any(datasets.frozen_training(db, name) is None for name in names):
         return _check("failed", "The training choices are not frozen, so the holdout stays closed.")
     # A register that cannot be read has its own check, and the study stops when it opens the register.
-    with suppress(sqlite3.Error, OSError, exposure.Unavailable):
-        path, used = exposure._location(db)[0], 0
-        if not path.is_file():
+    with suppress(exposure.Unavailable):
+        used, _ = exposure.used(db, names)
+        if not exposure._location(db)[0].is_file():
             return _check("ok", "No earlier look at this holdout is on record.")
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as register:
-            if exposure.damaged(register):
-                raise exposure.Unavailable
-            used = sum(register.execute("SELECT count(*) FROM looks WHERE role='holdout' AND data=? AND data!=''", (exposure.data_key(db, name),)).fetchone()[0] for name in names)
         return _check("ok", f"This holdout was used {used} time(s) before, so the result will be exploratory." if used else "No earlier look at this holdout is on record by its data. The study compares its events too.")
     return _check("not checked", "Earlier looks at this holdout are unknown, because the exposure register cannot be read.")
 
@@ -206,15 +203,15 @@ def study_checks(state, db, order_id, names, partition, *, bundled_only=False, w
             "approved_build": build_check(found),
             "method_and_order": _standing(found, [*found.of(order_id), *found.method(profiles.analysis_method(db.get(order_id)["output"] or {}))] if found.items else [], "Nothing this work order rests on is withdrawn."),
             "data": _standing(found, found.data(names, hashes) if found.items else [], _data(found, db, names)),
-            "source_file": _source(catalog, names), "model": _model(db, order_id), "holdout": _holdout(db, names, partition)}
+            "source_file": _source(catalog, names), "model": _model(db, order_id), "holdout": _holdout(db, order_id, names, partition)}
     checks["journal"] = _check("ok", "The journal took the entry of this run.") if writing else _writable(Path(state) / "journal.sqlite3", "The journal")
     try:
         register = _writable(exposure._location(db)[0], "The exposure register")
     except exposure.Unavailable as exc:
         register = _check("failed", str(exc))
-    if register["status"] == "failed" and partition == "holdout" and "No holdout is opened without" not in register["reason"]:
+    if register["status"] == "failed" and partition != "training" and "No holdout is opened without" not in register["reason"]:
         register["reason"] += " No holdout is opened without it."
-    if register["status"] == "failed" and partition != "holdout":
+    if register["status"] == "failed" and partition == "training":
         register = _check("not checked", register["reason"] + " Training goes on, and its look is added when the register is back.")
     checks["exposure_register"] = register
     checks["decision_history"] = _writable(Path(state) / gate.HISTORY, "The decision history") if who else _check("not checked", "Without an access policy there is no decision history.")
@@ -228,7 +225,7 @@ def before_study(args, db, run_id):
     # Holdout status is decided with the inputs, where the message says what to do next.
     failed = [found["reason"] for name, found in checks.items() if found["status"] == "failed" and name != "holdout"]
     if failed:
-        raise ValueError("This study was not started. " + " ".join(failed))
+        raise coded("preflight_failed", "This study was not started. " + " ".join(failed))
     if checks["approved_build"]["status"] == "ok":
         with db.db:
             standing.append(db, "build", {"build": build_digest(state=args.state)}, run_id)
@@ -238,14 +235,14 @@ def preflight(state, order_id, names, partition="training"):
     """The same question for a person who wants the answer first. Changes nothing."""
     gate.record(order_id)
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("Unknown run ID.")
+        raise coded("record_unknown", "Unknown run ID.")
     if gate.current():
         gate.current().data("boundary:use_cached_result", names)
     db = Journal.reader(state)
     try:
         order = db.get(order_id)
         if order["action"] != "order" or order["status"] != "ok":
-            raise ValueError("Give the run ID of a work order.")
+            raise coded("request_invalid", "Give the run ID of a work order.")
         checks = study_checks(state, db, order_id, names, partition)
     finally:
         db.db.close()
@@ -300,26 +297,27 @@ def _limits():
     if not named:
         return {}
     if not os.path.isabs(named):
-        raise ValueError(f"Set {LIMITS_ENV} to an absolute path.")
+        raise coded("limits_invalid", f"Set {LIMITS_ENV} to an absolute path.")
     value = read(named)
     if not isinstance(value, dict) or value.get("schema") != "jarvis-limits/1" or set(value) - {"schema", "window_days", "metrics", "tell", "drill"}:
-        raise ValueError("It needs schema jarvis-limits/1 and takes window_days, metrics, tell and drill.")
+        raise coded("limits_invalid", "It needs schema jarvis-limits/1 and takes window_days, metrics, tell and drill.")
     if "window_days" in value and (type(value["window_days"]) is not int or value["window_days"] < 1):
-        raise ValueError("window_days is a whole number of days.")
+        raise coded("limits_invalid", "window_days is a whole number of days.")
     metrics = value.get("metrics", {})
     if not isinstance(metrics, dict) or set(metrics) - set(METRICS):
-        raise ValueError(f"metrics takes {', '.join(METRICS)}.")
+        raise coded("limits_invalid", f"metrics takes {', '.join(METRICS)}.")
     for name, entry in metrics.items():
         if not isinstance(entry, dict) or set(entry) - {"limit", "owner", "response", "suspend"}:
-            raise ValueError(f"{name} takes limit, owner, response and suspend.")
+            raise coded("limits_invalid", f"{name} takes limit, owner, response and suspend.")
         if "limit" in entry:
-            _number(entry["limit"], name)
+            if _number(entry["limit"], name) > 1 and name != "run_time":
+                raise coded("limits_invalid", f"The limit of {name} is a share from 0 to 1. Write 0.05 for 5 percent.")
         if "suspend" in entry and (not isinstance(entry["suspend"], dict) or set(entry["suspend"]) != {"kind", "subject"} or entry["suspend"]["kind"] not in ("method", "dataset", "configuration")):
-            raise ValueError(f"suspend of {name} takes kind (method, dataset or configuration) and subject.")
+            raise coded("limits_invalid", f"suspend of {name} takes kind (method, dataset or configuration) and subject.")
     for name, limit in (value.get("drill") or {}).items():
         _number(limit, name)
     if not isinstance(value.get("tell", []), list) or not all(isinstance(role, str) and role.strip() for role in value.get("tell", [])):
-        raise ValueError("tell is a list of roles.")
+        raise coded("limits_invalid", "tell is a list of roles.")
     return value
 
 
@@ -329,7 +327,7 @@ def _number(value, name):
     except InvalidOperation:
         number = Decimal("NaN")
     if isinstance(value, bool) or not number.is_finite() or number < 0:
-        raise ValueError(f"The limit of {name} is a number of at least 0.")
+        raise coded("limits_invalid", f"The limit of {name} is a number of at least 0.")
     return number
 
 
@@ -346,7 +344,7 @@ def roles():
 def _when(text):
     moment = datetime.fromisoformat(text)
     if moment.tzinfo is None:
-        raise ValueError("a time without a zone")
+        raise coded("values_invalid", "a time without a zone")
     return moment
 
 
@@ -363,7 +361,7 @@ class _Counts:
     def journal(self, query, values=()):
         path = self.state / "journal.sqlite3"
         if not path.is_file():
-            raise ValueError("There is no journal here.")
+            raise coded("record_unknown", "There is no journal here.")
         db = Journal.reader(self.state)
         try:
             return [tuple(row) for row in db.db.execute(query, values)]
@@ -376,13 +374,15 @@ class _Counts:
     def denied_calls(self):
         path = self.state / gate.HISTORY
         if not path.is_file():
-            raise ValueError("There is no access policy history here, so no denial was recorded.")
+            raise coded("record_unknown", "There is no access policy history here, so no denial was recorded.")
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as db:
             return [(number, not allow, 1) for number, at, allow in db.execute("SELECT rowid, at, allow FROM authority_log") if self.inside(at)]
 
     def _endings(self):
+        # The last ending counts. A study that a person said had stopped can come back and be refused.
         return [(run_id, at, loads(details)["ending"]) for run_id, at, details in self.journal(
-            "SELECT a.id, e.at, e.details FROM attempt_events e JOIN attempts a ON a.seq=e.attempt WHERE e.kind='ended' AND a.source='study'")]
+            "SELECT a.id, e.at, e.details FROM attempt_events e JOIN attempts a ON a.seq=e.attempt WHERE e.kind='ended' AND a.source='study' "
+            "AND NOT EXISTS (SELECT 1 FROM attempt_events later WHERE later.attempt=e.attempt AND later.kind='ended' AND later.seq>e.seq)")]
 
     def refused_and_aborted_studies(self):
         from . import attempts
@@ -429,7 +429,7 @@ class _Counts:
             if ending in ("completed", "failed") and self.inside(at):
                 seconds = (_when(at) - _when(started[run_id])).total_seconds()
                 if seconds < 0:
-                    raise ValueError("a study ended before it started")
+                    raise coded("values_invalid", "a study ended before it started")
                 found.append((run_id, True, Decimal(str(round(seconds, 3)))))
         return found
 
@@ -499,7 +499,7 @@ def _evaluate(state, days):
 def report(state, *, days=None):
     """Count, compare with the host's limits and say what stands against relying on results. Changes nothing."""
     if days is not None and (type(days) is not int or days < 1):
-        raise ValueError("Give the window as a whole number of days.")
+        raise coded("request_invalid", "Give the window as a whole number of days.")
     window, unusable, _, found = _evaluate(state, days)
     lines, against = {}, []
     for name, (entries, line, limit) in found.items():
@@ -532,7 +532,7 @@ def require_within(state):
         against.append(problem or f"{len(alerts)} open alert(s)")
     against += _missing_entries(state)
     if against:
-        raise ValueError("Monitoring is not within limits. " + "; ".join(against) + ". Run monitor to see what is missing.")
+        raise coded("limits_exceeded", "Monitoring is not within limits. " + "; ".join(against) + ". Run monitor to see what is missing.")
 
 
 # ---------------------------------------------------------------- alerts
@@ -677,19 +677,19 @@ def acknowledge(state, alert_id, *, reason, by):
 
     def add(db):
         if alert_id not in {row["id"] for row in _alerts(db.db)}:
-            raise ValueError("No open alert has this ID.")
+            raise coded("alert_unknown", "No open alert has this ID.")
         return standing.append(db, "acknowledge", {**record, "counted": counted}, alert_id)
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("No open alert has this ID.")
+        raise coded("alert_unknown", "No open alert has this ID.")
     db = Journal.reader(state)
     try:
         metric = next((row["metric"] for row in _alerts(db.db) if row["id"] == alert_id), None)
     finally:
         db.db.close()
     if metric is None:
-        raise ValueError("No open alert has this ID.")
+        raise coded("alert_unknown", "No open alert has this ID.")
     try:
         counted = sorted(_counted(getattr(_Counts(state, datetime.min.replace(tzinfo=timezone.utc), datetime.now(timezone.utc)), metric)()))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error) as exc:
-        raise ValueError(f"The alert stays open: what counts for {metric} cannot be read now, so nobody can say what is acknowledged. {exc}") from None
+        raise coded("record_unreadable", f"The alert stays open: what counts for {metric} cannot be read now, so nobody can say what is acknowledged. {exc}") from None
     return {"alert_id": alert_id, "acknowledged": standing.write(state, add), **record}

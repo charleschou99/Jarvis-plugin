@@ -3,6 +3,7 @@ from contextlib import closing
 import csv
 from datetime import date, timedelta
 import json
+import random
 import os
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import evidence_support
 from holdout_fixtures import CUTOFF, ROOT, Desk, JournalCase, Panel, csv_bytes, dump, events, freshness, known
 from kit import engine, exposure, outcomes, validation
 from kit.store import Journal, digest, encode
@@ -87,9 +89,9 @@ class OneSplit(JournalCase):
     def test_shared_rows_do_not_make_one_dataset_and_seen_ones_are_not_new(self):
         rows = known(event_type=lambda *_: None)
         self.real("first", rows)
-        self.desk.holdout("first")
+        self.desk.holdout("first", before_09=True)  # The present rules open no holdout whose rows identify no event.
         self.real("longer", [*rows, *known("NEW", (), ("2025-03-03",), event_type=lambda *_: None)])
-        order = self.desk.opened("longer", "second", LATER)
+        order = self.desk.opened("longer", "second", LATER, before_09=True)
         lineage = {row[0]: json.loads(row[2]) for row in dump(self.desk.state)["journal.sqlite3:dataset_lineage"]}
         self.assertEqual(lineage["longer"]["overlaps"], ["first"])
         self.assertEqual(freshness(self.desk.study(order, "longer", "holdout")), "repeated")
@@ -104,6 +106,8 @@ class OneSplit(JournalCase):
         self.assertTrue(all("same data" in text for code, text in results if code), results)
 
     def test_a_split_and_a_freeze_read_and_write_under_one_lock(self):
+        """The split reads under the lock. The freeze reads a large file before it, so that nobody waits, and decides and writes under it: there
+        it takes only rows with the digest of the split, after every question was asked again (test_readiness.Unlocked)."""
         # Two processes seldom meet in the short time between the check and the write, so look for the lock itself.
         from kit import datasets
         self.real("first", known())
@@ -118,9 +122,15 @@ class OneSplit(JournalCase):
                     locked.append(True)
             return read(*args)
 
-        with patch.object(datasets, "snapshot", snapshot):
+        store, stored = datasets._store_rows, []
+
+        def storing(db, *args):
+            stored.append(db.db.in_transaction)
+            return store(db, *args)
+
+        with patch.object(datasets, "snapshot", snapshot), patch.object(datasets, "_store_rows", storing):
             self.desk.opened("first")
-        self.assertEqual(locked, [True, True])
+        self.assertEqual((locked, stored), ([True, False], [True, True]))
 
     def test_an_alias_never_reopens_training_or_holdout(self):
         rows = known()
@@ -178,8 +188,12 @@ class OneSplit(JournalCase):
             self.desk.split("first")
             path.write_bytes(original)
             training = self.desk.study(order, "first")
-            self.desk.freeze(training)
+            # The freeze reads before the lock and looks at the file again under it. A file that changed in between opens nothing.
+            self.assertIn("is not the registered one", self.desk.refused("freeze-training", run=training["run_id"], **evidence_support.ready(self.desk.state, training["run_id"])))
         self.assertEqual(len(reads), 2)  # The split and the freeze each hash and use one read.
+        path.write_bytes(original)
+        self.desk.freeze(training)
+        path.write_bytes(original.replace(b"21.", b"99."))
         # A source file that is no longer the registered one stops the study. The rows recorded at the split are used once it is back.
         self.assertIn("is not the registered one", self.desk.refused("study", parent=order, dataset_id="first", partition="holdout"))
         path.write_bytes(original)
@@ -256,7 +270,14 @@ class Events(JournalCase):
         result = self.desk.holdout("first")
         self.first = freshness(result), self.desk.validate(result)
         self.real("later", later)
-        self.result = self.other.holdout("later", "second", cutoff, columns)
+        try:
+            self.result = self.other.holdout("later", "second", cutoff, columns)
+        except ValueError as refused:
+            # A claim to confirm keeps a holdout shut that is not shown to be new, and nothing of it is kept. An estimate opens it and says so.
+            self.assertRegex(str(refused), "still sealed.*not shown to be new")
+            self.assertEqual(dump(self.other.state)["journal.sqlite3:dataset_freezes"], [])
+            self.result = self.other.holdout("later", "third", cutoff, columns, claim="estimate")
+            self.assertNotEqual(freshness(self.result), "fresh")
         return freshness(self.result), self.other.validate(self.result) == "validated"
 
     def test_new_names_order_and_values_do_not_make_events_new(self):
@@ -282,8 +303,9 @@ class Events(JournalCase):
         issuer = {"issuer": lambda number, _: f"Company {number}"}
         cases = {"type": (known(), known(event_type=lambda *_: "removal", **late)),
                  "source": (known(source_event_id=lambda number, _: f"other-{number}"), known(source_event_id=lambda number, _: f"wire-{number}", **late)),
-                 "window": (known(entry_date=lambda _, day: day, exit_date=lambda *_: "2025-03-01"),
-                            known(event_type=lambda *_: "removal", entry_date=lambda _, day: day, exit_date=lambda *_: "2025-03-02", **late)),
+                 # A training event ends on its own day. One that is open across the cutoff is left out of both sides.
+                 "window": (known(entry_date=lambda _, day: day, exit_date=lambda number, day: "2025-03-01" if number > 2 else day),
+                            known(event_type=lambda *_: "removal", entry_date=lambda _, day: day, exit_date=lambda number, day: "2025-03-02" if number > 2 else day, **late)),
                  "issuer": (known(**issuer), known("BBB", **issuer, **late))}
         for name, files in cases.items():
             with self.subTest(name):
@@ -315,6 +337,24 @@ class Events(JournalCase):
         result = self.desk.holdout("daily")
         self.assertEqual((freshness(result), self.desk.validate(result)), ("fresh", "validated"))
 
+    def test_a_file_of_rows_with_few_numbers_is_compared_as_a_whole(self):
+        days = [str(date(2025, 1, 1) + timedelta(days=number)) for number in range(30)]
+
+        def universe(seed, digits, prefix="N", names=20):
+            source = random.Random(seed)
+            return [{"date": day, "instrument": f"{prefix}{name}", "ret": f"{source.gauss(0, 2):.{digits}f}"} for day in days for name in range(names)]
+
+        def agrees(new, old):
+            stored = {int(key[:16], 16) for row in old for key in exposure.event_keys(row, "date")[0]}
+            return exposure.few_agree(new, "date", stored)
+        old = universe(1, 2)
+        renamed = [{**row, "instrument": row["instrument"] + ".US"} for row in old]
+        self.assertTrue(agrees(renamed, old))
+        self.assertTrue(agrees(renamed[300:] + universe(2, 2, "Z", 25), old))  # Only a part of the file is the same.
+        # Another universe on the same days has equal numbers by chance, the more so the coarser they are.
+        for digits in (0, 1, 2):
+            self.assertEqual([seed for seed in range(3, 13) if agrees(universe(seed, digits, "Z", 100), universe(99, digits, "N", 100))], [])
+
     def test_few_numbers_and_numbers_that_are_names_are_not_compared(self):
         def near(one, other):
             return bool(set(exposure.event_keys(one, "date")[0]) & set(exposure.event_keys(other, "date")[2]))
@@ -324,7 +364,7 @@ class Events(JournalCase):
             self.assertFalse(near({**one, **changes}, {**one, "instrument": "B", **changes}))
         names = {"date": "2025-01-02", "x": "1", "y": "2", "cusip": "037833100", "event_id": "7", "source_event_id": "8"}
         self.assertFalse(near({**names, "instrument": "A", "cusip": ""}, {**names, "instrument": "B", "cusip": ""}))
-        # Renaming a column does not hide equal measurements.
+        # Renaming a column does not hide equal measurements. Rows with fewer numbers are compared as a file, above.
         self.assertTrue(near(one, {"date": "2025-01-02", "instrument": "B", "p": "1.0", "q": "2", "r": "3"}))
 
     def test_a_register_from_the_earlier_format_stops_the_holdout(self):
@@ -358,10 +398,12 @@ class Events(JournalCase):
         for number, (name, changes) in enumerate(unclear.items()):
             with self.subTest(name):
                 self.real(f"unclear-{number}", known(f"Z{number}", **changes))
-                desk = Desk(self.root / f"unclear-{number}")
-                result = desk.holdout(f"unclear-{number}")
+                desk, older = Desk(self.root / f"unclear-{number}"), Desk(self.root / f"older-{number}")
+                with self.assertRaisesRegex(ValueError, "still sealed.*(do not identify their observation|not shown to be new)"):
+                    desk.holdout(f"unclear-{number}")
+                result = older.holdout(f"unclear-{number}", before_09=True)
                 self.assertEqual(freshness(result), "unknown")
-                self.assertIn("exploratory", desk.validate(result))
+                self.assertIn("exploratory", older.validate(result))
 
     def test_the_issuer_relates_a_file_without_instruments(self):
         issuer = {"issuer": lambda number, _: f"Company {number}"}
@@ -419,7 +461,16 @@ class Register(JournalCase):
             with self.subTest(path), patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": path}):
                 desk = Desk(self.root / f"desk-{number}")
                 before = other.read_bytes()
-                order = desk.opened("panel")
+                order = desk.order(typed=CUTOFF)
+                desk.split("panel")
+                training = desk.study(order, "panel")
+                with self.assertRaisesRegex(ValueError, "still sealed.*No holdout is opened without"):
+                    desk.freeze(training)
+                with closing(sqlite3.connect(desk.state / "journal.sqlite3")) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM dataset_freezes").fetchone()[0], 0)
+                with patch.dict(os.environ):
+                    self.own_register()
+                    desk.freeze(training)
                 result = engine.operate(desk.state, "study", parent=order, dataset_id="panel", partition="holdout")
                 self.assertEqual(result["status"], "failed")
                 self.assertIn("No holdout is opened without", result["output"]["error"])
@@ -430,7 +481,7 @@ class Register(JournalCase):
         self.share_register()
         self.assertEqual(freshness(desk.study(order, "panel", "holdout")), "fresh")
         self.real("moved", [*known("BBB")[:2], known()[2], *known("BBB")[3:]])
-        self.assertEqual(freshness(Desk(self.root / "another").holdout("moved", "second", "2025-01-07")), "repeated")
+        self.assertEqual(freshness(Desk(self.root / "another").holdout("moved", "second", "2025-01-07", claim="estimate")), "repeated")
 
     def test_looks_from_an_older_version_count(self):
         self.real("first", known())
@@ -441,7 +492,7 @@ class Register(JournalCase):
         # The older version kept no register.
         (self.desk.state / "exposure.sqlite3").unlink()
         self.real("later", known(event_id=lambda number, _: f"n{number}"))
-        self.assertEqual(freshness(self.desk.holdout("later", "second")), "repeated")
+        self.assertEqual(freshness(self.desk.holdout("later", "second", claim="estimate")), "repeated")
 
     def test_an_unreadable_earlier_study_leaves_freshness_unknown(self):
         self.real("first", known())
@@ -450,7 +501,14 @@ class Register(JournalCase):
             db.execute("UPDATE runs SET input='{' WHERE id=?", (run["run_id"],))
         (self.desk.state / "exposure.sqlite3").unlink()
         self.real("later", known("BBB"))
-        self.assertEqual(freshness(self.desk.holdout("later", "second")), "unknown")
+        order = self.desk.order("second", typed=CUTOFF, claim="estimate")
+        self.desk.split("later")
+        training = self.desk.study(order, "later")["run_id"]
+        given = evidence_support.ready(self.desk.state, training)
+        said = self.desk.refused("freeze-training", run=training, **given)  # Only the opening reads the earlier studies, so only it can say this.
+        self.assertIn("`holdout_used`: The holdout is not shown to be new", said)
+        self.desk.do("freeze-training", run=training, **{**given, "accepted_warnings": sorted([*given.get("accepted_warnings", ()), "holdout_used"])})
+        self.assertEqual(freshness(self.desk.study(order, "later", "holdout")), "unknown")
 
 
 class OldSplits(JournalCase):
@@ -552,6 +610,47 @@ class Intervals(JournalCase):
                 self.assertRegex(message, "after its|not a valid date")
         self.assertEqual(dump(self.desk.state)["journal.sqlite3:dataset_splits"], [])
 
+    def test_a_start_with_a_name_of_its_own_counts_when_it_is_named(self):
+        rows = [{"bought" if name == "entry_date" else name: value for name, value in row.items()} for row in self.rows]
+        self.register(Panel("own", rows))
+        self.assertIn("Check its name", self.desk.refused("split-dataset", dataset_id="own", training_through="2031-02-03", date_column="exit_date", entry_column="nothing"))
+        with self.assertRaisesRegex(ValueError, "no holding periods"):
+            engine.operate(self.desk.state, "split-dataset", dataset_id="own", user_column="bought", seed="1", training_fraction="0.5", entry_column="bought")
+        record = self.desk.do("split-dataset", dataset_id="own", training_through="2031-02-03", date_column="exit_date", entry_column="bought")
+        self.assertEqual([item["source_row"] for item in record["intervals"]["purged"]], self.crossing("2031-02-03"))
+
+    def test_a_file_split_by_an_earlier_day_leaves_out_what_ends_after_the_cutoff(self):
+        """Split by the decision, a training row would hold an outcome from after the cutoff."""
+        cutoff = "2025-01-31"
+        rows = [{**row, "outcome_start": row["date"], "outcome_end": "2025-02-10" if number == 2 else row["date"]} for number, row in enumerate(known())]
+        self.register(Panel("early", rows))
+        record = self.desk.split("early", cutoff)
+        self.assertEqual([item["source_row"] for item in record["intervals"]["purged"]], [3])
+        self.assertEqual(record["partitions"]["training"]["row_count"], 2)
+
+    def test_an_older_split_by_an_earlier_day_is_not_used(self):
+        """The holding period itself does not cross the cutoff, and the time from the decision to its end does."""
+        from kit import datasets
+        for name, start, end, crosses in (("over", "2025-02-05", "2025-02-10", True), ("before", "2025-01-30", "2025-01-31", False)):
+            with self.subTest(name):
+                rows = [{**row, "available_at": "2025-01-01", "entry_date": start if number == 2 else row["date"], "exit_date": end if number == 2 else row["date"]} for number, row in enumerate(known())]
+                self.register(Panel(name, rows))
+                record = split_as_before(self.desk, name)
+                db = Journal(self.desk.state)
+                try:
+                    self.assertEqual(datasets._crosses(db, datasets.registry(ROOT), record, ("entry_date", "exit_date")), crosses)
+                finally:
+                    db.db.close()
+
+    def test_dates_have_one_form(self):
+        """Python 3.11 and later read more forms, and one file must mean the same everywhere."""
+        for number, form in enumerate(("2031-W09-1", "20310303", "2031-03-03T24:00:00", "2031-3-3", " ", "2031-062")):
+            with self.subTest(form):
+                self.assertIsNone(exposure._instant(form))
+                self.register(Panel(f"form-{number}", [{**row, "entry_date": form} if place == 1 else row for place, row in enumerate(self.rows)]))
+                self.assertIn("Write 2025-01-31", self.desk.refused("split-dataset", dataset_id=f"form-{number}", training_through="2031-02-03", date_column="exit_date"))
+        self.assertEqual(exposure._instant("2031-03-03T01:00:00+02:00"), "2031-03-02T23:00:00+00:00")
+
     def test_an_old_crossing_split_is_replaced_under_a_new_id(self):
         order = self.order()
         split_as_before(self.desk, "held", "exit_date", "2031-02-03")
@@ -562,6 +661,93 @@ class Intervals(JournalCase):
         self.register(Panel("held-2", [], content=HELD.read_bytes()))
         self.assertEqual(len(self.desk.split("held-2", "2031-02-03", "exit_date")["intervals"]["purged"]), 5)
         self.desk.freeze(self.desk.study(order, "held-2"))
+
+
+class Named(unittest.TestCase):
+    """The method says which columns hold the instrument and the holding period when the file calls them otherwise."""
+
+    def test_an_outcome_window_or_a_declared_column_identifies_an_event(self):
+        row = {"outcome_start": "2020-01-02", "outcome_end": "2020-01-31", "instrument": "AAA", "outcome": "0.1"}
+        self.assertTrue(exposure.event_keys(row, "outcome_end")[3])
+        order = {"analysis_method": {"instrument_column": "contract", "entry_column": "opened", "exit_column": "closed"}}
+        other = {"opened": "2020-01-02", "closed": "2020-01-31", "contract": "AAA", "outcome": "0.7"}
+        first, second = {"observations": ([row], "outcome_end")}, {"observations": ([other], "closed")}
+        self.assertFalse(exposure._keys(second)[3])
+        stored, same, maybe, identified, _ = exposure._keys(second, order)
+        self.assertTrue(identified)
+        self.assertTrue(exposure._keys(first)[0] & (same | maybe))  # One instrument over one time, whatever the columns are called.
+        self.assertTrue(exposure._keys(second)[0] & same)  # The same row, seen by a method that names nothing.
+
+
+class Chance(unittest.TestCase):
+    """Equal measurements that chance explains are no look. No journal: the register is compared as a study would."""
+    def panel(self, seed, *, names=10, periods=120, start=0, places=4, scores=("-2", "-1", "0", "1", "2")):
+        source = random.Random(seed)
+        return [{"date": day, "instrument": f"N{name}", "event_type": "rank", "available_at": day + "T10:00:00Z", "score": source.choice(scores),
+                 "outcome": f"{source.gauss(0, 0.02):.{places}f}", "cost": "0.001"}
+                for day in (str(date(2000, 1, 1) + timedelta(days=start + number)) for number in range(periods)) for name in range(names)]
+
+    def said(self, earlier, rows):
+        """What opening ``rows`` as a holdout says after the looks ``earlier``, each (rows, role, data)."""
+        with closing(sqlite3.connect(":memory:")) as register:
+            register.execute("CREATE TABLE looks (seq INTEGER PRIMARY KEY, look TEXT, role TEXT, data TEXT, part TEXT, status TEXT)")
+            register.execute("CREATE TABLE seen (digest TEXT, part TEXT, PRIMARY KEY (digest, part))")
+            for number, (seen, role, data) in enumerate(earlier):
+                exposure._add(register, str(number), role, data, exposure._keys({"observations": (seen, "date")})[0], "x")
+            return exposure._compared(register, False, "own", "holdout", exposure._keys({"observations": (rows, "date")}), False)
+
+    def moved(self, rows, days=365):
+        def on(day):
+            return str(date.fromisoformat(day) + timedelta(days=days))
+        return [{**row, "date": on(row["date"]), "available_at": on(row["date"]) + "T10:00:00Z"} for row in rows]
+
+    def test_coarse_values_that_agree_by_chance_are_new(self):
+        training, holdout = self.panel(1, periods=240), self.panel(2, start=240)
+        later = self.panel(3, start=400)
+        self.assertEqual(self.said([(training, "training", "own")], holdout)["holdout_freshness"], "fresh")
+        self.assertEqual(self.said([(training, "training", "own"), (holdout, "holdout", "first")], later)["holdout_freshness"], "fresh")
+
+    def test_a_few_controls_that_find_nothing_prove_nothing(self):
+        """Values so coarse that only two others lie near them: a small file gives a hundred controls, and none of them agreed by luck."""
+        self.assertGreater(exposure._at_most(0, 100, ("who", 0), False), 2)
+        self.assertEqual([exposure._at_most(0, *case) for case in ((100_000, ("who", 0), False), (100, ("day", 0), False), (2, ("who", 0), True))], [0, 0, 0])
+        alarms = 0
+        for seed in range(60):
+            earlier, later = self.panel(seed, names=5, periods=23, places=2), self.panel(seed + 500, names=5, periods=10, places=2, start=100)
+            alarms += self.said([(earlier[:75], "training", "own"), (earlier[75:], "holdout", "first")], later)["holdout_freshness"] != "fresh"
+        self.assertLessEqual(alarms, 1)
+
+    def test_moved_and_renamed_rows_are_still_recognised(self):
+        rows = self.panel(1)
+        other = self.panel(2, start=200)
+        fine = self.panel(4, places=9, names=2, periods=40)
+        cases = {"another year": (rows, self.moved(rows)), "other names": (rows, [{**row, "instrument": "X" + row["instrument"]} for row in rows]),
+                 "a tenth": (rows, self.moved(rows[:120]) + other[120:]), "one row of fine values": (fine, self.moved(fine[:1]) + other[:80])}
+        for name, (seen, later) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.said([(seen, "holdout", "first")], later)["holdout_freshness"], "unknown")
+
+    def test_rows_in_a_row_are_recognised_however_coarse_they_are(self):
+        rows = self.panel(1, names=1, periods=200, places=2, scores=("-1", "1"))
+        later = self.moved(rows)
+        self.assertEqual(self.said([(rows, "holdout", "first")], later)["holdout_freshness"], "unknown")
+        self.assertEqual(self.said([(rows, "holdout", "first")], self.panel(9, names=1, periods=200, places=2, scores=("-1", "1"), start=500))["holdout_freshness"], "fresh")
+
+    def test_only_the_training_run_is_not_called_an_earlier_study(self):
+        rows = self.panel(1, places=9, periods=40)
+        note = self.said([(rows, "training", "own")], self.moved(rows))["note"]
+        self.assertIn("training run on this same data", note)
+        self.assertNotIn("earlier study", note)
+        self.assertIn("earlier study", self.said([(rows, "training", "other")], self.moved(rows))["note"])
+
+    def test_copies_are_recognised_and_other_data_is_not_over_seeded_sizes(self):
+        source = random.Random(5)
+        for seed in range(4):
+            shape = {"names": source.randint(1, 3), "periods": source.randint(20, 30), "places": source.randint(4, 6)}
+            rows = self.panel(seed, **shape)
+            look = [(rows, "holdout", "first")]
+            self.assertEqual(self.said(look, self.moved(rows))["holdout_freshness"], "unknown", (seed, shape))
+            self.assertEqual(self.said(look, self.panel(seed + 100, start=900, **shape))["holdout_freshness"], "fresh", (seed, shape))
 
 
 class Qualify(JournalCase):

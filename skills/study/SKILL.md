@@ -3,24 +3,73 @@ name: study
 description: Turn an approved brief into a study work order and verify research results against the idea profile’s analysis method and source data.
 ---
 
-Start the order from the recorded approval of the exact reviewed draft and hash. A revised brief needs a fresh approval. Use registered dataset IDs for observations and, for P&L, for both the ledger and independent marks. Record each dataset's split before exploratory calculations, feature construction or study execution. Before examining analytical results, set the split required by the method: a cutoff and date column for a chronological split, or a user column and training percentage for a user-based split. Use only the training partition to explore, select features or fit parameters. Once the researcher freezes those choices, record the successful training run with `jarvis_freeze_training` and evaluate the holdout with the same work order and input IDs. With each result, state its `exposure`: whether the holdout is fresh, repeated or unknown, the number of earlier looks and what was checked. Report any `shared_exposure` and `timing_limitation`, and never add overlapping trades together as independent samples. Cite the source version and hash, partition hash, and recorded split rule. Identify synthetic evidence. Distinguish the approved question from proposed mechanics and unresolved data checks. Record the risks that can materially change the conclusion. Explain sensitive or concentrated results with evidence. When computing P&L, reconcile each dated mark to the trades, lifecycle stages and signed cash flows that drove it. State the limits of observation. When the brief has a specification, report the rows it left out and why. `specification.trace` in the result shows how each row led to the reported number. When a result carries `notice` or a failed `blind_check`, say so before the number. Agreement with an independent calculation approves nothing, and only a person resolves a disagreement. Record a material error in the shared journal, then link the correction and verification evidence.
+A study needs two decisions of a person: they approve the brief, and later open the holdout. Do the rest. Ask only for facts nobody else knows. Never take silence or "go on" for a decision.
 
-Read the approved profile ID, revision, and analysis method from the brief. Work orders use that frozen revision. If the method needs implementation, use the `analysis-recipe` guide when the researcher requests development. Record the implemented method in a new profile revision and obtain approval of its new brief before execution. A work order can also report that the method no longer matches its installed implementation, for example after a Jarvis update. Save a new profile revision with `jarvis_revise_profile` to bind the current implementation, then obtain approval of its brief.
+## 1. Train
 
-## Count the attempts
+1. The dataset is registered and split before anybody looks at it, see `jarvis-start`.
+2. Call `jarvis_create_work_order` with the approval of exactly this brief. If the method is missing or changed, follow `analysis-recipe`.
+3. Call `jarvis_run_study` with `order_id`, `dataset_id` and `partition: "training"`. Explore, select and fit on training rows only.
+4. Read the result with `jarvis_get_run`: rows left out and why, `specification.trace`, `exposure`, `timing_limitation`. Compute a few rows by hand. Failed runs and retries count too. Give a repeated run its reason as `variation_reason`. A training result is never `promising`.
 
-Every study is registered as an attempt before it reads a row, including failed runs and retries. Use `jarvis_assess_family` before proposing a validated conclusion, and whenever someone asks how much was tried. Repeat its `statement`, each gap in the history and each reason for HOLD. "limits met" is not an approval. Never write "validated" without the number of attempts beside it: use `attempts_note`. Ask whether anything was tried outside Jarvis. The researcher records that with `run.py declare-attempts IDEA --count N --by NAME --note TEXT`. Jarvis cannot check it.
+## 2. Attach what happened before
 
-A study without a locked protocol can be recorded as validated only when its family's history has no gap and every other attempt that was given data is one of two things: the same design on the same data, or the same design on other data whose own holdout was evaluated and met the same criteria. Another design, a holdout that failed or a training run that was never followed by its holdout is a search or a contradiction. Then the researcher has to lock a protocol and use a final holdout nobody has seen. Lock one before trying several tickers, periods or designs.
+Call `jarvis_attach_log` with the `training_run_id` and
 
-Report how many other holdouts were evaluated and how many did not meet their criteria. `related_ideas` lists saved ideas that the duplicate check calls related and that are not counted. Show them and ask the researcher whether they are the same search. If so, the researcher runs `link_command`. The check can miss an idea whose question and hypothesis were both reworded, so also ask for earlier work under other words. When `attempts_note` says what held when the result was recorded and what holds now, report both.
+- `entries`: every step on this question or data, also outside Jarvis or failed, each as `{"at", "what", "rows_through", "result_seen", "design"}`. `rows_through` is the date of the last row whose values were read, or null. `result_seen`: was any outcome shown? `design` is a short label, the same for the same design, or null. For a run of the approved brief after its approval give its `brief_sha256`: it is no new attempt. One entry per try and per variant of a grid.
+- `texts`: each statement made to the person about what the study will show or what Jarvis does, word for word.
+- `cost_basis`: what the person says trading and holding cost, as numbers with units, and whether each is for one side or a round trip: ask. Leave it out if they said nothing.
 
-## Record the research conclusion
+If truly nothing came before, the person has to say so: `nothing_to_add: true` with their name as `person`, and no `entries`. Never say it for them, never shorten the log and never write it from memory if a record exists. After a later training run attach what followed.
 
-A finished calculation is immediately available through `jarvis_recall`. Report the measured result separately from the interpretation. Use `jarvis_record_conclusion` only for an explicit researcher conclusion, with the run ID, `jarvis_get_run` evidence hash, rationale and reopening condition. Keep tentative discussion in chat. Pausing and superseding have separate meanings. Neither changes an approval.
+## 3. Get a second calculation
 
-After a study completes, or when comparing revisions, cohorts, or P&L drawdown, use the OpenUI dashboard in `jarvis_view_evidence` by default to present verified results. Include the readable numerical fallback (`text_fallback`) without starting a new run. A historical comparison is the same idea and the same partition measured again, for example after a dataset revision. Training and holdout of one work order are a labelled pair, with each partition's numbers, not an original design and a revision. A run that cannot be verified is listed and not plotted. Keep synthetic evidence separate from real evidence, and keep the training partition separate from holdout. Showing the view does not escalate approval or grant execution authority.
+A brief with `claim: confirm` needs one. It needs a fresh agent or a person who knows neither the result, your code nor this conversation. Never do it yourself.
 
-When supplied, include `event_definition` and decimal `round_trip_cost` in study units in the profile before review. For a paired-event validation, show the proposed `validation_criteria` with integer `min_sample_size` and decimal string `mean_excess_above` in the exact brief. Never add criteria after seeing the results. Validation requires a qualifying first holdout result after a documented freeze, independent operator inputs and explicit interpretation. Synthetic and previously examined samples remain exploratory.
+1. Call `jarvis_blind_packet` with the training run as `run_id`. A long packet comes in parts: while `next_action` names a `first_row`, call again with it and this `packet_id`. Without `packet_id` you hand out a new packet. For a long one set `to_file: true` and hand over the file.
+2. Hand over the first part and the rows of all others, or the file, nothing else. Its `instructions` and `answer_format` say everything.
+3. Pass the answer on unchanged with `jarvis_blind_compare`: `run_id`, `answer`. Every comparison stays on record. Never correct an answer, and never retry until one agrees.
+4. On a disagreement find the cause and show it to the person. If the study is wrong, correct it and train again. If the other calculation is wrong, only the person can record that, with `jarvis_blind_resolve`: `decision: "accept_primary"`, their name as `reviewer`, the cause as `note`. A claim to confirm then needs one more fresh calculation that agrees.
 
-An approval or work order saved before Jarvis became finance-only gives no permission for a new run on nonfinancial work. Its recorded results stay readable. The held windows recipe is a test method: it runs on synthetic evidence only, and its result cannot be recorded as validated.
+With a command line: `run.py` with `blind-packet`, `blind-compare` and `blind-resolve`.
+
+## 4. Get a review
+
+1. Call `jarvis_review_packet` with the `training_run_id`. It comes in parts or `to_file` too. Give all of it, and nothing else, to a fresh reviewer: another agent without this conversation, or a person. If there is none, say so and go on. Never play the reviewer.
+2. Pass the answer on unchanged with `jarvis_submit_objections`: `training_run_id`, `answer`. Jarvis marks each objection `upheld`, `rejected` or `not_testable`.
+3. Correct what was rightly upheld, then ask again with a new packet, at most three rounds. A person decides what stays open, see 6.
+
+## 5. Check and correct
+
+Call `jarvis_check_study` with the `training_run_id`. Follow `next_action`, and work through `blockers` and `warnings`: each has a `statement`, a `fix` and often the `tool` for it.
+
+- An error in the code or the record: correct it, train again, and repeat 2 to 5. If the design is unchanged, the approval stays valid, see `analysis-recipe`.
+- Anything that changes the design, such as a rule, cost, claim, tolerance or the evidence plan: save a new revision, frame it and have it approved again. The earlier version stays an attempt. Never do this to rescue a result.
+- `training_against_claim`, `one_bet` or `too_little_data` as blockers usually cannot be repaired with this data. Then end the study as exploratory.
+- If a warning names two readings, ask the person which one holds. Never choose the cheaper one.
+- `earlier_look`, or an error in the holdout file: while nobody opened it, register the corrected or same file under a new ID with `replaces`. It can take a later cutoff, which needs approval.
+- Repair each warning or have it accepted, see 6. With `dates_not_over`, `register_not_shared`, `history_incomplete` or `not_countable` the result would count less.
+
+Repeat until `ready` is true, or only the person can help. Never word anything so that a check stays silent.
+
+## 6. The second decision
+
+Open objections come first. Show each with what its check found. Record their decision with `jarvis_resolve_objection`: `objection_id`, `decision` (`accept_study` or `accept_objection`), their name as `reviewer`, their reason as `note`. Then check again. An accepted objection means a changed design.
+
+When `ready` is true, show the `screen` word for word. Ask once: do they accept every warning and open the holdout? It works once. Jarvis cannot check who decides: never accept one for them or give a name without their answer.
+
+Only after a clear yes to this screen call `jarvis_freeze_training` with `training_run_id`, the latest `readiness_sha256`, their name as `person` and the accepted codes as `accepted_warnings`. If something changed, show the new screen and ask again. If a custodian keeps the holdout, the first call writes a request: pass it on. After the release, check and ask again. Then call `jarvis_run_study` once, same order and dataset, `partition: "holdout"`.
+
+## 7. The verdict
+
+Read the holdout run with `jarvis_get_run`. State its unit, sample, `exposure`, every warning and the attempts, also if disappointing. Quote the `statement` in its `grade` word for word: the mean after costs, its range, whether the answer is clear. If it carries `notice` or a failed `blind_check`, say so before the number. This holdout is used.
+
+- `exploratory` supports no conclusion about the idea.
+- `historical_holdout` is the most for data from before the approval. Never call it validated, and `promising` only if the answer is clear.
+- `confirmed` needs observations from after the approval. Register them as a new dataset with the same columns, unsplit. Ask `jarvis_check_study` with the `training_run_id` and this `confirmation_dataset_id`. Once it is `ready`, call `jarvis_run_study` once with the same `order_id`, that `dataset_id` and `partition: "confirmation"`. If it has `warnings`, ask as in 6 and add the same three values. It needs an opened holdout of the same order that did not miss its criteria, and a shared register of looks, `JARVIS_EXPOSURE_FILE`.
+
+Call `jarvis_assess_family` before proposing any conclusion. Repeat its `statement`, each gap in the history and each reason for HOLD. Ask whether `related_ideas` are the same search. Attempts outside Jarvis are recorded by the person with `run.py declare-attempts IDEA --count N --by NAME --note TEXT`. A result picked from a search needs a locked protocol, see `research-framing`.
+
+Use `jarvis_record_conclusion` only for a conclusion that the person states, with the run ID, `evidence_sha256`, the reason and what would reopen the question. Jarvis refuses `validated` for anything but a confirmed result. Never write "validated" without `attempts_note` beside it.
+
+Show verified results with `jarvis_view_evidence` and its `text_fallback`. Keep synthetic and real evidence apart. A P&L study also needs a ledger and independent marks: reconcile them.

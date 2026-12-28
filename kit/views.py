@@ -987,6 +987,9 @@ def _historical_section(models, warnings):
     return _historical(ordered)
 
 
+PARTITIONS = ("training", "holdout", "confirmation")
+
+
 def _partition_pairs(models):
     """Training and holdout of one idea, labelled as partitions rather than a design revision."""
     grouped = {}
@@ -1244,8 +1247,8 @@ def _text(spec, warnings):
         lines.append(f"Rationale: {spec['rationale']}")
     if spec.get("priority"):
         lines.append(f"Priority: {spec['priority']}")
-    provenance = [badge for badge in spec["provenance_badges"] if badge not in ("training", "holdout")]
-    partitions = [badge for badge in spec["provenance_badges"] if badge in ("training", "holdout")]
+    provenance = [badge for badge in spec["provenance_badges"] if badge not in PARTITIONS]
+    partitions = [badge for badge in spec["provenance_badges"] if badge in PARTITIONS]
     if provenance:
         lines.append("Provenance: " + ", ".join(provenance))
     if partitions:

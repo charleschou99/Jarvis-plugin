@@ -6,7 +6,7 @@ import json
 import re
 
 from . import design as designs, gate, interpretations, profiles, standing, warm
-from .store import MALFORMED
+from .store import MALFORMED, coded
 
 _FIELDS = ('question', 'hypothesis', 'universe', 'population', 'event_definition',
            'window', 'metric', 'unit', 'benchmark', 'benchmark_description', 'analysis_method', 'round_trip_cost',
@@ -93,7 +93,8 @@ _MARKETS = {
     'options': {'option', 'atm'},
     'forex': {'forex'},
     'rates': {'bond', 'yield', 'credit', 'fixedincome'},
-    'commodity': {'commodity', 'gold', 'oil', 'crude', 'futures'},
+    'commodity': {'commodity', 'gold', 'oil', 'crude'},
+    'futures': {'futures'},  # A form of contract. Futures on indexes, bonds and currencies are no commodities.
     'crypto': {'crypto', 'bitcoin', 'btc', 'ethereum'},
 }
 _COUNTRIES = {
@@ -921,7 +922,7 @@ class _Fingerprint:
         if historical:
             # A title can describe the planned holdout even on a training run.
             # Use the actual run and control, never the union with a stale title.
-            if fields.get('partition') in ('training', 'holdout'):
+            if fields.get('partition') in ('training', 'holdout', 'confirmation'):
                 facets['partition'] = {fields['partition']}
             kinds = _benchmark_kinds(fields.get('benchmark'))
             if kinds:
@@ -1100,7 +1101,7 @@ def _relevant(query, candidate, score, query_concepts, candidate_concepts):
 
 def _partition_rank(snapshot):
     part = (snapshot.get('design') or {}).get('partition')
-    return {'holdout': 2, 'training': 1}.get(part, 0)
+    return {'confirmation': 3, 'holdout': 2, 'training': 1}.get(part, 0)  # The strongest evidence of a design first.
 
 
 def _ok_run(snapshot):
@@ -1293,13 +1294,13 @@ def _paused_pointers(candidates, query, design):
 
 def search(state, *, query, design=None, reproduce=False, include_paused=False):
     if not isinstance(query, str) or not query.strip():
-        raise ValueError('Supply a nonblank research query.')
+        raise coded("request_invalid", 'Supply a nonblank research query.')
     if design is not None and not isinstance(design, dict):
-        raise ValueError('Design must be an object.')
+        raise coded("request_invalid", 'Design must be an object.')
     if not isinstance(reproduce, bool):
-        raise ValueError('Reproduce must be a boolean.')
+        raise coded("request_invalid", 'Reproduce must be a boolean.')
     if not isinstance(include_paused, bool):
-        raise ValueError('include_paused must be a boolean.')
+        raise coded("request_invalid", 'include_paused must be a boolean.')
     with warm.scope():
         candidates, coverage = _collect(state, paused='keep' if include_paused else 'drop')
         # The pointers come from a second collection, of the paused ideas only. It exists only when

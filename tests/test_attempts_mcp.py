@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / "behavior_tests"))  # Last, because both folders have a test_hermetic.py.
 from holdout_fixtures import CUTOFF, JournalCase, dump, known  # noqa: E402
-from spec_support import specified  # noqa: E402
+from evidence_support import ready  # noqa: E402
+from spec_support import approve_earlier, specified  # noqa: E402
 import server  # noqa: E402
 
 REQUEST = json.loads((ROOT / "examples/index-request.json").read_text(encoding="utf-8"))
@@ -46,10 +47,10 @@ class AttemptTools(JournalCase, unittest.TestCase):  # Named here, because the r
         results = self.call(
             ("jarvis_frame_brief", {"request": request, "topic": "index-options", "operation_id": "one"}),
             lambda done: ("jarvis_approve_brief", {"draft_id": done[0]["run_id"], "brief_sha256": done[0]["output"]["brief_sha256"], "reviewer": "TEST"}),
-            lambda done: ("jarvis_create_work_order", {"approval_id": done[1]["approval_id"]}),
+            lambda done: approve_earlier(self.desk.state, {"run_id": done[1]["approval_id"]}) and ("jarvis_create_work_order", {"approval_id": done[1]["approval_id"]}),
             ("jarvis_split_dataset", {"dataset_id": "a", "training_through": CUTOFF}),
             study("training"),
-            lambda done: ("jarvis_freeze_training", {"training_run_id": done[4]["run_id"]}),
+            lambda done: ("jarvis_freeze_training", {"training_run_id": done[4]["run_id"], **ready(self.desk.state, done[4]["run_id"])}),
             study("holdout"))
         self.assertIn("Trial budget", results[0]["output"].get("protocol_markdown") or results[0].get("protocol_markdown"))
         before = dump(self.desk.state)

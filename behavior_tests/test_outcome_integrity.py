@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from demo import demo
+from evidence_support import estimate, ready
 from kit import engine, interpretations, outcomes, profiles, views
 from kit.store import Journal, digest, encode
 
@@ -171,6 +172,7 @@ def _panel_rows():
     return [{
         "date": _DATES[index], "event_id": f"e{index}", "cohort": "c" + str(index % 2),
         "iv_before": "2", "iv_after": "3", "control_iv_change": control,
+        "instrument": f"S{index}", "event_type": "addition", "available_at": _DATES[index] + "T13:30:00Z",
     } for index, control in enumerate(["0.2", "0.3", "0.3", "0.1", "0.4", "0.2"])]
 
 
@@ -201,6 +203,7 @@ class EvidenceTamperTests(unittest.TestCase):
         request = json.loads((Path(__file__).resolve().parents[1] / "examples" / "index-request.json").read_text(encoding="utf-8"))
         request["round_trip_cost"] = "0.30"
         request["event_definition"] = "Synthetic one-month ATM index-option events"
+        request["evidence_plan"] = estimate()
         profile = profiles.create_profile(cls.state, "index-options", request, "matrix-idea")
         cls.profile_id = profile["profile_id"]
 
@@ -216,7 +219,7 @@ class EvidenceTamperTests(unittest.TestCase):
         order = operate("order", parent=approved["run_id"])
         operate("split-dataset", dataset_id="panel", training_through="2025-01-03")
         training = operate("study", parent=order["run_id"], dataset_id="panel")
-        operate("freeze-training", run=training["run_id"])
+        operate("freeze-training", run=training["run_id"], **ready(cls.state, training["run_id"]))
         holdout = operate("study", parent=order["run_id"], dataset_id="panel", partition="holdout")
         cls.train_id = training["run_id"]
         cls.hold_id = holdout["run_id"]

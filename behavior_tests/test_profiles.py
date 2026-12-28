@@ -85,6 +85,19 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             profiles.revise_profile(self.state, profile["profile_id"], {"risk": "stale"}, 1, "stale")
 
+    def test_a_request_that_arrives_twice_at_once_is_no_duplicate_of_itself(self):
+        """The other one is saved between the first look and the search for duplicates."""
+        look = profiles.find_duplicates
+
+        def late(*given):
+            with patch.object(profiles, "find_duplicates", look):
+                self.first = self.create()
+            return look(*given)
+        with patch.object(profiles, "find_duplicates", late):
+            self.assertEqual(self.create(), self.first)
+        with self.assertRaisesRegex(ValueError, "repeats saved research"):
+            self.create("the same idea in another request")
+
     def test_profile_revision_binds_approval_and_execution(self):
         original = self.create()
         draft = profiles.frame(original)

@@ -947,7 +947,7 @@ class CompletenessTests(unittest.TestCase):
     def test_every_effect_is_registered(self):
         registered = {name for name in authority.REGISTRY if not name.startswith("boundary:")}
         self.assertEqual(product_effects(*self.SOURCES), registered)
-        self.assertEqual(sum(name.startswith("mcp:") for name in registered), 63)
+        self.assertEqual(sum(name.startswith("mcp:") for name in registered), 72)
         import run
         choices = next(action.choices for action in run.parser()._actions if action.dest == "action")
         self.assertEqual({"cli:" + name for name in choices}, {name for name in registered if name.startswith("cli:")})

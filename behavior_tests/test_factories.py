@@ -17,6 +17,7 @@ for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from demo import FIXTURE_REVIEWER, demo
+from evidence_support import before_09
 from kit import approval, datasets, engineering, research, study
 from recipes.daily_range_gap import evaluate as evaluate_range_gap
 from kit.model import ModelProvider, ProviderError, normalize_url
@@ -130,6 +131,7 @@ class FactoryTests(unittest.TestCase):
                  "--expected-revision", 1)
         draft = self.cli("--profile", profile_id, "--revision", 2, "framing")
         approval = self.cli("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"])
+        before_09(self.state, approval["run_id"])  # The shipped file does not identify its events, so the present rules open no holdout of it.
         order = self.cli("order", "--approval", approval["run_id"])
         args = ("study", order["run_id"], "--dataset-id", "synthetic-range-gap")
         blocked = self.cli(*args, success=False)

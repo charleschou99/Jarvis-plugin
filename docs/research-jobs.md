@@ -1,17 +1,17 @@
 # Research jobs
 
-A research job is one recorded search with a fixed number of attempts. Claude, ChatGPT and Hermes reach the same job by its ID. This is contract `jarvis.research/1`. This version accepts synthetic data only and has no approval, validation or holdout step.
+A research job is one recorded search with a fixed number of attempts. Claude, ChatGPT and Hermes reach the same job by its ID. This is contract `jarvis.research/1`. It searches on synthetic data, or on the training part of a [dataset you registered](#a-search-on-your-own-data). It has no approval, validation or holdout step.
 
 - **Interactive:** a chat proposes each formula.
 - **Background:** RD-Agent proposes the formulas in a worker that the person started. The chat can be closed.
 
-Contents: [tools and commands](#tools-and-commands), [background jobs](#background-jobs), [the answer](#the-answer), [rules](#rules), [settings](#settings-for-the-host), [setting up the worker](#setting-up-the-worker), [upkeep and rollback](#for-the-person-at-the-host), [not verified](#not-verified).
+Contents: [tools and commands](#tools-and-commands), [a search on your own data](#a-search-on-your-own-data), [background jobs](#background-jobs), [the answer](#the-answer), [rules](#rules), [settings](#settings-for-the-host), [setting up the worker](#setting-up-the-worker), [upkeep and rollback](#for-the-person-at-the-host), [not verified](#not-verified).
 
 ## Tools and commands
 
 | Tool | Does |
 | --- | --- |
-| `jarvis_start_research(operation_id, objective, max_attempts, mode?, max_minutes?, max_model_calls?)` | Creates a job with 1 to 10 attempts. Evaluates nothing. `mode` is `interactive` (default) or `background`. |
+| `jarvis_start_research(operation_id, objective, max_attempts, mode?, max_minutes?, max_model_calls?, study?)` | Creates a job with 1 to 10 attempts. Evaluates nothing. `mode` is `interactive` (default) or `background`. `study` names a registered dataset and a method. |
 | `jarvis_propose_experiment(operation_id, job_id, hypothesis, formula)` | Evaluates one formula on the research days, in an interactive job. |
 | `jarvis_research_status(job_id?)` | One job with its experiments, or the list of jobs, newest first and at most 50. |
 | `jarvis_pause_research(operation_id, job_id, reason?)` | Pauses after the running step. |
@@ -33,6 +33,23 @@ python -B lab/service.py compare [--evidence JOB_ID/NUMBER ...]
 `status`, `report` and `compare` change nothing.
 
 **`JARVIS_TOOLSET=research`** is for hosts that let a model search on its own, such as Hermes. It offers exactly `jarvis_start_research`, `jarvis_propose_experiment`, `jarvis_research_status`, `jarvis_list_preferences` and `jarvis_remember`. There `jarvis_start_research` has only its first three parameters. If a model sends `mode` anyway, it is dropped and the job is interactive. Such a model can read background jobs, but cannot start, steer or add to one.
+
+## A search on your own data
+
+With `study`, a job looks for the score of a portfolio or prediction study. The rest of the method is fixed: which instruments are held, what they cost and how the result is calculated. `between_periods` counts as in a study.
+
+```json
+{"dataset_id": "YOUR-DATASET", "method": {"module": "portfolio_rebalance", "score_inputs": ["value", "trend"], "...": "every other setting except score"}}
+```
+
+`score_inputs` are the columns a formula may read, written as `$value`. Windows count periods, and `Rank(x)` compares the instruments of one period. Dates, returns, outcomes and costs cannot be read. The dataset has to be [registered](custody.md#register-a-file) and split by the last day of each period.
+
+- **What is used.** Only the training part, never the holdout. Its last third is kept back, and nothing about it is shown while the search runs. The search needs at least 60 periods before it and 20 in it, so at least 90 in the training part. A dataset can have up to 200,000 rows and the settings up to 50,000 bytes.
+- **The rule.** Every try on the same data in the workspace counts, also tries of other jobs and of copies of the file. The lower of the plain and the careful t-statistic has to reach a mark that rises with their number and is at least 3. The mean has to be above 0, also in 3 of 4 parts of the time.
+- **The later periods.** Once the search has ended, `jarvis_research_report` calculates the kept periods for the best candidate only. Their mean has to be above 0. They are shown in `later_periods` and never stored in the record.
+- **What comes out.** At most `worth_review`. Then `for_brief` holds what the brief needs: `search`, `tries`, `dataset_id` and `analysis_method`. The mean of the later periods is the better guess for the expected effect, because the best of several tries looks better than it is. Every formula that was tried counts for the study too, and each one raises the [mark](study-path.md#the-evidence-plan) that its result has to pass. A result picked from a search can be recorded as validated only under a locked [protocol](study-path.md#the-evidence-plan), and only on data from after the approval.
+
+A study job has no Qlib step and needs neither `JARVIS_RESEARCH_DATA` nor `JARVIS_RESEARCH_PYTHON`.
 
 ## Background jobs
 
@@ -113,10 +130,10 @@ A connection without research data cannot tell whether a job is outdated and sho
 - **Uncounted proposals.** A formula outside the grammar is `refused`. One that has a result on the same data in any job of the workspace is a `duplicate`, and `same_as` names the experiment. Both are recorded. A job takes 20 of them.
 - **Two clients.** One proposal or start at a time writes in a workspace. The other waits up to 20 seconds and then gets `busy`. This includes the worker's calculations. A pause, resume or stop does not wait for a calculation.
 - **Open jobs.** A workspace has at most 5 jobs that still take proposals. Waiting, paused and failed ones count. Outdated and ended ones do not.
-- **Report.** It is computed from the record each time and never stored. A fixed rule decides, and it corrects for all tries on the same prices in the workspace, not only for this job. That no candidate qualifies is a normal result. The best possible outcome is "worth a review by a person", never "validated". The rule is explained in `lab/report.py`.
+- **Report.** It is computed from the record each time and never stored. A fixed rule decides, and it corrects for all tries on the same data in the workspace, not only for this job. That no candidate qualifies is a normal result. The best possible outcome is "worth a review by a person", never "validated". The rule is explained in `lab/report.py`.
   - `report.conclusion.outcome` is `not_finished`, `no_result`, `no_candidate`, `not_countable` (a damaged record may hide tries) or `worth_review`. `title` and `reasons` say it in words, and `candidate` is an evidence ID or null.
-  - Other fields: `text`, `job_id`, `status`, `synthetic`, `ended_because`, `inputs_current`, `objective`, `plan`, `limits`, `used`, `tries` (`counted`, `t_needed`), `experiments` (best first, each with `shortfalls`), `uncertainty`, `not_tested`, `remarks`, `next_step` and `record`.
-  - A candidate has to hold up after its market exposure is taken out: `beta` is how strongly it moves with the benchmark, `alpha_t` the t-statistic of what remains, and `alpha_t_yearly_beta` the same with a beta for each year and one for the benchmark of the day before. `t_deciding` is the lower of these two.
+  - Other fields: `text`, `job_id`, `status`, `synthetic`, `ended_because`, `inputs_current`, `objective`, `plan`, `limits`, `used`, `tries` (`counted`, `t_needed`), `experiments` (best first, each with `shortfalls`), `uncertainty`, `not_tested`, `remarks`, `next_step` and `record`. In a study job also `later_periods`, null until a candidate passed on the research periods, and `for_brief`, null unless the outcome is `worth_review`.
+  - In a job on synthetic prices a candidate has to hold up after its market exposure is taken out: `beta` is how strongly it moves with the benchmark, `alpha_t` the t-statistic of what remains, and `alpha_t_yearly_beta` the same with a beta for each year and one for the benchmark of the day before. `t_deciding` is the lower of these two.
   - The verdict holds for the tries counted at that moment. Later tries on the same prices can change it.
 - **Text.** Control characters and invisible characters are refused. New lines and tabs are fine.
 - **Another person** gets `unknown_job`, exactly as for an ID that never existed.
@@ -139,7 +156,7 @@ No tool takes an owner, a path or a permission as an argument. The binding separ
 
 ## Setting up the worker
 
-Three things are needed: research data, a Python with Qlib for the calculation, and a Python with RD-Agent. This version accepts synthetic data only. This makes some, and the Python for the calculation (3.11):
+Three things are needed: research data, a Python with Qlib for the calculation, and a Python with RD-Agent. This folder takes synthetic data only. This makes some, and the Python for the calculation (3.11):
 
 ```powershell
 python -B tests/lab_fixture.py data C:\path\to\data

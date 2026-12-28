@@ -1,4 +1,5 @@
 """The Claude bundle is the builder allowlist, unpacked away from the checkout."""
+import ast
 import hashlib
 import importlib.util
 import json
@@ -15,7 +16,7 @@ for _name in ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR"):
     os.environ.pop(_name, None)  # never read this machine's own data
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 GUIDE_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
     "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -64,6 +65,20 @@ def guide_count(word):
     return GUIDE_WORDS.get(word.lower())
 
 
+def imported(arc, text):
+    """The files of Jarvis that a file imports anywhere, also inside a function, where a missing one shows only in use."""
+    package = arc.rpartition("/")[0].replace("/", ".")
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.ImportFrom):
+            base = ".".join(filter(None, [package if node.level else "", node.module or ""]))
+            names = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+        elif isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        else:
+            continue
+        yield from (path for path in (name.replace(".", "/") + ".py" for name in names) if (ROOT / path).is_file())
+
+
 class BundleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -89,6 +104,14 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(self.tracked.stat().st_mtime_ns, self.stamp)
         self.assertTrue(EXCLUDED.isdisjoint(self.names))
         self.assertFalse(any(name.split("/", 1)[0] in DEV_ROOTS for name in self.names))
+
+    def test_whatever_a_bundled_file_imports_is_bundled(self):
+        missing = {(arc, path) for arc in self.names if arc.endswith(".py")
+                   for path in imported(arc, (self.unpacked / arc).read_text(encoding="utf-8")) if path not in self.names and path not in EXCLUDED}
+        self.assertEqual(missing, set())
+        # And whatever the catalog of methods offers with an approved version.
+        methods = json.loads((self.unpacked / "recipes/catalog.json").read_text(encoding="utf-8"))["methods"]
+        self.assertEqual([name for name, entry in methods.items() if entry["status"] == "approved" and f"recipes/{name}.py" not in self.names], [])
 
     def test_every_registered_snapshot_in_the_artifact(self):
         env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH" and not key.startswith("JARVIS_")}

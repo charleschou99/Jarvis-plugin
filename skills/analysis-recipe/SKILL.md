@@ -3,9 +3,41 @@ name: analysis-recipe
 description: Implements and verifies a Jarvis analysis recipe when a saved research idea has calculation requirements that need code.
 ---
 
-1. Retrieve the exact idea profile and revision with `jarvis_get_profile`. Read its implementation requirements, measure, unit, benchmark, required input fields, calculation rules, and outputs. Surface unresolved choices to the researcher before writing the recipe, including thresholds, denominators and follow-up.
-2. Write a JSON configuration under `recipes/` at the repository root with a stable ID, measure, structured benchmark, module name, required inputs, checks and outputs. Reuse a compatible module or implement `evaluate(order, rows)` in a module under that directory. Give it a docstring describing the calculation. The recipe check accepts only methods in the catalog in `kit/scope.py`, so add the reviewed module version there first, with its markets, measures, units and input roles. For briefs with a specification, also add what the method does for each clause to `METHODS` in `kit/specification.py`. Until then those briefs are blocked for the method. If data-dependent preprocessing or fitting is required, implement `fit(order, training_rows)` plus `evaluate(order, rows, fitted_parameters)`. The freeze receipt pins the training run and its fitted parameters for holdout.
-3. Use a registered synthetic snapshot and record its split before analysis. Verify edge cases with synthetic regression tests. From the repository root, run `python server.py prepare-recipe --profile PROFILE_ID --revision REVISION --recipe RECIPE.json --dataset-id DATASET_ID --file TEST_PATH --check CHECK_JSON` with the installed MCP dependencies. Use a trusted test command as a JSON argument array. Include any added test fixtures through additional `--file` options. The standalone command is `uv run --script run.py recipe-review` with the global `--profile` and `--revision` options and the same recipe arguments. Call `jarvis_review_recipe` when a client is connected.
-4. Return the verification run ID, profile revision, exact configuration, implementation diff and hashes. Show the review link or exact fallback action. A passing recipe check records engineering evidence. After the researcher accepts the candidate, save a new profile revision with its bound analysis method and frame that revision for explicit brief approval before running the real study.
+## Use an installed method if it fits
 
-The daily range-gap example uses `daily-range-gap.json`, `daily_range_gap.py` and the `synthetic-range-gap` dataset. Record a training cutoff of 2026-06-04. The recipe excludes openings exactly 0.30% outside the prior session's high or low. A touch of that boundary counts as a fill. Count the event session as session one and require the entire 1-, 5- or 20-session follow-up for inclusion in that horizon's rate. The approved final training bar can serve as reference for the first holdout bar. Training fills stop at the cutoff.
+Most studies need settings and no code. Choose by what the person claims:
+
+| Study type | Claim | Module | Example settings |
+| --- | --- | --- | --- |
+| `event` | Something changes around an event, against a matched control or zero | `paired_event_change` | `recipes/index-options.json` |
+| `portfolio` | Holding what a score picks earns a return after costs | `portfolio_rebalance` | `recipes/portfolio_rebalance.json` |
+| `prediction` | A score orders later outcomes. Nothing is traded | `prediction_rank` | `recipes/prediction_rank.json` |
+
+`recipes/catalog.json` lists each method. Copy the example into `analysis_method` and set every column to its name in the data, or null. Without the files, write the settings below. Every method needs:
+
+- `module` and `measure`, which is the same text as the `metric` of the brief.
+- `required_inputs`: every column that is read.
+- `checks` and `outputs`: lists of sentences on what must hold and what is reported.
+
+- **Event**: `event_id` and `cohort` are fixed column names. Settings are `before`, `after` and `benchmark`: `{"kind": "matched_control", "name", "column"}` or `{"kind": "zero"}`. It charges no cost itself. The `metric` has to be a kind of return, price, spread, volatility or liquidity.
+- **Portfolio**: `instrument_column`, `decision_column`, `available_column`, `entry_column`, `session_column` (the end of the period), `return_column`, `trade_cost_column`, `hold_cost_column`, optional `exit_cost_column`, `periods_per_year`, `benchmark` (`{"kind": "zero"}` or `{"kind": "column", "column"}`), and `weighting`: `long_short` with `per_side`, `long_only` with `count`, or `sign`. Returns and costs are decimal fractions. Optional `between_periods` (`held` or `sold`): for a next entry on a later day than an exit. Without it the book is sold and bought again. The unit is `percentage points per period`.
+- **Prediction**: `instrument_column`, `decision_column`, `available_column`, `outcome_column`, `outcome_start_column`, `outcome_end_column`, `entry_column` equal to the start, `session_column` equal to the end, and `benchmark` `{"kind": "zero"}`. The unit is `rank correlation`.
+- `score` of the last two: `{"kind": "column", "column": NAME}`, or `{"kind": "formula", "formula": TEXT}` with `score_inputs`. Dates, returns, outcomes and costs cannot be in it.
+- If an instrument can lack a row in a period, set `allow_missing: true`. It goes with `missing: leave_out` in the specification.
+- The higher score is always held long. For the opposite, turn the sign: `0 - $name`.
+
+## Write a method only if none fits
+
+1. Read the exact profile with `jarvis_get_profile`. Ask about open choices first.
+2. Write `recipes/<module>.py` with a docstring and `evaluate(order, rows)`. If something is fitted, add `fit(order, training_rows)` and use `evaluate(order, rows, fitted_parameters)`: the freeze then pins the fitted values for the holdout. Write a recipe JSON beside it: `id`, `module` and everything else exactly as in `analysis_method`. Add the reviewed version to `recipes/catalog.json`, and what it does for each clause to `METHODS` in `kit/specification.py`. Without these the method and its typed briefs are refused.
+3. Test it on made-up data, registered with `evidence: "synthetic"` in `meta` and split on the date in the brief. Cover missing values, equal scores, wrong dates and one hand calculation. Never test on a real holdout.
+4. From the repository root, with the MCP dependencies: `python server.py prepare-recipe --profile PROFILE_ID --revision REVISION --recipe RECIPE.json --dataset-id DATASET_ID --file TEST_PATH --check CHECK_JSON`. `CHECK_JSON` is the test command as a JSON list. Standalone: `uv run --script run.py recipe-review`. `jarvis_review_recipe` gives a summary for its `run_id`. Read `implementation` and `patch` through `part`, then `configuration_text` and `synthetic_result`, before you tell the person what the code does.
+
+## When a new approval is needed
+
+Save the method in a new revision with `jarvis_revise_profile` and frame it with `jarvis_frame_brief`.
+
+- **The design is unchanged**, only the code was added, corrected or updated: after a passed recipe review of exactly this method, also its `id` and `outputs`, call `jarvis_approve_brief` with the new draft, its hash and `carries`, the ID of the earlier approval. No new decision is made: the approval keeps its person and date. Jarvis compares the designs and names what differs.
+- **Anything else changed**, also one setting, or there was no typed specification: the person approves the new brief.
+
+A passed review is evidence about code, not about the idea.

@@ -20,7 +20,8 @@ from daily import lessons, memory, reflection, service
 from kit import approval, engine, interpretations, outcomes, profiles, retrieval, views
 from kit.store import read
 from review_queue import ReviewQueue
-from spec_support import specified
+from evidence_support import estimate, identified, ready
+from spec_support import approve_earlier, specified
 
 os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
@@ -324,13 +325,13 @@ class AuthorityAdversarialTests(unittest.TestCase):
         self.prior_state = os.environ.get("JARVIS_STATE_DIR")
         os.environ["JARVIS_STATE_DIR"] = str(self.root / "guard")
         self.addCleanup(self._restore_env)
-        rows = _panel()
+        rows = identified(_panel())
         operator = [
             {"date": "2025-01-01", "event_id": "a", "cohort": "first", "iv_before": "2", "iv_after": "3",
              "control_iv_change": "0.2"},
-            {"date": "2025-01-02", "event_id": "b", "cohort": "second", "iv_before": "2", "iv_after": "4",
+            {"date": "2025-01-02", "event_id": "b", "cohort": "second", "iv_before": "2", "iv_after": "3.51",
              "control_iv_change": "0.3"},
-            {"date": "2025-01-03", "event_id": "c", "cohort": "third", "iv_before": "2", "iv_after": "3",
+            {"date": "2025-01-03", "event_id": "c", "cohort": "third", "iv_before": "2", "iv_after": "3.49",
              "control_iv_change": "0.3"},
         ]
         # Only data that identifies its events can be shown to be new.
@@ -338,7 +339,7 @@ class AuthorityAdversarialTests(unittest.TestCase):
                     for row in operator]
         _write_registry(self.root / "data", {
             "panel": (rows, True),
-            "extra": (_panel("x"), True),
+            "extra": (identified(_panel("x"), "EX"), True),
             "unsplit": (rows, True),
             "operator": (operator, False),
         })
@@ -389,22 +390,24 @@ class AuthorityAdversarialTests(unittest.TestCase):
                         self.assertEqual(_tree(state), before, name)
 
     def _chain(self, state, question, operation_id, *, criteria=False, dataset="panel", cutoff="2025-01-03",
-               approve=True, order=True, study=False, freeze=False, holdout=False, typed=False):
+               approve=True, order=True, study=False, freeze=False, holdout=False, typed=False, earlier=None):
         request = _request(question, criteria)
-        draft = _must(self, state, "framing", request=specified(request, cutoff) if typed else request, operation_id=operation_id,
+        draft = _must(self, state, "framing", request=specified(request, cutoff) if typed else {**request, "evidence_plan": estimate()}, operation_id=operation_id,
                       topic="index-options")
         self.assertEqual(draft["output"]["readiness"], "review", draft["output"].get("brief", {}).get("open_questions"))
         approved = ordered = trained = held = None
         if approve:
             approved = _must(self, state, "approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"],
                              reviewer=REVIEWER)
+            if earlier:
+                approve_earlier(state, approved, earlier)
         if order:
             ordered = _must(self, state, "order", parent=approved["run_id"])
         if study or freeze or holdout:
             _must(self, state, "split-dataset", dataset_id=dataset, training_through=cutoff)
             trained = _must(self, state, "study", parent=ordered["run_id"], dataset_id=dataset)
         if freeze:
-            _operate(state, "freeze-training", run=trained["run_id"])
+            _operate(state, "freeze-training", run=trained["run_id"], **ready(state, trained["run_id"]))
         if holdout:
             held = _must(self, state, "study", parent=ordered["run_id"], dataset_id=dataset, partition="holdout")
         assert_chain(self, state)
@@ -562,6 +565,7 @@ class AuthorityAdversarialTests(unittest.TestCase):
         qualified = self._chain(
             operator, "Operator index options evidence still cannot validate a rerun.", "op-chain",
             criteria=True, dataset="operator", cutoff="2025-01-01", study=True, freeze=True, holdout=True, typed=True,
+            earlier="2025-01-01T12:00:00+00:00",
         )
         before = authority_model(operator)
         finding = outcomes.findings(operator, run_id=qualified["holdout"]["run_id"])[0]

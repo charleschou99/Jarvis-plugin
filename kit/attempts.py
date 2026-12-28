@@ -16,6 +16,14 @@ shared rows, the family named in a locked protocol, and links made by a person.
 ``assess`` reads all of it and changes nothing. It compares the register with the runs, the exposure register and the
 recorded model calls. What does not add up is a gap, and a gap makes the history incomplete.
 
+An evidence plan adds what was tried elsewhere, as its person states it, and the tries of the research job the idea comes from. Every
+revision of an idea states the whole number again, so the highest one counts. The number has to cover what Jarvis has on record beside the
+study, see ``kit/checks``. Those that were on record when the plan was approved are counted already, so only what goes beyond them is added, and the
+statement says how many were taken to be the same. What was tried after the approval no plan can have stated, so it always adds to the number. After
+a search the plan names the chosen attempt, and ``attempts_elsewhere`` holds the later ones of that job: they are on record too. The tries of a job are read when a study is registered
+and kept with it, because a job folder can go away and what was tried before the choice is what matters. A job that searched the
+dataset of a study counts also when the plan does not name it. ``known`` answers how much is known in one number.
+
 Without a locked protocol a result can be validated only if nothing else in its family was a search or contradicts it.
 ``_search`` holds that rule. Known limits: work outside
 Jarvis is counted only if somebody declares it, and someone who can rewrite the whole state folder can remove an entry
@@ -27,8 +35,8 @@ Under an access policy the whole family still decides. If the request may not kn
 """
 from collections import Counter
 from contextlib import closing, suppress
-from decimal import Decimal
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -36,7 +44,7 @@ import re
 import sqlite3
 import uuid
 
-from .store import MALFORMED, Journal, Unreadable, cause, clean, digest, encode, loads, now
+from .store import MALFORMED, Journal, Unreadable, cause, clean, coded, digest, encode, loads, now
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS attempts (
@@ -62,6 +70,8 @@ ENDINGS = ("completed", "failed", "refused", "aborted", "unfinished", "declared"
 # What the status of a study in the journal and the ending of its attempt can be together. Both are written at once.
 _TOGETHER = {"ok": ("completed",), "failed": ("failed", "refused"), "running": ("aborted", "unfinished")}
 NOTES = ("discarded", "used_for_selection")
+# A confirmation is a holdout of its own: rows that did not exist when the design was approved.
+HELD = ("holdout", "confirmation")
 SHOWN = 50
 UNVERIFIED = "Jarvis cannot check work done outside it. This is what a person stated."
 # The one answer about a family that this request may not fully see. It must not depend on what is closed, or on how much.
@@ -125,6 +135,15 @@ def _died(worker):
         return False
     started = _started(worker["pid"])
     return started is None or "unknown" not in (started, worker.get("started")) and started != worker.get("started")
+
+
+def alive(db, run_id):
+    """True only when it is certain that the process of a study runs on this computer. ``_died`` is as careful in the other direction."""
+    row = db.db.execute("SELECT CASE WHEN json_valid(record) THEN json_extract(record, '$.worker') END FROM attempts WHERE id=?", (run_id,)).fetchone()
+    worker = loads(row[0]) if row and row[0] else None
+    if not isinstance(worker, dict) or worker.get("host") != digest(platform.node())[:16] or type(worker.get("pid")) is not int:
+        return False
+    return _started(worker["pid"]) == worker.get("started") not in (None, "unknown")
 
 
 def _output(db, run_id, action):
@@ -205,6 +224,63 @@ def _models(db, profile):
     return [{"run_id": run["id"], "stage": call.get("name"), "model": call.get("model"), "prompt_sha256": call.get("prompt_hash")} for call in calls]
 
 
+def _copies(db, identifiers):
+    """These datasets and every other one that holds the same data or shares rows with it."""
+    found = db.db.execute("SELECT dataset_id, data, record FROM dataset_lineage").fetchall() if _table(db, "dataset_lineage") else ()
+    tables = {name: (data, loads(record).get("overlaps", ())) for name, data, record in found}
+    own = [(name, *tables[name]) for name in identifiers if name in tables]
+    return {*identifiers, *(other for other, (data, shared) in tables.items() for name, mine, overlaps in own if data == mine or other in overlaps or name in shared)}
+
+
+def _searched(db, named, identifiers, approved=None):
+    """{"jobs": {job ID: tries}, "before_approval": {job ID: tries}} of the research job an idea comes from, of every other job on the same prices, and
+    of every job that searched the data of these datasets, under whatever ID. ``approved`` is when the plan was approved. Without it nothing is shown to be earlier.
+
+    None if a named job cannot be counted: it is not here, it has no such attempt, or a record that may hold more tries is damaged.
+    Without a named job, damaged records and closed ones are left alone, because most of them have nothing to do with this study.
+    """
+    from . import gate, identity, scope
+    state = scope.folder(db)
+    if named is None and (not (Path(state) / "research").is_dir() or gate.unmet(state)):
+        return {}
+    from lab import report
+    from lab.engine import Lab, LabError
+    try:
+        jobs, damaged = Lab(state).jobs()
+        cited = next((job for job in jobs if named and job.id == named["job_id"]), None)
+        if named and (damaged or cited is None or named["attempt"] not in {attempt["attempt"] for attempt in cited.of("attempt")}):
+            return None
+        same = _copies(db, identifiers)
+        found = [job for job in jobs if cited and report._prices(job) == report._prices(cited) or (job.entries[0].get("study") or {}).get("dataset_id") in same]
+        return {"jobs": {job.id: len(job.of("attempt")) for job in found}, "before_approval": {
+            job.id: sum(approved is not None and entry["at"] < approved for entry in job.of("attempt")) for job in found}} if found else {}
+    except (LabError, identity.IdentityError, OSError, AttributeError, *MALFORMED):
+        return None if named else {}
+
+
+def _carried(db, approved):
+    """The approval in which a person decided about the design, for one that was only carried to other code. Otherwise the approval itself."""
+    return _output(db, (approved["output"].get("carried") or {}).get("approval_id"), "approve") if "carried" in approved["output"] else approved
+
+
+def _seen_at(db, approval_id):
+    """When an approval was written down, by the clock of its event. Whoever approved then can have known what was on record before."""
+    row = db.db.execute("SELECT at FROM events WHERE run_id=? AND kind='eval' ORDER BY seq LIMIT 1", (approval_id,)).fetchone()
+    return row and row[0]
+
+
+def repeats(db, run_id):
+    """The training runs that tried the same design on the same rows, this one included, in order. Code that was attached to an unchanged design is no other
+    design. For a study on a holdout or on later data it is that study alone: neither is used twice. What was found about one of them, such as an
+    objection, stands against each: training again takes nothing back."""
+    if not _table(db, "attempt_keys"):
+        return [run_id]
+    found = [row[0] for row in db.db.execute(
+        "SELECT DISTINCT o.id FROM attempts a JOIN attempt_keys k ON k.attempt=a.seq JOIN attempt_keys s ON s.key=k.key JOIN attempts o ON o.seq=s.attempt "
+        "WHERE a.id=? AND k.key LIKE 'same:%' AND CASE WHEN json_valid(a.record) THEN coalesce(json_extract(a.record, '$.partition'), 'training')='training' END ORDER BY o.seq", (run_id,))]
+    return found if run_id in found else [run_id]
+
+
 def describe(db, state, parent, arguments):
     """What is known about a study before it starts: (record, keys). It reads the approved order and never a data row."""
     from . import datasets
@@ -213,15 +289,17 @@ def describe(db, state, parent, arguments):
     brief = order["output"].get("approved") or {}
     profile = order["input"].get("profile_snapshot") or {}
     method = brief.get("analysis_method") or order["output"].get("recipe") or {}
-    protocol = brief.get("protocol")
+    protocol, plan = brief.get("protocol"), brief.get("evidence_plan")
     stated = brief.get("specification") or {}
     identifiers = [name for name in (arguments.get(key) for key in ("dataset_id", "ledger_dataset_id", "marks_dataset_id")) if isinstance(name, str)]
     try:
         split = (datasets.split_record(db, identifiers[0]) or {}).get("rule") if identifiers else None
     except ValueError:
         split = None
-    # Two attempts with one design differ in nothing but their data. The cutoff belongs to the data.
-    design = digest([method.get("module"), method.get("implementation_sha256"), _settings(method), brief.get("metric"), brief.get("benchmark"),
+    # Two attempts with one design differ in nothing but their data. The cutoff belongs to the data. Code that was attached to an approved design
+    # leaves the design as it was, so it stands under the code that the person approved.
+    decided = ((_carried(db, approved)["output"].get("brief") or {}).get("analysis_method") or {}) if "carried" in approved["output"] else method
+    design = digest([decided.get("module"), decided.get("implementation_sha256"), _settings(decided), brief.get("metric"), brief.get("benchmark"),
                      order["output"].get("unit"), brief.get("round_trip_cost"), brief.get("validation_criteria"),
                      {name: clause for name, clause in stated.items() if name not in ("mechanism", "falsifier", "assumptions", "splits")}])
     data = _data_keys(db, identifiers)
@@ -229,14 +307,15 @@ def describe(db, state, parent, arguments):
     direction = stated.get("direction") or {}
     record = {
         "idea": {"profile_id": profile.get("profile_id"), "revision": profile.get("revision"), "profile_sha256": profile.get("profile_sha256")},
-        "order_id": order["id"], "draft_id": approved["parent"], "brief_sha256": order["output"].get("brief_sha256"), "approved_at": approved["created"],
+        "order_id": order["id"], "draft_id": approved["parent"], "brief_sha256": order["output"].get("brief_sha256"), "approved_at": (approved["output"].get("carried") or {}).get("approved_at") or approved["created"],
         "method": {"module": method.get("module"), "implementation_sha256": method.get("implementation_sha256")},
         "parameters": _settings(method), "universe": brief.get("universe"),
         "direction": " ".join(filter(None, (direction.get("kind"), direction.get("expected")))) or None,
         "datasets": identifiers, "split": split, "partition": partition, "models": _models(db, profile),
         # No installed method draws random numbers. One that does names its seed in its settings.
         "seed": method.get("seed"), "design_sha256": design,
-        **({"protocol": protocol, "protocol_sha256": digest(protocol)} if protocol else {})}
+        **({"protocol": protocol, "protocol_sha256": digest(protocol)} if protocol else {}),
+        **({"plan": {"attempts_elsewhere": plan["attempts_elsewhere"]["count"], "search": plan["search"]}} if plan else {})}
     keys = _idea_keys(state, profile, brief, method, protocol) + data if order["id"] else data
     if order["id"] and identifiers:
         keys.append("same:" + digest([design, next((key for key in data if key.startswith("data:")), data[0]), split, identifiers[1:], partition]))
@@ -278,11 +357,14 @@ def register(db, run_id, parent, arguments):
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         # The study itself will refuse a record it cannot read. The attempt is on record either way.
         record, keys = {"idea": {"profile_id": None, "revision": None}, "datasets": [], "partition": arguments.get("partition"), "unreadable_order": True}, []
+    decided = _carried(db, _output(db, _output(db, parent, "order")["parent"], "approve"))["id"]
+    if (found := _searched(db, (record.get("plan") or {}).get("search"), record["datasets"], _seen_at(db, decided))) or found is None:
+        record["searched"] = found or {"jobs": None}
     own = "profile:" + str(record["idea"]["profile_id"])
     earlier = _nearest(db, [key for key in keys if key.startswith("same:")])
     before = _nearest(db, [own], last=True) or _nearest(db, [key for key in keys if key.startswith("profile:")], last=True)
     stated = arguments.get("variation_reason")
-    if record["partition"] == "holdout" and record["datasets"] and (freeze := datasets.frozen_training(db, record["datasets"][0])):
+    if record["partition"] in HELD and record["datasets"] and (freeze := datasets.frozen_training(db, record["datasets"][0])):
         reason, parent_attempt = "Holdout run of the frozen training choices.", freeze.get("training_run_id")
     else:
         parent_attempt = before[1] if before else None
@@ -305,11 +387,24 @@ def _open_attempts(db):
                          "(SELECT 1 FROM attempt_events e WHERE e.attempt=a.seq AND e.kind='ended')").fetchall()
 
 
+def running(db, run_id):
+    """Whether a study is not over: its process is still there, or nobody can tell that it is gone."""
+    row = db.db.execute("SELECT r.status, CASE WHEN json_valid(a.record) THEN json_extract(a.record, '$.worker') END FROM runs r LEFT JOIN attempts a ON a.id=r.id WHERE r.id=?", (run_id,)).fetchone()
+    return row is not None and row[0] == "running" and not _died(loads(row[1] or "null"))
+
+
 def _sweep(db):
     """Record the end of attempts whose process is gone."""
     for seq, _, text in _open_attempts(db):
         if _died(loads(text).get("worker")):
             _append(db, seq, "ended", {"ending": "aborted", "result_seen": False, "note": "The process stopped before it recorded an ending."})
+
+
+def stopped(db, run_id, person):
+    """Record the end of an attempt that a person says has stopped, inside the caller's transaction."""
+    row = db.db.execute("SELECT seq FROM attempts WHERE id=?", (run_id,)).fetchone()
+    if row is not None:
+        _append(db, row[0], "ended", {"ending": "aborted", "result_seen": False, **person})
 
 
 def close(db, run_id, status):
@@ -332,7 +427,7 @@ def close(db, run_id, status):
 
 def _person(by, note):
     if not all(isinstance(text, str) and text.strip() for text in (by, note)):
-        raise ValueError("Give your name and a note.")
+        raise coded("person_missing", "Give your name and a note.")
     from . import gate
     who = gate.identity()
     return {"by": gate.person(by.strip()), "note": note.strip(), **({"host_identity": who} if who else {})}
@@ -351,7 +446,7 @@ def _write(state, action):
 def _known(db, identifier):
     row = db.db.execute("SELECT seq FROM attempts WHERE id=?", (identifier,)).fetchone()
     if row is None:
-        raise ValueError(f"Unknown attempt {identifier}. Use a study run ID or a declaration ID from the assessment.")
+        raise coded("record_unknown", f"Unknown attempt {identifier}. Use a study run ID or a declaration ID from the assessment.")
     return row[0]
 
 
@@ -359,7 +454,7 @@ def declare(state, profile_id, count, by, note):
     """Add attempts made outside Jarvis to the family of an idea. ``count`` is None when nobody knows how many."""
     from . import profiles
     if count is not None and (type(count) is not int or count < 1):
-        raise ValueError("Give the number of attempts as a whole number of at least 1, or say that it is unknown.")
+        raise coded("request_invalid", "Give the number of attempts as a whole number of at least 1, or say that it is unknown.")
     person = _person(by, note)
     profile = profiles.get_profile(state, profile_id)
 
@@ -377,7 +472,7 @@ def link(state, first, second, by, note):
     """Say that two attempts belong to one family. Nothing removes a link."""
     person = _person(by, note)
     if first == second:
-        raise ValueError("Name two different attempts.")
+        raise coded("request_invalid", "Name two different attempts.")
     from . import gate
     for name in (first, second):
         gate.attempt(name)
@@ -395,7 +490,7 @@ def link(state, first, second, by, note):
 def note(state, attempt, kind, by, text):
     """Say that an attempt was discarded, or that its result was used to choose. It stays counted."""
     if kind not in NOTES:
-        raise ValueError(f"Choose {' or '.join(NOTES)}.")
+        raise coded("request_invalid", f"Choose {' or '.join(NOTES)}.")
     person = _person(by, text)
     from . import gate
     gate.attempt(attempt)
@@ -417,9 +512,13 @@ _FORMED = "CASE WHEN typeof(id)='text' AND typeof(at)='text' AND typeof(record)=
     "json_type(record)='object'", "coalesce(json_type(record, '$.idea')='object', 0)", _types("idea.profile_id", "text"), _types("idea.revision", "integer"),
     "CASE source WHEN 'declared' THEN " + _types("count", "integer") + " AND coalesce(json_extract(record, '$.count'), 1) > 0 WHEN 'study' THEN " + " AND ".join((
         "coalesce(json_type(record, '$.datasets')='array', 0)", "NOT EXISTS (SELECT 1 FROM json_each(record, '$.datasets') WHERE type <> 'text')",
-        "coalesce(json_extract(record, '$.partition'), 'training') IN ('training', 'holdout')", _types("models", "array"),
+        "coalesce(json_extract(record, '$.partition'), 'training') IN ('training', 'holdout', 'confirmation')", _types("models", "array"),
         "NOT EXISTS (SELECT 1 FROM json_each(record, '$.models') WHERE type <> 'object')", _types("design_sha256", "text"), _types("method", "object"),
         _types("method.module", "text"), _types("split", "object"), _types("split.training_through", "text"), _types("retry_of", "text"), _types("approved_at", "text"),
+        _types("plan", "object"), _types("plan.attempts_elsewhere", "integer"), _types("plan.search", "object"), "coalesce(json_extract(record, '$.plan.attempts_elsewhere'), 0) >= 0",
+        "coalesce(json_type(record, '$.plan'), 'null')='null' = (coalesce(json_type(record, '$.plan.attempts_elsewhere'), 'null')='null')",
+        _types("searched", "object"), *(rule for name in ("jobs", "before_approval") for rule in (
+            _types(f"searched.{name}", "object"), f"NOT EXISTS (SELECT 1 FROM json_each(record, '$.searched.{name}') WHERE key IS NOT NULL AND (type <> 'integer' OR value < 0))")),
         _types("protocol", "object"), "coalesce(json_type(record, '$.protocol'), 'null')='null' = (coalesce(json_type(record, '$.protocol_sha256'), 'null')='null')",
     )) + " ELSE 0 END")) + " ELSE 0 END"
 
@@ -474,7 +573,7 @@ class History:
             self.damaged, self.declared, self.holdouts = set(), {}, {}
             for seq, source, text in db.db.execute(
                     f"WITH entries AS MATERIALIZED (SELECT seq, source, CASE WHEN {_FORMED} THEN record END AS record FROM attempts) SELECT seq, source, record FROM entries "
-                    "WHERE source='declared' OR record IS NULL OR json_extract(record, '$.partition')='holdout' OR json_type(record, '$.protocol')='object'").fetchall() if present else ():
+                    "WHERE source='declared' OR record IS NULL OR json_extract(record, '$.partition') IN ('holdout', 'confirmation') OR json_type(record, '$.protocol')='object'").fetchall() if present else ():
                 record = _whole(source, text) if text is not None else None
                 if record is None:
                     self.damaged.add(seq)
@@ -485,8 +584,16 @@ class History:
                     continue
                 if source == "declared":
                     self.declared[seq] = record.get("count")
-                elif record.get("partition") == "holdout":
+                elif record.get("partition") in HELD:
                     self.holdouts[seq] = record
+            self.plans = {seq: tuple(loads(text or "null") for text in found) for seq, *found in db.db.execute(
+                "SELECT seq, json_quote(json_extract(record, '$.idea.profile_id')), json_extract(record, '$.plan'), json_extract(record, '$.searched') FROM attempts "
+                "WHERE json_valid(record) AND (json_type(record, '$.plan')='object' OR json_type(record, '$.searched')='object')").fetchall()
+                if seq not in self.damaged} if present else {}
+            # The design, data and cutoff of every entry, where a stated number has to be compared with what is on record.
+            self.placed = {seq: loads(text) for seq, text in db.db.execute(
+                "SELECT seq, json_object('design_sha256', json_extract(record, '$.design_sha256'), 'datasets', json_extract(record, '$.datasets'), 'split', json_extract(record, '$.split')) "
+                "FROM attempts WHERE json_valid(record)").fetchall() if seq not in self.damaged} if any((found[1] or {}).get("attempts_elsewhere") for found in self.plans.values()) else {}
             self.workers = {row[0]: loads(row[1] or "null") for row in db.db.execute(
                 "SELECT seq, json_extract(record, '$.worker') FROM attempts a WHERE source='study' AND json_valid(record) AND NOT EXISTS "
                 "(SELECT 1 FROM attempt_events e WHERE e.attempt=a.seq AND e.kind='ended')")} if present else {}
@@ -516,6 +623,13 @@ class History:
             self.missing = sum(row[0] - db.db.execute(f"SELECT COUNT(*) FROM {row[1]}").fetchone()[0] for row in db.db.execute(
                 "SELECT seq, name FROM sqlite_sequence WHERE name IN ('attempts', 'attempt_events')").fetchall()) if present else 0
             self.missing = self.missing or len(orphans)  # Events and keys of an attempt that is not there. If one is known to be gone, they add nothing.
+            # {study: (number of the entry that ended it, that of the approval of its design, when that was written)}. The journal numbers its entries, so the
+            # order holds whatever a clock says. What is not known is None.
+            self.order_of = {row[0]: tuple(row[1:]) for row in db.db.execute(
+                "WITH ends AS (SELECT run_id, MIN(seq) AS seq, MIN(at) AS at FROM events WHERE kind='eval' GROUP BY run_id), approvals AS (SELECT id, "
+                "CASE WHEN json_valid(output) THEN coalesce(json_extract(output, '$.carried.approval_id'), id) ELSE id END AS decided FROM runs WHERE action='approve') "
+                "SELECT r.id, own.seq, made.seq, made.at FROM runs r LEFT JOIN ends own ON own.run_id=r.id LEFT JOIN runs o ON o.id=r.parent "
+                "LEFT JOIN approvals p ON p.id=o.parent LEFT JOIN ends made ON made.run_id=p.decided WHERE r.action='study'")}
             self.runs = {row["id"]: dict(row) for row in db.db.execute("SELECT id, parent, created, status FROM runs WHERE action='study' ORDER BY rowid")}
             self.frozen = {}
             for (text,) in db.db.execute("SELECT receipt FROM dataset_freezes") if _table(db, "dataset_freezes") else ():
@@ -592,30 +706,86 @@ class History:
             self.rows[seq] = (run["id"], run["created"], "study", encode({**record, "reason": {"text": "Not on record.", "stated_by": "Jarvis"}}))
             self.events[seq] = [(run["created"], "ended", encode({"ending": ending, "result_seen": ending == "completed"}))]
             self.keys[seq] = set(keys)
-            if record.get("partition") == "holdout":
+            if record.get("partition") in HELD:
                 self.holdouts[seq] = record
+            if record.get("plan"):
+                self.plans[seq] = (record["idea"].get("profile_id"), record["plan"], None)
 
     def unit(self, record):
-        """One design on one split of the same data, whatever the dataset ID. None if the design is not known."""
+        """One design on one split of the same data, whatever the dataset ID. None if the design is not known. Later data has no split of its own:
+        a try that stopped before the data was pinned is the same one."""
         if not record.get("design_sha256") or not record.get("datasets"):
             return None
         return (record["design_sha256"], *(self.lineage.get(name, (None,))[0] or name for name in record["datasets"]),
-                (record.get("split") or {}).get("training_through"))
+                None if record.get("partition") == "confirmation" else (record.get("split") or {}).get("training_through"))
+
+    def corrects(self, record, other):
+        """Whether a study runs the design of another one on a corrected version of its file, as the registration of that file says, while the holdout of the
+        first version was never used. The person approved the design, and a file that could not be used is no result to choose from."""
+        from . import register
+        own, earlier = self.unit(record), self.unit(other)
+        if not own or not earlier or own[0] != earlier[0] or earlier in {unit for unit, _ in self.holdouts.values()}:
+            return False
+        name, before = record["datasets"][0], []
+        while name and name not in before:
+            before.append(name)
+            try:
+                name = (register.recorded(name) or {}).get("replaces")
+            except (ValueError, OSError):  # A registry that cannot be read shows no correction.
+                name = None
+        return other["datasets"][0] in before[1:]
+
+    def stated(self, members):
+        """What the evidence plans of a family add: (attempts elsewhere, {research job: tries}, entries that name a job that was never counted,
+        stated attempts that were taken to be on record already)."""
+        elsewhere, jobs, named, most = {}, {}, {}, {}
+        for seq in members:
+            idea, plan, searched = self.plans.get(seq, (None, None, None))
+            if plan:
+                beyond = plan["attempts_elsewhere"] and max(0, plan["attempts_elsewhere"] - self._on_record_when_approved(seq, members, plan, searched))
+                elsewhere[idea or seq] = max(beyond, elsewhere.get(idea or seq, 0))
+                most[idea or seq] = max(plan["attempts_elsewhere"], most.get(idea or seq, 0))
+                if plan.get("search"):
+                    named.setdefault(plan["search"].get("job_id"), []).append(seq)
+            for job, tries in ((searched or {}).get("jobs") or {}).items():
+                jobs[job] = max(tries, jobs.get(job, 0))
+        return (sum(elsewhere.values()), jobs, [seq for job, found in named.items() if job not in jobs for seq in found],
+                sum(most.values()) - sum(elsewhere.values()))
+
+    def _on_record_when_approved(self, seq, members, plan, searched):
+        """What Jarvis had on record of a family when the plan of a study was approved, beside its own design on its own data. The person can have
+        meant only that. What came later, or at a time that nobody knows, is not taken to be what they stated."""
+        def unit(entry):
+            return self.unit(loads(self.rows[entry][3]) if entry < 0 else self.placed.get(entry, {})) or entry
+        _, approved, at = self.order_of.get(self.rows[seq][0], (None, None, None))
+        if approved is None:
+            return 0
+
+        def before(other):
+            if self.rows[other][2] == "declared":
+                return self.rows[other][1] < at
+            ended = self.order_of.get(self.rows[other][0], (None,))[0]
+            return ended is not None and ended < approved
+        earlier = [other for other in members if other != seq and before(other)]
+        seen = {unit(other) for other in earlier if self.rows[other][2] == "study" and (
+            other in self.damaged or other in self.doubtful or self.ended(other)[1].get("result_seen"))} - {unit(seq)}
+        chosen = plan.get("search") or {}
+        return len(seen) + sum(self.declared.get(other) or 1 for other in earlier if self.rows[other][2] == "declared") + sum(
+            # The plan names the chosen attempt by its number, which stands for the tries up to it. Only the later ones are stated in attempts_elsewhere.
+            max(0, tries - (chosen["attempt"] if job == chosen.get("job_id") else 0)) for job, tries in ((searched or {}).get("before_approval") or {}).items())
 
     def _outcome(self, db, run_id, ending):
         """Whether a holdout met the criteria of its own brief: met, missed, no_criteria or no_result."""
         row = db.db.execute("SELECT r.status, json_extract(r.output, '$.n'), json_extract(r.output, '$.mean_excess_change'), "
-                            "json_extract(o.output, '$.approved.validation_criteria'), json_extract(o.output, '$.approved.round_trip_cost') "
+                            "json_extract(o.output, '$.approved.validation_criteria'), json_extract(o.output, '$.approved.round_trip_cost'), json_extract(o.output, '$.approved.analysis_method.module') "
                             "FROM runs r LEFT JOIN runs o ON o.id=r.parent WHERE r.id=?", (run_id,)).fetchone()
         if row is None or row[0] != "ok" and ending != "completed":
             return "no_result"
         if row[1] is None or row[2] is None or row[3] is None:
             return "no_criteria"
+        from .validation import meets
         try:
-            criteria, mean = loads(row[3]), Decimal(str(row[2]))
-            # The same comparison as validation.qualify.
-            return "met" if (row[1] >= criteria["min_sample_size"] and mean > Decimal(criteria["mean_excess_above"])
-                             and (row[4] is None or mean > Decimal(str(row[4])))) else "missed"
+            return "met" if meets(row[1], row[2], loads(row[3]), row[4], row[5]) else "missed"
         except (ValueError, KeyError, TypeError, ArithmeticError):
             return "no_criteria"
 
@@ -629,7 +799,7 @@ class History:
         return {unit: next(name for name in ("missed", "met", "no_criteria", "no_result") if name in seen) for unit, seen in found.items()}
 
     def _read_looks(self, db, scope):
-        """Looks in the exposure register that no study in this journal made."""
+        """Looks in the exposure register that no study in this journal and no research job of this folder made."""
         from . import exposure
         self.looks_problem, self.strange_looks, self.shared_looks = None, [], False
         try:
@@ -646,7 +816,8 @@ class History:
         except (exposure.Unavailable, sqlite3.Error, OSError):
             self.looks_problem = "The exposure register cannot be read."
             return
-        own = {exposure._key("look", name) for name in self.runs}
+        jobs = (path.name.partition("-")[2] for path in (scope.folder(db) / "research").glob("*/*-*") if path.is_dir())
+        own = {exposure._key("look", name) for name in (*self.runs, *map(exposure.search_look, jobs))}
         self.strange_looks = [(role, data) for look, role, data in looks if look not in own]
 
     def _read_calls(self, db):
@@ -677,7 +848,7 @@ class History:
         if run_id is not None:
             seq = next((seq for seq, row in self.rows.items() if row[0] == run_id), None)
             if seq is None:
-                raise ValueError(f"Unknown attempt {run_id}.")
+                raise coded("record_unknown", f"Unknown attempt {run_id}.")
             return self.families[self.find(seq)]
         return self.families.get(self.find("profile:" + profile_id), [])
 
@@ -774,15 +945,21 @@ def _tally(history, members, subject_seq):
     if unknown := [history.rows[seq][0] for seq in members if history.declared.get(seq, 1) is None]:
         gaps.append({"kind": "declared_without_a_count", "count": len(unknown), "what": "Work outside Jarvis was declared and nobody knows how many attempts it was. "
                      "Each is counted as one.", "attempts": unknown[:SHOWN]})
-    endings = Counter()
+    elsewhere, jobs, uncounted, recorded = history.stated(members)
+    if uncounted:
+        gaps.append({"kind": "searches_not_counted", "count": len(uncounted), "what": "The evidence plan names a research job whose tries could not be counted: the job or its attempt is not "
+                     "in this workspace, or a job record is damaged.", "attempts": [history.rows[seq][0] for seq in uncounted][:SHOWN]})
+    endings = Counter(declared=elsewhere)
     for seq in members:
         endings[history.ended(seq)[1]["ending"]] += history.declared.get(seq) or 1
+    searched = sum(jobs.values())
     own = history.holdouts[subject_seq][0] if subject_seq in history.holdouts else None
     others = Counter(outcome for unit, outcome in history.outcomes(members).items() if own is None or unit != own)
-    return gaps, {"raw_attempts": sum(endings.values()), "by_ending": {name: endings[name] for name in ENDINGS},
+    # A count stored before research jobs were counted has no such line, so it is left out where there is nothing to count.
+    return gaps, {"raw_attempts": sum(endings.values()) + searched, "by_ending": {**{name: endings[name] for name in ENDINGS}, **({"in_research_jobs": searched} if searched else {})},
                   "other_holdouts": {"evaluated": others["met"] + others["missed"] + others["no_criteria"], "did_not_meet_their_criteria": others["missed"],
                                      "had_no_criteria": others["no_criteria"], "gave_no_result": others["no_result"]},
-                  "declared_and_not_verifiable": endings["declared"]}
+                  "declared_and_not_verifiable": endings["declared"], **({"stated_and_on_record": recorded} if recorded else {})}
 
 
 def _counted(history, members, subject_seq):
@@ -820,12 +997,17 @@ def _search(history, members, attempts, subject, subject_seq):
     """
     from . import standing
     own, outcomes, found = history.unit(subject), history.outcomes(members), {}
+    # The training behind a confirmation is on the first dataset. It is no other pick, whether or not the holdout there was opened.
+    trained = {history.unit(item) for item in attempts if subject.get("partition") == "confirmation" and item.get("partition") == "training"
+               and item.get("order_id") and item["order_id"] == subject.get("order_id")}
     for seq, item in zip(members, attempts):
         if seq == subject_seq or item["source"] != "study" or item["ending"] == "refused":
             continue
         unit = history.unit(item)
         if own is None or unit is None or unit[0] != own[0]:
             kind = "another_design"
+        elif unit not in outcomes and (unit in trained or history.corrects(subject, item)):
+            continue
         elif unit == own or outcomes.get(unit) == "met":
             if unit == own or not standing.notes(history.state, item["attempt_id"]):
                 continue
@@ -861,9 +1043,11 @@ def _lock(history, members, attempts, subject, subject_seq):
         reasons = []
         if locked:
             reasons.append("Other attempts in this family ran under a locked protocol, and this study has none. Leaving the protocol out does not lift its limits.")
-        elsewhere = [item for item in attempts if item["source"] == "declared"]
+        stated, jobs, *_ = history.stated(members)
+        elsewhere, tries = stated or [item for item in attempts if item["source"] == "declared"], sum(jobs.values())
         search = _search(history, members, attempts, subject, subject_seq)
-        problems = [item["what"] for item in search] + ["attempts outside Jarvis were declared"] * bool(elsewhere)
+        problems = [item["what"] for item in search] + ["attempts outside Jarvis were declared"] * bool(elsewhere) + [
+            f"{tries} formula{' was' if tries == 1 else 's were'} tried in research jobs"] * bool(tries)
         if problems:
             what = "; ".join([f"{item['what']} ({_names(item['attempts'])})" for item in search] + problems[len(search):])
             reasons.append(f"This result was picked from a search, or other evidence contradicts it: {what}. Only a trial budget and limits that a person "
@@ -900,17 +1084,24 @@ def _measure(attempt):
     entry = scope.METHODS.get(module)
     if entry is None:
         return {"kind": None}
+    study_type, parameters = scope.capabilities(module)["study_type"], attempt.get("parameters") or {}
+    if study_type == "portfolio":
+        # Without a charged cost the series is gross, and no ratio of it is judged.
+        return {"kind": "periodic_strategy_return", "unit": "percent_of_capital", "capital_base": "The capital that the weights of the method are shares of.",
+                "net_of_costs": any(parameters.get(name) for name in ("trade_cost_column", "exit_cost_column", "hold_cost_column"))}
+    if study_type == "prediction":
+        return {"kind": "rank_correlation"}
     return {"kind": "point_difference" if any("points" in unit for unit in entry.get("units", ())) else "event_mean"}
 
 
 def return_diagnostics(returns, raw, protocol, measured=None, expected=0):
     """Deflated Sharpe, overfitting and effective trials. ``raw`` counts every attempt, also those without returns.
 
-    ``expected`` counts the attempts that could have a series. Without a supplied series the answer is why none applies to ``measured``, the subject's own result.
+    ``expected`` counts the attempts that could have a series. Without a series the answer is why none applies to ``measured``, the subject's own result.
     """
     from . import validity
     settings = (protocol or {}).get("returns")
-    none = {"status": "insufficient", "reason": "No comparable net return series was supplied, so every attempt counts as independent."}
+    none = {"status": "insufficient", "reason": "No comparable net return series is recorded or supplied, so every attempt counts as independent."}
     if returns is None:
         refused = validity.return_ratio_applicability(measured or {})
         if refused["status"] == "ok":
@@ -947,10 +1138,10 @@ def _supplied(returns, attempts):
     if (not isinstance(returns, dict) or set(returns) - {"periods_per_year"} != {"measure", "frequency", "selected", "series"} or not isinstance(returns["measure"], dict)
             or not isinstance(returns["series"], dict) or not returns["series"] or not all(
                 isinstance(rows, list) and rows and all(isinstance(row, list) and len(row) == 2 for row in rows) for rows in returns["series"].values())):
-        raise ValueError("Supply returns as an object with measure, frequency, selected and series, and optionally periods_per_year. "
-                         "Each series is a list of [date, net return].")
+        raise coded("request_invalid", "Supply returns as an object with measure, frequency, selected and series, and optionally periods_per_year. "
+                                       "Each series is a list of [date, net return].")
     if returns["selected"] not in returns["series"]:
-        raise ValueError("selected must name one of the supplied series.")
+        raise coded("request_invalid", "selected must name one of the supplied series.")
     by_id = {item["attempt_id"]: item for item in attempts}
     for name in returns["series"]:
         owner, _, number = name.partition("/")
@@ -960,12 +1151,44 @@ def _supplied(returns, attempts):
                 continue
         elif item and not number:
             refused = validity.return_ratio_applicability(_measure(item))
+            if refused["status"] == "ok":
+                raise coded("series_not_taken", f"Jarvis recorded the return series of the attempt {name} itself, so none can be supplied for it.")
             if _measure(item)["kind"] is not None:
-                raise ValueError(f"The attempt {name} has no return series. {refused['reason']}")
+                raise coded("series_not_taken", f"The attempt {name} has no return series. {refused['reason']}")
             continue
-        raise ValueError(f"The series {name[:80]} is not an attempt of this family. Name it after its attempt ID, or DECLARATION_ID/1, "
-                         "DECLARATION_ID/2 and so on up to the declared count. Declare work done outside Jarvis first.")
+        raise coded("series_not_taken", f"The series {name[:80]} is not an attempt of this family. Name it after its attempt ID, or DECLARATION_ID/1, "
+                                        "DECLARATION_ID/2 and so on up to the declared count. Declare work done outside Jarvis first.")
     return returns
+
+
+def _series(output):
+    """[[date, return], ...] as a study recorded it, or None if it has none that can be read."""
+    try:
+        found = [[day, float(value)] for day, value in output["return_series"]]
+        right = all(isinstance(day, str) and math.isfinite(value) for day, value in found) and all(one[0] < other[0] for one, other in zip(found, found[1:]))
+        return found if found and right else None
+    except (ValueError, *MALFORMED):
+        return None
+
+
+def _recorded(history, attempts, subject, output):
+    """The return series that the studies of this family recorded, in the form of a supplied file, or None.
+
+    A search picks among training results, so the training series are what a deflated Sharpe ratio is about: the one behind this result against
+    every other on the same dates. An attempt on other dates cannot be compared and stays in the raw count without a series.
+    """
+    from . import validity
+    measure = _measure(subject)
+    if validity.return_ratio_applicability(measure)["status"] != "ok":
+        return None
+    chosen = subject["attempt_id"] if subject.get("partition") == "training" else output.get("training_run_id")
+    found = {item["attempt_id"]: series for item in attempts if item.get("partition") == "training" and item["ending"] == "completed" and _measure(item) == measure
+             and (series := _series((history.run(item["attempt_id"]) or {}).get("output") or {}))}
+    if chosen not in found:
+        return None
+    days = [day for day, _ in found[chosen]]
+    return {"measure": measure, "frequency": "rebalancing", "selected": chosen, "periods_per_year": (subject.get("parameters") or {}).get("periods_per_year"),
+            "series": {name: series for name, series in found.items() if [day for day, _ in series] == days}}
 
 
 def _folds(protocol, order, rows):
@@ -1052,10 +1275,12 @@ def statement(totals, gaps, locked, decision=None, related=()):
         return gate.limited("No attempt is on record in this research family.",
                             "No attempt that this request may use is on record in this research family.") + _uncounted(related)
     others = count - 1
-    details = ", ".join(f"{number} {name}" for name, number in totals["by_ending"].items() if number)
+    details = ", ".join(f"{number} {name.replace('_', ' ')}" for name, number in totals["by_ending"].items() if number)
     words = f"{'At least ' if gaps else ''}{count} attempt{'s' if count != 1 else ''} on record in this research family ({details}), so {others} besides this result."
     if totals["declared_and_not_verifiable"]:
         words += f" {totals['declared_and_not_verifiable']} of them are only declared, and Jarvis cannot check them."
+    if recorded := totals.get("stated_and_on_record"):
+        words += f" {_number(recorded)} that an evidence plan states {'was' if recorded == 1 else 'were'} taken to be on record already. If not, there were more."
     words += _holdouts(totals["other_holdouts"]) + _uncounted(related)
     if gaps:
         words += " The history is incomplete: " + ", ".join(f"{gap['count']} {gap['kind'].replace('_', ' ')}" for gap in gaps) + "."
@@ -1072,13 +1297,13 @@ def _subject(history, members, run_id):
     if run_id is not None:
         named = next((seq for seq in studies if history.rows[seq][0] == run_id), None)
         if named is None:
-            raise ValueError("That is a declaration of work outside Jarvis. Assess the idea by its profile_id instead.")
+            raise coded("request_invalid", "That is a declaration of work outside Jarvis. Assess the idea by its profile_id instead.")
         return named
     ranked = []
     for seq in studies:
         with suppress(ValueError, KeyError, TypeError):
             item = history.attempt(seq)
-            ranked.append((item["ending"] == "completed" and item["partition"] == "holdout", item["ending"] == "completed", seq > 0, abs(seq), seq))
+            ranked.append((item["ending"] == "completed" and item["partition"] in HELD, item["ending"] == "completed", seq > 0, abs(seq), seq))
     return max(ranked)[-1] if ranked else None
 
 
@@ -1095,24 +1320,34 @@ def _judge(history, members, subject_seq, run, returns=None):
     protocol = subject.get("protocol")
     output = (run or {}).get("output") or {}
     completed = subject.get("ending") == "completed"
-    held = completed and subject.get("partition") == "holdout"
+    held = completed and subject.get("partition") in HELD
     lock, lock_reasons = _lock(history, members, attempts, subject, subject_seq) if subject else (
         {"status": "none", "note": _no_study(), "problems": []}, [])
-    returns = None if returns is None else _supplied(returns, attempts)
+    own = _recorded(history, attempts, subject, output) if subject else None
+    if own and returns is not None:
+        raise coded("series_not_taken", "Jarvis recorded the return series of this study and its family itself. Assess it again without a file.")
+    returns = own if returns is None else _supplied(returns, attempts)
+    # Declared work and tries in research jobs may have a series somewhere. A refused study and a mean of events have none.
+    expected = totals["declared_and_not_verifiable"] + totals["by_ending"].get("in_research_jobs", 0) + sum(
+        item["source"] == "study" and item["ending"] != "refused" and _measure(item)["kind"] in (None, "periodic_strategy_return") for item in attempts)
+    if own:
+        # A holdout tries nothing new: its configuration is the one of its training run, whose series is here.
+        expected -= sum(item.get("partition") in HELD and item["ending"] == "completed"
+                        and ((history.run(item["attempt_id"]) or {}).get("output") or {}).get("training_run_id") in own["series"] for item in attempts)
     diagnostics = {
         "raw_attempts": {"status": "ok", "value": totals["raw_attempts"]},
         "holdout_sample": {"status": "ok", "value": output.get("n")} if held else {"status": "insufficient", "reason": "The holdout has not been evaluated."},
         "mean_excess_change": {"status": "ok", "value": float(output["mean_excess_change"])} if held and "mean_excess_change" in output else {
             "status": "insufficient", "reason": "There is no holdout mean."},
-        **return_diagnostics(returns, totals["raw_attempts"], protocol, _measure(subject), sum(
-            item.get("count") or 1 if item["source"] == "declared" else _measure(item)["kind"] is None and item["ending"] != "refused" for item in attempts))}
+        **return_diagnostics(returns, totals["raw_attempts"], protocol, _measure(subject), expected)}
     limits, reasons = {}, []
     if protocol:
         limits = {"raw_attempts": {"maximum": protocol["trial_budget"]} if protocol["trial_budget"] else {},
                   "holdout_sample": {"minimum": protocol["minimum_sample"]} if protocol["minimum_sample"] else {}, **(protocol["limits"] or {})}
         reasons += [f"The protocol leaves {name} undecided." for name in rules.undecided(protocol) if name not in ("trial_budget", "minimum_sample")]
         final = protocol["final_holdout"]
-        if held and final and (not history.holdout_keys(protocol) & {("dataset", name) for name in subject["datasets"][:1]}
+        # Nobody can name the dataset of a confirmation in advance: its rows did not exist when the protocol was locked.
+        if held and final and subject["partition"] == "holdout" and (not history.holdout_keys(protocol) & {("dataset", name) for name in subject["datasets"][:1]}
                                or (subject.get("split") or {}).get("training_through") != final["after"]):
             reasons.append(f"This study did not use the final holdout the protocol names, {final['dataset_id']} after {final['after']}.")
     if not held:
@@ -1126,7 +1361,7 @@ def _judge(history, members, subject_seq, run, returns=None):
     order, rows, training = {}, None, None
     if run is not None:
         order, rows = history.order(run), (run["input"] or {}).get("rows")
-        training = rows if subject.get("partition") != "holdout" else history.rows_of(output.get("training_run_id"))
+        training = rows if subject.get("partition") not in HELD else history.rows_of(output.get("training_run_id"))
     folds = _folds(protocol, order, training)
     if protocol and folds["status"] == "insufficient":
         reasons.append(folds["reason"])
@@ -1134,7 +1369,7 @@ def _judge(history, members, subject_seq, run, returns=None):
     reasons = [*final["reasons"], *reasons]
     return {"attempts": attempts, "totals": totals, "gaps": gaps, "unaccepted_gaps": unaccepted, "lock": lock, "lock_reasons": lock_reasons, "diagnostics": diagnostics,
             "folds": folds, "cutoff_cohort": _cutoff(attempts, subject, protocol, rows if held else None), "subject": subject, "freshness": freshness,
-            "exposure": output.get("exposure"),
+            "exposure": output.get("exposure"), "recorded_series": sorted(own["series"]) if own else None,
             "assessment": {"decision": "HOLD" if reasons else "limits met", "reasons": reasons, "checks": final["checks"], "note": final["note"]}}
 
 
@@ -1166,9 +1401,9 @@ def assess(state, *, profile_id=None, run_id=None, returns=None, shown=SHOWN):
     """How much was tried in one research family, what is missing from that history, and whether the locked limits are met."""
     from . import gate, outcomes, profiles
     if (profile_id is None) == (run_id is None):
-        raise ValueError("Name either an idea by profile_id or one study by run_id.")
+        raise coded("request_invalid", "Name either an idea by profile_id or one study by run_id.")
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("There is no journal here yet, so no attempt is on record.")
+        raise coded("record_unknown", "There is no journal here yet, so no attempt is on record.")
     if profile_id is not None:
         profiles.get_profile(state, profile_id)
     else:
@@ -1203,7 +1438,8 @@ def assess(state, *, profile_id=None, run_id=None, returns=None, shown=SHOWN):
                     "note": "Work outside Jarvis that nobody declared is not visible here. " + UNVERIFIED},
         "statement": statement(found["totals"], found["gaps"], found["lock"]["status"] == "locked", decision["decision"], related["ideas"]),
         "related_ideas": related, "protocol": {key: value for key, value in found["lock"].items() if key != "problems"}, "diagnostics": found["diagnostics"],
-        **({} if returns is None else {"returns_note": "The return series were supplied by the caller. Jarvis checked their form and did not calculate them."}),
+        **({"returns_note": "The return series are those that Jarvis recorded for the training studies of this family on the same dates.", "return_series_of": found["recorded_series"]}
+           if found["recorded_series"] else {} if returns is None else {"returns_note": "The return series were supplied by the caller. Jarvis checked their form and did not calculate them."}),
         "folds": found["folds"], "cutoff_cohort": found["cutoff_cohort"], "exposure": found["exposure"], "assessment": decision,
         "attempts": [{key: value for key, value in item.items() if key not in ("protocol", "started_at", "order_id", "draft_id")} for item in attempts[-shown:]],
         "attempts_not_shown": max(0, len(attempts) - shown)}
@@ -1228,7 +1464,7 @@ def summary(found, related):
 
 def _count_of(gaps, totals):
     """The part of a count that decides. If it is what was stored, so is the decision."""
-    return {**{key: totals[key] for key in ("raw_attempts", "by_ending", "other_holdouts")}, "gaps": {gap["kind"]: gap["count"] for gap in gaps}}
+    return {**{key: totals[key] for key in ("raw_attempts", "by_ending", "other_holdouts", "stated_and_on_record") if key in totals}, "gaps": {gap["kind"]: gap["count"] for gap in gaps}}
 
 
 def _standing(history, members, subject_seq, gaps, totals):
@@ -1255,14 +1491,14 @@ def _then_and_now(recorded, gaps, totals, related, against):
 def require_counted(state, run_id):
     """Refuse a new validated conclusion unless its family's history is on record and its locked limits are met."""
     if not (Path(state) / "journal.sqlite3").is_file():
-        raise ValueError("There is no journal here, so no attempt is on record.")
+        raise coded("attempts_unknown", "There is no journal here, so no attempt is on record.")
     history = History(state)
     seq = next((seq for seq, row in history.rows.items() if row[0] == run_id), None)
     if seq is None or seq < 0:
-        raise ValueError("This study was never registered as an attempt, so how much was tried before it is unknown. It cannot be recorded as validated.")
+        raise coded("attempts_unknown", "This study was never registered as an attempt, so how much was tried before it is unknown. It cannot be recorded as validated.")
     members = history.members(run_id=run_id)
     if history.closed_to(members):
-        raise ValueError(f"This result cannot be recorded as validated. {CLOSED}")
+        raise coded("not_allowed_to_count", f"This result cannot be recorded as validated. {CLOSED}")
     found = _judge(history, members, seq, history.run(run_id))
     if found["lock"]["status"] == "locked":
         problems = found["assessment"]["reasons"]
@@ -1271,9 +1507,80 @@ def require_counted(state, run_id):
         problems = [f"The history of this research family is incomplete. {gap['what']} Only a locked protocol can accept that." for gap in found["unaccepted_gaps"]]
         problems += found["lock_reasons"]
     if problems:
-        raise ValueError("This result cannot be recorded as validated. " + " ".join(problems)
-                         + f" {statement(found['totals'], found['gaps'], found['lock']['status'] == 'locked', found['assessment']['decision'])}")
+        raise coded("not_countable", "This result cannot be recorded as validated. " + " ".join(problems)
+                                     + f" {statement(found['totals'], found['gaps'], found['lock']['status'] == 'locked', found['assessment']['decision'])}")
     return summary(found, _related(history, members, found["subject"], seq))
+
+
+def not_judged(state, run_id, *, dataset_id=None):
+    """Why no result of this study could be recorded as validated, whatever it shows: the reasons that lie in the protocol, or its absence.
+
+    A study that runs right now has shown nothing yet, so it is left out. It counts as soon as a result is judged. ``dataset_id`` is later data for
+    the same design: a study of it that stopped before it was given rows is the same try, and one that was given rows used its only one.
+    """
+    history = History(state)
+    seq = next((seq for seq, row in history.rows.items() if row[0] == run_id), None)
+    if seq is None or seq < 0:
+        return []
+    members = history.members(run_id=run_id)
+    if history.closed_to(members):
+        return []  # ``known`` says that it may not be counted.
+    attempts, _, totals = _counted(history, members, seq)
+    budget = (attempts[members.index(seq)].get("protocol") or {}).get("trial_budget")
+    # The study this is asked for is one more attempt. If it is running already, it is among them.
+    number = totals["raw_attempts"] - totals["by_ending"]["unfinished"] + 1
+    over = [f"The locked protocol allows {_number(budget)} for this family, and this would be number {number}."] if budget and number > budget else []
+    ended = [(other, item) for other, item in zip(members, attempts) if other == seq or item["ending"] != "unfinished" and (dataset_id is None or dataset_id not in item["datasets"])]
+    return over + _lock(history, *map(list, zip(*ended)), attempts[members.index(seq)], seq)[1]
+
+
+def _tries(history, members, seq, records):
+    """How many different things were tried until this result, itself included. It sets the mark of ``kit/power.pass_mark``.
+
+    Each design on each dataset counts once, however often it ran and also if it failed, with declared work, what the plans state beyond that and
+    the tries of research jobs. A result on a holdout or on later data is judged by what was known when it was made, so what is tried afterwards changes
+    no earlier verdict. The holdout of a design is the test of that try and no other one. Its confirmation on later data is a second chance and counts.
+    """
+    own = records[seq].get("partition") in HELD
+    until = [other for other in members if not own or (other > 0, abs(other)) <= (seq > 0, abs(seq))]
+    # A study that is running now gives no result to choose from yet. It counts for its own result, and for every later one.
+    left_out = ("refused",) if own else ("refused", "unfinished")
+    units = {history.unit(records[other]) or other for other in until if history.rows[other][2] == "study" and (
+        other == seq or other in history.damaged or other in history.doubtful or history.ended(other)[1]["ending"] not in left_out)}
+    elsewhere, jobs, *_ = history.stated(until)
+    return len(units) + sum(history.declared.get(other) or 1 for other in members if history.rows[other][2] == "declared") + elsewhere + sum(jobs.values())
+
+
+def known(state, run_id):
+    """How much is known to have been tried in the family of a study: {"attempts", "on_record", "tries", "counted", "in_research_jobs", "unnamed_jobs", "gaps", "statement"}.
+
+    ``attempts`` counts the studies on record, declared work, what the evidence plans state and the tries of research jobs. It is None, and
+    ``counted`` false, if this request may not know it. ``counted`` is also false while the history has a gap that no protocol accepts.
+    ``unnamed_jobs`` are the jobs that searched the data of this study, or the prices of the job its plan names, and that the plan does not name.
+
+    ``on_record`` is what ``kit/checks`` compares with the plan, this study included: what Jarvis knows without the plan. It holds each design
+    on each dataset whose result was seen, declared work and the tries of unnamed jobs. Repeating a run shows nothing new, so it adds nothing. A run of
+    the same design on the version of a file that this one corrects adds nothing here either, and counts in ``tries``.
+    ``tries`` is what the mark of a result counts, see ``_tries``.
+    """
+    history = History(state)
+    seq = next((seq for seq, row in history.rows.items() if row[0] == run_id), None)
+    nothing = {"attempts": None, "on_record": None, "tries": None, "counted": False, "in_research_jobs": None, "unnamed_jobs": [], "gaps": []}
+    if seq is None or seq < 0:
+        return {**nothing, "statement": "This study was never registered as an attempt, so how much was tried before it is unknown."}
+    members = history.members(run_id=run_id)
+    if history.closed_to(members):
+        return {**nothing, "statement": CLOSED}
+    gaps, totals = _tally(history, members, seq)
+    _, plan, searched = history.plans.get(seq, (None, None, None))
+    records = {seq: {} if seq in history.damaged else loads(history.rows[seq][3]) for seq in members}
+    seen = {history.unit(records[other]) or other for other in members if history.rows[other][2] == "study" and not history.corrects(records[seq], records[other])
+            and (other == seq or other in history.damaged or other in history.doubtful or history.ended(other)[1].get("result_seen"))}
+    named, jobs = ((plan or {}).get("search") or {}).get("job_id"), history.stated(members)[1]
+    on_record = len(seen) + sum(history.declared.get(other) or 1 for other in members if history.rows[other][2] == "declared") + sum(
+        tries for job, tries in jobs.items() if job != named)
+    return {"attempts": totals["raw_attempts"], "on_record": on_record, "tries": _tries(history, members, seq, records), "counted": not _unaccepted(gaps, records[seq].get("protocol")), "in_research_jobs": sum(jobs.values()),
+            "unnamed_jobs": sorted({*((searched or {}).get("jobs") or ())} - {named}), "gaps": gaps, "statement": statement(totals, gaps, True)}
 
 
 def _weighed_with(state, history, members, seq):

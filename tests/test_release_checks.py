@@ -1,7 +1,7 @@
 """The release gate must fail closed even if a runner returns success."""
 import io
 import json
-from contextlib import redirect_stderr
+from contextlib import chdir, redirect_stderr
 from pathlib import Path
 import sys
 import subprocess
@@ -88,13 +88,45 @@ class ReleaseChecks(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 self.run_suite(given, allowed)
 
+    def test_a_known_gap_is_counted_apart_and_only_a_named_one_may_fail(self):
+        class Named(unittest.TestCase):
+            def __init__(self, name, text=None):
+                super().__init__("missed" if text is not None else "found")
+                self.name, self.text = name, text
+
+            def id(self):
+                return self.name
+
+            @unittest.expectedFailure
+            def missed(self):
+                if self.text:
+                    self.fail(self.text)
+
+            def found(self):
+                pass
+        name = "suite.T.test_words_known_gap"
+        with patch.object(checks, "required_ids", return_value={"mandatory", name}):
+            def suite(*tests, required=("mandatory", name)):
+                (self.root / "release").mkdir(exist_ok=True)
+                (self.root / "release/may-skip.txt").write_text("", encoding="utf-8")
+                with patch.object(checks, "PLUGIN", self.root), patch.object(checks, "required_ids", return_value=set(required)), patch.object(sys, "path", sys.path.copy()), \
+                        patch.object(unittest.defaultTestLoader, "discover", return_value=unittest.TestSuite(tests)), redirect_stderr(io.StringIO()) as said:
+                    return checks.suite("tests"), said.getvalue()
+            report, said = suite(Named("mandatory"), Named(name, "MISSED FAULT: a promise"))
+            self.assertEqual((report["passed"], report["test_ids"], report["known_gaps"]), (1, ["mandatory"], [name]))
+            self.assertIn("1 passed, 1 known gaps, 0 not run", said)
+            for case, tests, required in (("it finds the fault now", [Named("mandatory"), Named(name, "")], ("mandatory", name)), ("it fails for another reason", [Named("mandatory"), Named(name, "broken")], ("mandatory", name)),
+                                          ("it has no such name", [Named("mandatory"), Named("suite.T.test_words", "MISSED FAULT")], ("mandatory", "suite.T.test_words")),
+                                          ("nobody listed it", [Named("mandatory"), Named(name, "MISSED FAULT")], ("mandatory",)), ("it is said to pass", [Named("mandatory"), Named(name)], ("mandatory", name))):
+                with self.subTest(case), self.assertRaises(ValueError):
+                    suite(*tests, required=required)
+
     def test_the_list_names_tests_that_exist_and_can_skip_for_that_reason(self):
         root = Path(checks.__file__).resolve().parents[1]
-        allowed = checks.may_skip("tests")
-        self.assertEqual({checks.may_skip(name) == {} for name in ("behavior_tests", "benchmark/tests")}, {True})
-        for test, reason in allowed.items():
+        self.assertEqual(checks.may_skip("benchmark/tests"), {})
+        for folder, test, reason in ((folder, *item) for folder in ("tests", "behavior_tests") for item in checks.may_skip(folder).items()):
             module, _, name = test.split(".")
-            text = (root / "tests" / f"{module}.py").read_text(encoding="utf-8")
+            text = (root / folder / f"{module}.py").read_text(encoding="utf-8")
             with self.subTest(test):
                 self.assertIn(f"def {name}(", text)
                 self.assertIn(json.dumps(reason), text)
@@ -115,15 +147,62 @@ class ReleaseChecks(unittest.TestCase):
 
     def test_test_inventories_are_nonempty_and_required_by_name(self):
         for directory in checks.SUITES.values():
-            ids = sorted(checks.required_ids(directory))
+            listed = sorted(checks.required_ids(directory))
+            ids, gaps = [test for test in listed if not test.endswith(checks.GAP)], [test for test in listed if test.endswith(checks.GAP)]
             self.assertTrue(ids)
+            self.assertEqual(len(gaps), 4 if directory == "behavior_tests" else 0)
+            if gaps:
+                for left, passed in ((gaps[1:], ids), ([], ids), ([], listed), (gaps, listed)):
+                    with self.subTest("gaps", left=len(left), passed=len(passed)), self.assertRaises(ValueError):
+                        checks.validate_suite(directory, {"directory": directory, "passed": len(passed), "test_ids": passed, "known_gaps": left, "not_run": {}})
             for changed in (ids[1:], ids + [ids[0]], ["renamed"] + ids[1:]):
                 with self.subTest(directory=directory), self.assertRaises(ValueError):
-                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed, "not_run": {}})
-            checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": {}})
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(changed), "test_ids": changed, "known_gaps": gaps, "not_run": {}})
+            checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "known_gaps": gaps, "not_run": {}})
             for not_run in (None, [], {"extra": "No time."}, {ids[0]: "No time."}):
                 with self.subTest(directory=directory, not_run=not_run), self.assertRaisesRegex(ValueError, "skipped that may not be"):
-                    checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "not_run": not_run})
+                    checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids, "known_gaps": gaps, "not_run": not_run})
+
+    def test_the_list_of_tests_is_compared_and_only_replaced_on_request(self):
+        (self.root / "release").mkdir()
+        (self.root / "tests").mkdir()
+        (self.root / "release/may-skip.txt").write_text("tests\ttest_made_up_inventory.T.test_c\tNo Qlib.\n", encoding="utf-8")
+        module, listing = self.root / "tests/test_made_up_inventory.py", self.root / "release/plugin-tests.txt"
+        text = "import unittest\nclass T(unittest.TestCase):\n    def test_b(self): pass\n    def test_a(self): pass\n    def test_c(self): pass\n"
+        module.write_text(text, encoding="utf-8")
+        ids = [f"test_made_up_inventory.T.test_{name}" for name in "ab"]
+
+        def ask(directory="tests", **more):
+            # A name that was imported before would hide a changed file.
+            sys.modules.pop("test_made_up_inventory", None)
+            with patch.object(checks, "PLUGIN", self.root), patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode", True), chdir(self.root):
+                return checks.inventory(directory, **more)
+        self.assertEqual(ask(), {"directory": "tests", "added": ids, "removed": [], "written": False})
+        self.assertFalse(listing.exists())
+        ask(write=True)
+        self.assertEqual(listing.read_bytes(), ("\n".join(ids) + "\n").encode())
+        with patch.object(checks, "PLUGIN", self.root):
+            self.assertEqual(checks.required_ids("tests"), set(ids))
+        module.write_text(text.replace("test_b", "test_renamed"), encoding="utf-8")
+        self.assertEqual({name: ask()[name] for name in ("added", "removed")}, {"added": ["test_made_up_inventory.T.test_renamed"], "removed": ids[1:]})
+        self.assertEqual(ask(write=True)["removed"], ids[1:])
+        self.assertEqual(listing.read_text(encoding="utf-8").splitlines(), [*ids, "test_made_up_inventory.T.test_renamed"])
+        ask(write=True, removed=True)
+        self.assertNotIn(ids[1], listing.read_text(encoding="utf-8"))
+        # A module that cannot be imported would otherwise be listed under a name that hides all its tests.
+        module.write_text("import nothing_of_this_name", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Not every test of tests can be found.*test_made_up_inventory"):
+            ask(write=True, removed=True)
+        module.unlink()
+        for directory, why in (("tests", "can be found: none"), ("release", "Unknown suite")):
+            with self.assertRaisesRegex(ValueError, why):
+                ask(directory, write=True, removed=True)
+
+    def test_every_listed_test_is_one_that_exists(self):
+        """What a list names and nobody can run would block every release."""
+        names = {path.stem for folder in ("tests", "behavior_tests") for path in (checks.PLUGIN / folder).glob("test_*.py")}
+        for directory in ("tests", "behavior_tests"):
+            self.assertLessEqual({item.partition(".")[0] for item in checks.required_ids(directory)}, names)
 
     def test_verifier_requires_the_pin_and_propagates_rejected_scores(self):
         report = self.root / "retrieval.json"

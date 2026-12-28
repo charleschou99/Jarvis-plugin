@@ -4,41 +4,41 @@ from hashlib import sha256
 import re
 
 from . import datasets, engine, engineering, profiles, scope, study
-from .store import digest, read
+from .store import coded, digest, read
 
 
 def prepare(root, db, profile, recipe_path, dataset_id, files, check):
     if "profile_id" not in profile:
-        raise ValueError("Select an exact saved idea profile and revision.")
+        raise coded("request_invalid", "Select an exact saved idea profile and revision.")
     draft = profiles.frame(profile)
     if draft["readiness"] != "review":
-        raise ValueError("Resolve the research choices before generating a recipe: "
-                         + " ".join(draft["brief"]["open_questions"]))
+        raise coded("open_questions", "Resolve the research choices before generating a recipe: "
+                                      + " ".join(draft["brief"]["open_questions"]))
 
     recipe_dir = root / "recipes"
     path = (recipe_dir / recipe_path).resolve()
     if path.parent != recipe_dir or path.suffix != ".json":
-        raise ValueError("Select a recipe JSON file under recipes.")
+        raise coded("file_invalid", "Select a recipe JSON file under recipes.")
     configuration_text = path.read_text(encoding="utf-8")
     config = read(path)
     if not isinstance(config, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]*", str(config.get("id", ""))):
-        raise ValueError("Supply a recipe configuration with a stable ID.")
+        raise coded("file_invalid", "Supply a recipe configuration with a stable ID.")
     outputs = config.get("outputs")
     if not isinstance(outputs, list) or not outputs or not all(isinstance(item, str) and item.strip() for item in outputs):
-        raise ValueError("Record the recipe outputs in its configuration.")
+        raise coded("file_invalid", "Record the recipe outputs in its configuration.")
     with scope.guard(scope.folder(db), "recipe-review", profile_id=profile["profile_id"], revision=profile["revision"], dataset_id=dataset_id):
         engine.recipe_review_scope(scope.folder(db), profile, config)
     method = profiles.bind_method(config)
     spec = {**profile["research"], "analysis_method": method}
     readiness = profiles.execution_readiness(spec)
     if readiness != "ready":
-        raise ValueError("The candidate must bind to an installed module and implement the profile's measure and benchmark. "
-                         + readiness)
+        raise coded("method_does_not_fit", "The candidate must bind to an installed module and implement the profile's measure and benchmark. "
+                                           + readiness)
     module = recipe_dir / (method["module"] + ".py")
     source = module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")
     catalog = datasets.registry(root)
     if catalog.get(dataset_id, {}).get("evidence") != "synthetic":
-        raise ValueError("Verify a candidate using a registered synthetic observation dataset.")
+        raise coded("dataset_unknown", "Verify a candidate using a registered synthetic observation dataset.")
     record = datasets.require_split(db, catalog, dataset_id, "observations")
     datasets.validate_method_split(method, record["rule"], root)
     partition = record["partitions"]["training"]
@@ -54,7 +54,7 @@ def prepare(root, db, profile, recipe_path, dataset_id, files, check):
     change = engineering.collect_change(repo, selected, check, partial(datasets.require_no_sealed_rows, db, catalog))
     verified = engineering.verify_change(repo, change)
     if path.read_text(encoding="utf-8") != configuration_text or module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8") != source:
-        raise ValueError("The recipe changed during verification. Review the current recipe.")
+        raise coded("method_changed", "The recipe changed during verification. Review the current recipe.")
     return {**verified, "profile_id": profile["profile_id"], "revision": profile["revision"],
             "profile_sha256": profile["profile_sha256"], "implementation_requirements": spec["implementation_requirements"],
             "configuration": config, "configuration_text": configuration_text,

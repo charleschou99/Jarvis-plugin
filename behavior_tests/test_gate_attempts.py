@@ -11,6 +11,7 @@ import sqlite3
 from unittest.mock import patch
 
 from policy_support import ANA, BEN, OPEN_DATA, ROOT, FundCase, gate, known
+from spec_support import approve_earlier
 from test_attempts import lock
 from kit.model import ModelProvider
 from daily import agenda, feasibility, reflection, service
@@ -39,12 +40,13 @@ class FamilyCase(FundCase):
         """Training, freeze and holdout. Returns the holdout run."""
         self.split(name)
         training = self.signed(*self.study(order, name))
-        self.signed("freeze-training", training["run_id"])
+        self.signed(self.opening(training))
         return self.signed(*self.study(order, name, "holdout"))
 
     def locked_order(self, idea, dataset, **changes):
         draft = self.draft(idea, protocol=lock(dataset, **changes))
         approved = self.ok("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"], "--reviewer", "Typed Name")
+        approve_earlier(self.state, approved)
         return self.ok("order", "--approval", approved["run_id"])["run_id"]
 
     def conclude(self, run, conclusion="validated", operation="c"):
@@ -115,7 +117,7 @@ class HiddenLoserTests(FamilyCase):
     def test_a_hidden_withdrawal_adds_nothing_to_the_closed_answer(self):
         winner = self.held(self.order())
         self.conclude(winner)
-        self.held(self.order("quagga other"), "hidden")
+        self.held(self.order("quagga other", earlier=1), "hidden")
         self.everywhere(winner)  # ana saves a briefing that names the validated result.
         with self.as_user(BEN):
             before = self.everywhere(winner)

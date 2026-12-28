@@ -22,6 +22,7 @@ SETTINGS = {
     "research_data": ("Research data", "JARVIS_RESEARCH_DATA", "folder"),
     "research_python": ("Python for the calculation", "JARVIS_RESEARCH_PYTHON", "program"),
     "datasets_file": ("List of datasets", "JARVIS_DATASETS_FILE", "file"),
+    "import_dir": ("Folder for new data files", "JARVIS_IMPORT_DIR", "folder"),
     "shared_register": ("Shared register of looks", "JARVIS_EXPOSURE_FILE", "register"),
 }
 REGISTER = "jarvis-looks.sqlite3"  # In the chosen folder, because a file that does not exist yet cannot be chosen.

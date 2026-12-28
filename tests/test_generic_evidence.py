@@ -1,7 +1,10 @@
 import copy
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "behavior_tests"))  # Last: both folders have a test_hermetic.py.
 from kit import views
 from recipes.software_ab import evaluate
 

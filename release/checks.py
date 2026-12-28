@@ -91,14 +91,18 @@ def required_ids(directory):
 
 def may_skip(directory):
     """{test ID: the only reason for which it may be skipped}. A mandatory test is never in this list."""
+    found = _skips(directory)
+    both = required_ids(directory).intersection(found)
+    require(not both, f"Mandatory tests may not be skipped: {sorted(both)}")
+    return found
+
+
+def _skips(directory):
     require(directory in SUITES.values(), f"Unknown suite: {directory}")
     lines = [line.split("\t") for line in (PLUGIN / "release/may-skip.txt").read_text(encoding="utf-8").splitlines()]
     require(lines == sorted(lines) and all(len(line) == 3 and all(line) and line[0] in SUITES.values() for line in lines)
             and len({(suite_dir, test) for suite_dir, test, _ in lines}) == len(lines), "Invalid list of tests that may be skipped")
-    found = {test: reason for suite_dir, test, reason in lines if suite_dir == directory}
-    both = required_ids(directory).intersection(found)
-    require(not both, f"Mandatory tests may not be skipped: {sorted(both)}")
-    return found
+    return {test: reason for suite_dir, test, reason in lines if suite_dir == directory}
 
 
 def test_ids(tests):
@@ -109,6 +113,31 @@ def test_ids(tests):
             yield test.id()
 
 
+def inventory(directory, write=False, removed=False):
+    """Compare the tests of a folder with its list: {"directory", "added", "removed", "written"}. For a person who reviews the difference, never for CI.
+
+    ``write`` adds the new tests. One that is gone is named, and it is only taken off the list with ``removed``, so that nobody loses coverage unseen.
+    """
+    sys.path[0] = str(Path.cwd())
+    name = next((name for name, path in SUITES.items() if path == Path(directory).as_posix()), None)
+    require(name, f"Unknown suite: {directory}")
+    path = PLUGIN / "release" / f"{name}-tests.txt"
+    found = sorted(test_ids(unittest.TestLoader().discover(directory)))
+    broken = [item for item in found if item.startswith("unittest.")]
+    require(found and not broken and len(found) == len(set(found)), f"Not every test of {directory} can be found: {broken or 'none, or one name twice'}")
+    listed = set(path.read_text(encoding="utf-8").splitlines()) if path.is_file() else set()
+    free = set(_skips(Path(directory).as_posix()))  # These may be skipped, so they are never mandatory.
+    found = [item for item in found if item not in free]
+    gone = sorted(listed - set(found))
+    if write:
+        path.write_text("\n".join(found if removed else sorted({*found, *gone})) + "\n", encoding="utf-8", newline="\n")
+    return {"directory": Path(directory).as_posix(), "added": sorted(set(found) - listed), "removed": gone, "written": write}
+
+
+# A test with this ending shows a fault that this version still misses. It has to fail with MISSED FAULT, and it never counts as passed.
+GAP = "_known_gap"
+
+
 def validate_suite(directory, report):
     ids = report.get("test_ids")
     require(report.get("directory") == directory and isinstance(ids, list)
@@ -116,9 +145,12 @@ def validate_suite(directory, report):
             and type(report.get("passed")) is int and report["passed"] == len(ids) == len(set(ids)),
             f"Invalid suite evidence: {directory}")
     not_run, allowed = report.get("not_run"), may_skip(directory)
+    gaps = report.get("known_gaps", [])
+    require(isinstance(gaps, list) and gaps == sorted(set(gaps)) and not set(gaps).intersection([*ids, *(not_run or ())]) and all(gap.endswith(GAP) for gap in gaps)
+            and set(gaps) <= required_ids(directory) and not any(test.endswith(GAP) for test in ids), f"Invalid list of known gaps: {directory}")
     require(isinstance(not_run, dict) and not set(not_run).intersection(ids) and all(allowed.get(test) == reason for test, reason in not_run.items()),
             f"Tests were skipped that may not be: {directory}")
-    missing = required_ids(directory).difference(ids)
+    missing = required_ids(directory).difference(ids, gaps)
     require(not missing, f"Missing mandatory tests in {directory}: {sorted(missing)}")
 
 
@@ -140,13 +172,19 @@ def suite(directory):
     expected = sorted(test_ids(tests))
     result = unittest.TextTestRunner(verbosity=2, resultclass=RecordedResult).run(tests)
     skipped = [(test.id(), reason) for test, reason in result.skipped]
+    gaps = sorted(test.id() for test, _ in result.expectedFailures)
+    require(all(test.id().endswith(GAP) and "AssertionError" in text and "MISSED FAULT" in text for test, text in result.expectedFailures),
+            f"Only a named known gap may fail, and only because it misses its fault: {directory}")
     wrong = sorted(test for test, reason in skipped if may_skip(directory).get(test) != reason)
     require(not wrong, f"These tests in {directory} may not be skipped for this reason: {wrong}")
-    require(result.passed and result.testsRun == len(expected) and sorted(result.passed + [test for test, _ in skipped]) == expected
-            and result.wasSuccessful() and not result.expectedFailures,
+    require(result.passed and result.testsRun == len(expected) and sorted(result.passed + gaps + [test for test, _ in skipped]) == expected
+            and result.wasSuccessful(),
             f"Incomplete or unsuccessful test run: {directory}")
-    report = {"directory": directory, "passed": len(result.passed), "test_ids": sorted(result.passed), "not_run": dict(skipped)}
+    report = {"directory": directory, "passed": len(result.passed), "test_ids": sorted(result.passed), "known_gaps": gaps, "not_run": dict(skipped)}
     validate_suite(directory, report)
+    for test in gaps:
+        print(f"KNOWN GAP {test}: this version still misses the fault", file=sys.stderr)
+    print(f"{directory}: {len(result.passed)} passed, {len(gaps)} known gaps, {len(skipped)} not run", file=sys.stderr)
     for test, reason in sorted(skipped):
         print(f"NOT RUN {test}: {reason}", file=sys.stderr)
     return report
@@ -191,11 +229,13 @@ def evidence(directory, base, candidate, evaluator):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("digest", "ref", "check-pin", "verify", "identity", "suite", "evidence"))
+    parser.add_argument("action", choices=("digest", "ref", "check-pin", "verify", "identity", "suite", "inventory", "evidence"))
     parser.add_argument("path", nargs="?", type=Path)
     parser.add_argument("--base")
     parser.add_argument("--evaluator", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--write", action="store_true", help="inventory: replace the list")
+    parser.add_argument("--removed", action="store_true", help="inventory: also take tests off the list that are gone")
     args = parser.parse_args()
     if args.action == "ref":
         print("ref=refs/tags/bench-" + pin())
@@ -205,6 +245,9 @@ def main():
         return
     if args.action == "check-pin":
         print(verify_pin(args.path.resolve()))
+        return
+    if args.action == "inventory":
+        print(json.dumps(inventory(str(args.path), args.write, args.removed), indent=2))
         return
     if args.action == "verify":
         result = {"benchmark_sha256": verify_pin(args.path.resolve()),

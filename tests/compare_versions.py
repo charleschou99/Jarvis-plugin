@@ -53,7 +53,7 @@ def study(server, item, partition="training"):
 def read_manifest(state):
     return json.loads((state / "manifest.json").read_text(encoding="utf-8"))["topics"]
 
-def prepare(server, state):
+def prepare(server, state, freeze=True):
     topics = {}
     for topic in TOPICS:
         (state / topic).mkdir(parents=True)
@@ -68,16 +68,17 @@ def prepare(server, state):
         for dataset in (example["dataset_id"], "synthetic-ledger", "synthetic-marks"):
             server.jarvis_split_dataset(dataset, **example["split"])
         training = study(server, {"order_id": order["run_id"], "dataset_id": example["dataset_id"]})
-        server.jarvis_freeze_training(training["run_id"])
+        if freeze:
+            server.jarvis_freeze_training(training["run_id"])
         topics[topic] = {"draft_id": draft["run_id"], "order_id": order["run_id"],
                          "training_run_id": training["run_id"], "dataset_id": example["dataset_id"]}
     (state / "manifest.json").write_text(json.dumps({"topics": topics}), encoding="utf-8")
 
-def holdout(server, state):
+def holdout(server, state, partition="holdout"):
     found = {}
     for topic, item in read_manifest(state).items():
         use(state / topic)
-        evidence = server.jarvis_get_run(study(server, item, "holdout")["run_id"])
+        evidence = server.jarvis_get_run(study(server, item, partition)["run_id"])
         review = server.jarvis_review_status(item["draft_id"])
         kinds = {part["evidence"] for part in evidence["output"]["input_provenance"].values()}
         CHECK.assertEqual((review["status"], kinds), ("approved", {"synthetic"}))
@@ -88,9 +89,10 @@ def caught(server, fn):
     try:
         fn()
     except Exception as exc:
-        match = re.fullmatch(r"Run ([0-9a-f]{32}) failed: (.*)", str(exc), re.S)
+        said = str(exc).split(" Next action: ")[0]  # Since 0.8.1 a refusal also names the next step. What is wrong has to stay the same.
+        match = re.fullmatch(r"Run ([0-9a-f]{32}) failed: (.*)", said, re.S)
         if not match:
-            return {"rejected": True, "error": str(exc), "failure": None}
+            return {"rejected": True, "error": said, "failure": None}
         shown = server.jarvis_get_run(match.group(1))
         issues = [{k: v for k, v in issue.items() if k != "at"} for issue in shown["open_issues"]]
         return {"rejected": True, "error": match.group(2), "failure": {
@@ -129,10 +131,14 @@ def reject(server, state):
 
 def run_worker(mode, root, state):
     server, payload = load(root), {}
-    if mode in ("prepare", "fresh"):
+    if mode == "prepare":
         prepare(server, state)
-    if mode in ("holdout", "fresh"):
+    if mode == "holdout":
         payload = holdout(server, state)
+    elif mode == "fresh":
+        # The rows of the examples do not say which event they are, so since 0.8.1 their holdout stays shut for a new approval.
+        prepare(server, state, freeze=False)
+        payload = holdout(server, state, "training")
     elif mode == "reject":
         payload = reject(server, state)
     print(json.dumps(payload))
@@ -148,7 +154,7 @@ def spawn(mode, root, state):
     return json.loads(proc.stdout)
 
 def fresh_view(payload):
-    # The evidence hash covers run ids. Compare the rest of the holdout record; same() normalizes ids.
+    # The evidence hash covers run ids. Compare the rest of the training record; same() normalizes ids.
     return {topic: {"evidence": {k: v for k, v in item["evidence"].items() if k != "evidence_sha256"}, "review": item["review"]}
             for topic, item in payload.items()}
 

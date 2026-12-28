@@ -52,7 +52,7 @@ class InterpretationTests(unittest.TestCase):
         from kit.store import settings
         source = {"run_id": "r", "profile_id": "p", "evidence_sha256": "abc", "evidence_status": "verified", "conclusion": "inconclusive", "result": {"specification": {}}}
         args = dict(operation_id="op", run_id="r", evidence_sha256="abc", conclusion="validated", rationale="ok", revisit="new data")
-        with tempfile.TemporaryDirectory() as tmp, patch.object(interpretations.outcomes, "findings", side_effect=lambda *a, **k: [source.copy()]), patch("daily.agenda.items", return_value=[]), patch("kit.validation.require_scope"), patch("kit.blind.annotate", side_effect=lambda _, found: found), patch("kit.attempts.require_counted", return_value={"raw_attempts": 1}), patch("kit.validation.require_new") as new, patch("kit.validation.qualify") as qualify:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(interpretations.outcomes, "findings", side_effect=lambda *a, **k: [source.copy()]), patch("daily.agenda.items", return_value=[]), patch("kit.validation.require_scope"), patch("kit.blind.annotate", side_effect=lambda _, found: found), patch("kit.attempts.require_counted", return_value={"raw_attempts": 1}), patch("kit.validation.require_new") as new, patch("kit.validation.require_confirmed", return_value={"grade": "confirmed", "custody": {}, "statement": "Test."}), patch("kit.validation.qualify") as qualify:
             token = settings.set({"TEST_API_KEY": "secret-value"})
             try:
                 with self.assertRaises(ValueError):

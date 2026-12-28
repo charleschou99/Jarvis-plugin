@@ -8,8 +8,10 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from evidence_support import ready
 from holdout_fixtures import CUTOFF, CheckoutCase, JournalCase, Panel, csv_bytes, dump, planted_events, training_events
 from kit import engine
+from test_plan import stated
 
 PLANTED = ("quagga", "zebu", "7391.0", "8002.5", "2087-")
 
@@ -57,7 +59,7 @@ class FreezeTests(JournalCase):
         before = dump(self.desk.state)
         message = self.desk.refused("freeze-training", run=training["run_id"])
         self.assertIn("still sealed", message)
-        self.assertEqual((dump(self.desk.state), leaks(message)), (before, []))
+        self.assertEqual(leaks(message, self.opening_refused(before)), [])
         self.write_registry({"panel": panel.entry()})
         self.desk.freeze(training)
         self.desk.study(order, "panel", "holdout")
@@ -76,7 +78,7 @@ class FreezeTests(JournalCase):
         (self.data / panel.filename).write_bytes(panel.content.replace(b"zebu", b"zebU"))
         before = dump(self.desk.state)
         self.assertIn("still sealed", self.desk.refused("freeze-training", run=training["run_id"]))
-        self.assertEqual(dump(self.desk.state), before)
+        self.assertEqual(leaks(self.opening_refused(before)), [])
 
     def test_control_moved_identical_file(self):
         panel, order, training = self.ready()
@@ -96,13 +98,14 @@ class FreezeTests(JournalCase):
             self.desk.split(panel.name)
         order, pnl = self.desk.order(pnl_currency="USD"), {"ledger_dataset_id": "ledger", "marks_dataset_id": "marks"}
         training = self.desk.study(order, "panel", **pnl)
-        good, before = self.entries, dump(self.desk.state)
+        good = self.entries
         for name in good:
             for change in ({"version": "2"}, {"evidence": "operator_registered"}, {"sha256": "0" * 64}, {"path": "gone.csv"}):
                 with self.subTest(name, **change):
+                    before = dump(self.desk.state)
                     self.write_registry({**good, name: {**good[name], **change}})
                     self.assertIn("still sealed", self.desk.refused("freeze-training", run=training["run_id"]))
-                    self.assertEqual(dump(self.desk.state), before)
+                    self.assertEqual(leaks(self.opening_refused(before)), [])
         self.write_registry(good)
         self.desk.freeze(training)
         self.assertEqual(self.desk.study(order, "panel", "holdout", **pnl)["output"]["pnl"]["net"], str(7391 * 30) + ".0")
@@ -111,10 +114,12 @@ class FreezeTests(JournalCase):
         panel = Panel("panel", training_events(), planted_events())
         self.register(panel, Panel("twin", [], content=panel.content))
         runs = []
-        for number, name in enumerate(("panel", "twin") * 3):
+        for name in ("panel", "twin"):
             self.desk.split(name)
-            runs.append(self.desk.study(self.desk.order(f"number {'abcdef'[number]}"), name)["run_id"])
-        results = self.race(*(("freeze-training", run) for run in runs))
+        orders = [self.desk.order(f"number {word}", evidence_plan=stated(claim="estimate", attempts_elsewhere={"count": 5, "note": "Six ideas on one file."})) for word in "abcdef"]
+        for order, name in zip(orders, ("panel", "twin") * 3):
+            runs.append(self.desk.study(order, name)["run_id"])
+        results = self.race(*(("freeze-training", {"run": run, **ready(self.desk.state, run)}) for run in runs))
         self.assertEqual(sorted(code for code, _ in results), [0, 1, 1, 1, 1, 1], results)
         self.assertTrue(all("already frozen" in text for code, text in results if code), results)
         with closing(sqlite3.connect(self.desk.state / "journal.sqlite3")) as db:

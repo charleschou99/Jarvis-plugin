@@ -3,8 +3,8 @@
 It only reads, and it runs no method: neither an installed one nor archived code. So it says ``recorded`` where the stored hashes fit,
 and never ``verified``. ``jarvis_recall`` calculates a study again.
 
-What never comes in: rows of a dataset, a number of a holdout or of a study that was given out for an independent calculation, the reason
-of a withdrawal, and words from chats, corrections and daily reviews. A lesson from a daily review shows its words only if they are Jarvis's own.
+What never comes in: rows of a dataset, a number of a holdout or of a study that was given out for an independent calculation, the later
+periods of a search, the reason of a withdrawal, what a reviewer objected, and words from chats, corrections and daily reviews. A lesson from a daily review shows its words only if they are Jarvis's own.
 The words of a lesson from a trial are withheld. The reasons in a conclusion or a request for changes are withheld when they are about such a study, or were written about its idea later:
 they can quote the result. In doubt they are withheld.
 Known limit: ideas, briefs, objectives and hypotheses are shown as written, and the error of a failed training study can name a trade or a day.
@@ -21,7 +21,7 @@ import sqlite3
 
 from daily import lessons, memory, reflection
 from graph.query import INVENTED
-from kit import archive, blind, datasets, gate, identity, interpretations, outcomes, profiles, scope, standing
+from kit import archive, blind, datasets, gate, identity, interpretations, objections, outcomes, profiles, scope, standing
 from kit.store import Journal, digest, encode, loads
 from lab import report, service
 from lab.engine import Evaluator, Job, Lab
@@ -38,11 +38,14 @@ CLOSED = "No number is shown here. jarvis_recall opens the record. Whoever has s
 APART = "Its numbers were not compared with other studies."
 UNUSED = ("mechanism", "falsifier", "assumptions", "acceptance", "splits")  # Parts of a brief that change no number on given rows.
 WITHHELD = "The reasons are not shown here, because they can repeat a held-out result. jarvis_recall opens the record."
+REVIEWED = {"open": "A reviewer objected, and a person still has to decide about it.", "objection_accepted": "A person agreed with an objection of a reviewer, so this design cannot go on as it is.",
+            "answered": "Every objection of a reviewer was answered. That approves nothing."}
 UNREADABLE = "This record cannot be read or does not fit its stored hashes. Do not rely on it."
 PLAIN = {"idea": "An idea is a question, not evidence.", "decision": "A decision about a brief says nothing about its result.",
          "conclusion": "A conclusion is somebody's reading of a study. The study is the evidence.", "lesson": "A lesson is about how to work, not about a market.",
          "dataset": "Data is not a result.", "method": "A method is not a result.", "market": "A market is not a result.", "job": "A search is not a result. Its experiments are exploratory.",
-         "experiment": "An experiment is exploratory: one of many tries on synthetic research days.", "formula": "A formula is not a result."}
+         "experiment": "An experiment is exploratory: one of many tries on synthetic research days.",
+         "study_experiment": "An experiment is exploratory: one of many tries on the research periods of one dataset.", "formula": "A formula is not a result."}
 
 
 def project(state, *, python=None, data=None):
@@ -143,7 +146,7 @@ class Records(Journal):
             raise
         self.known, self.sealed, self.parts, self.spans, self.events, self.broken = {}, {}, {}, {}, {}, set()
         self.archive = archive.Archive(self)
-        for row in self.rows("events", "SELECT at, run_id, kind, details FROM events WHERE kind IN ('eval','blind_packet','blind_comparison','blind_resolution') ORDER BY seq"):
+        for row in self.rows("events", "SELECT seq, at, run_id, kind, details FROM events WHERE kind IN ('eval','blind_packet','blind_comparison','blind_resolution','review_objections','review_resolution') ORDER BY seq"):
             self.events.setdefault(row["run_id"], []).append(row)
         self.receipts = dict(map(tuple, self.rows("outcome_receipts", "SELECT run_id, source_sha256 FROM outcome_receipts")))
         self.index = {row["run_id"]: row for row in self.rows("outcome_index", "SELECT * FROM outcome_index")}
@@ -169,7 +172,7 @@ class Records(Journal):
 
     def entries(self, run_id=None):
         for row in self.events.get(run_id, ()):
-            yield {"at": row["at"], "kind": row["kind"], "details": loads(row["details"])}
+            yield {"seq": row["seq"], "at": row["at"], "kind": row["kind"], "details": loads(row["details"])}
 
     def uncounted(self):
         """The studies whose place in the register of attempts is unknown, because it cannot be read. ``jarvis_recall`` stops there too."""
@@ -516,6 +519,10 @@ class _Projection:
             private = closed or bool(compared) or any(event["kind"] == "blind_packet" for event in self.records.events.get(run_id, ()))
         except Exception:
             compared, private = {"state": "unreadable"}, True
+        try:
+            reviewed = (objections.status(self.records, run_id) or {}).get("state")
+        except Exception:
+            reviewed = "unreadable"
         ok = run["status"] == "ok"
         numbers = headline(output) if ok and evidence == "recorded" else []
         named = [*(item.get("dataset_id") for item in provenance.values() if isinstance(item, dict)), *(arguments.get(name) for name in ("dataset_id", "ledger_dataset_id", "marks_dataset_id"))]
@@ -550,6 +557,10 @@ class _Projection:
             lines.append(decided.get(compared["state"], "Whether an independent calculation agreed cannot be read."))
             if compared["state"] not in ("agreed", "accept_primary"):
                 reason = reason or lines[-1]
+        if reviewed:  # Only where the review stands. The objections and what their checks gave are in the record.
+            lines.append(REVIEWED.get(reviewed, "Whether a reviewer's objections were answered cannot be read."))
+            if reviewed != "answered":
+                reason = reason or lines[-1]
         if (closure := self.records.links.get(run_id)) and not broken:
             try:
                 manifest, _ = self.records.archive.open(closure)  # Compares hashes. It runs nothing.
@@ -568,11 +579,11 @@ class _Projection:
             with suppress(Exception):
                 lines.append(self.held.shared_rows(run_id).get("shared_rows"))
         state, why = ("damaged", reason or UNREADABLE) if broken else noted or ("current", reason)
-        kind = "Study" if closed and roles != {"holdout"} else "Holdout study" if closed else "Training study"
+        kind = "Training study" if not closed else {("holdout",): "Holdout study", ("confirmation",): "Confirmation study"}.get(tuple(roles), "Study")
         usable = ok and evidence == "recorded"
         name = self.node("study", run_id, f"{kind}{' (invented data)' if invented else ''}: {text(finding['question'], 200) or run_id}", "\n".join(filter(None, lines)), at=run["created"], state=state, evidence=evidence,
                          supports=usable and not reason, why=why, numbers=numbers if usable and not private and not broken else None, source=source, by=said("jarvis"),
-                         role={"Training study": "training", "Holdout study": "holdout"}.get(kind), outcome=run["status"] if run["status"] in OUTCOMES else None,
+                         role="training" if not closed else "holdout" if kind != "Study" else None, outcome=run["status"] if run["status"] in OUTCOMES else None,
                          blind_check=(compared["state"] if compared["state"] in decided else "unreadable") if compared else None)
         self.studies[run_id] = study
         self.owned(name, study)
@@ -599,7 +610,10 @@ class _Projection:
                 brief = made["brief"]
                 if digest(brief) != made["brief_sha256"] or made["decision"] != "approve":
                     raise ValueError
-                self.decision(run_id, brief, "Approved", f"The brief was approved: {text(brief.get('question'))}", at, source, said("person", made.get("reviewer")))
+                # An approval that moved to new code for the same design keeps its person and time. Nobody decided a second time.
+                carried = "carried" in made
+                label, words = ("Approval carried over", "The approval was carried over to new code for the same design") if carried else ("Approved", "The brief was approved")
+                self.decision(run_id, brief, label, f"{words}: {text(brief.get('question'))}", at, source, said("person", made.get("reviewer")))
             except Exception:
                 self.damaged("decision", run_id, "An approval that cannot be read", source, at=at)
 
@@ -794,6 +808,8 @@ class _Projection:
                     raise ValueError
                 fits = bool(study) and study["evidence"] == "recorded" and study["fingerprint"] == made["evidence_sha256"]
                 words = f"Verdict: {word}, recorded on {text(at)[:10]}. {WITHHELD}" if self.withheld(run_id, at, opened) else "\n".join([text(made["rationale"]), f"Look again: {text(made['revisit'])}"])
+                if isinstance(made.get("grade"), dict):
+                    words += f"\nGrade: {text(made['grade'].get('grade'), 40)}."
                 question = self.nodes[f"study:{run_id}"]["label"] if study else f"study {run_id}"
                 state, why = self.of_run(run_id) or (("current", None) if fits else ("outdated", "The study is not here, or it holds other evidence than this conclusion was written for."))
                 name = self.node("conclusion", key, f"{word}: {question}", words, at=at, state=state, evidence="recorded" if fits else "unverified", why=why, source=source, by=said("unknown"))
@@ -987,7 +1003,7 @@ class _Projection:
         tried, repeated = {}, []
         for job in found:
             try:
-                self.job(service.view(job, running=running, current=current, alive=alive), current, tried, repeated)
+                self.job(service.view(job, running=running, current=current, alive=alive), job.today(current), tried, repeated)
             except Exception:
                 self.damaged("job", job.id, "A research job whose record cannot be read", calls("jarvis_research_status", job_id=job.id))
         for formula, tries in tried.items():
@@ -1008,7 +1024,10 @@ class _Projection:
         inputs = job["evidence"]["inputs"]
         old = current is not None and current != inputs
         state, why = ("paused", "This search is paused.") if job["status"] == "paused" else ("outdated", "The research data or its calculation changed since this search started.") if old else ("current", None)
-        market = sorted(scope.named(text((job["plan"] or {}).get("data"))) & {"crypto"})
+        study = job.get("study")
+        # The name of a dataset is no statement about a market.
+        market = [] if study else sorted(scope.named(text((job["plan"] or {}).get("data"))) & {"crypto"})
+        plain = PLAIN["study_experiment" if study else "experiment"]
         refused = [item for item in job["uncounted_proposals"] if item["kind"] == "refused"]
         lines = [f"Status: {job['status']}. {job['attempts']['used']} of {job['attempts']['limit']} attempts used." + (" Synthetic data." if job["synthetic"] else ""), text(job["ended_because"]),
                  *(f"Refused: {text(item['text'], 200)} ({text(item['reason'], 200)})" for item in refused)]
@@ -1017,13 +1036,21 @@ class _Projection:
         name = self.node("job", job_id, job["objective"], "\n".join(filter(None, lines)), at=job["created_at"], market=market, state=state, why=why, source=source, by=by, outcome=ENDED.get(job["status"]))
         for slug in market:
             self.in_market(name, slug, source, job["created_at"])
+        if study:
+            self.edge(name, "uses_data", f"dataset:{text(study['dataset_id'])}", source, at=job["created_at"], detail="training part")
+            # Rows that are a holdout elsewhere show no number here either.
+            hidden = not self.records or any(inputs.get("training_rows") in one["rows"] for one in self.studies.values() if one["closed"])
         for item, found in experiments:
-            numbers = [number(key, value, unit) for key, value, unit in (("mean_excess_net", found["mean_excess_net_pp"], "percentage points a day"), ("t_stat", found["t_stat"], None),
-                       ("t_after_beta", found["t_deciding"], None), ("sharpe", found["sharpe"]["strategy"], None), ("sharpe_benchmark", found["sharpe"]["benchmark"], None))]
+            numbers = [number(key, value, unit) for key, value, unit in ((("mean", found.get("mean"), found.get("unit")), ("t_stat", found["t_stat"], None), ("t_lowest", found.get("t_lowest"), None),
+                       ("sharpe", found["sharpe"]["strategy"], None), ("periods", found.get("n_periods"), "periods")) if study else
+                       (("mean_excess_net", found["mean_excess_net_pp"], "percentage points a day"), ("t_stat", found["t_stat"], None),
+                       ("t_after_beta", found["t_deciding"], None), ("sharpe", found["sharpe"]["strategy"], None), ("sharpe_benchmark", found["sharpe"]["benchmark"], None)))]
+            if study and hidden:
+                numbers = []
             outcome = {"ok": "It has a result.", "running": "It is running now."}.get(item["status"], f"It {'failed' if item['status'] == 'failed' else 'was interrupted'}: {text(item['reason']) or 'the calculation did not end.'}")
             by = said("model" if (item["by"] or {}).get("model") else "unknown", by=item["by"])
             experiment = self.node("experiment", item["evidence_id"], item["formula"], f"{text(item['hypothesis'])}\n{outcome}", at=item["proposed_at"], market=market, evidence="exploratory",
-                                   state="outdated" if old else "current", why=PLAIN["experiment"] if item["status"] == "ok" else f"{outcome} {PLAIN['experiment']}",
+                                   state="outdated" if old else "current", why=plain if item["status"] == "ok" else f"{outcome} {plain}",
                                    numbers=[one for one in numbers if one] if item["status"] == "ok" else None, source=source, by=by, outcome=item["status"] if item["status"] in OUTCOMES else None)
             self.edge(name, "tried", experiment, source, at=item["proposed_at"], by=by)
             tried.setdefault(item["formula"], []).append((item["proposed_at"], item["evidence_id"], encode(inputs)))

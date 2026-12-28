@@ -20,7 +20,8 @@ from kit import profiles
 from kit import engine, interpretations
 from kit.lesson_experiment import SCOPED_CASE_ID, stable_lesson_id
 from kit.store import encode, read, settings
-from spec_support import specified
+from evidence_support import before_09, estimate, ready
+from spec_support import approve_earlier, specified
 
 os.environ.pop("JARVIS_EXPOSURE_FILE", None)  # The machine's own register must not be touched.
 
@@ -173,7 +174,8 @@ def _panel_rows(sentinel, value, bad):
     for index, (day, control) in enumerate(zip(dates, controls)):
         rows.append({
             'date': day, 'event_id': f'{sentinel}-{index}', 'cohort': 'c', 'iv_before': '2',
-            'iv_after': bad if index == 4 else '3', 'control_iv_change': control, 'sentinel': value})
+            'iv_after': bad if index == 4 else '3', 'control_iv_change': control, 'sentinel': value,
+            'instrument': f'SYN{sentinel}-{index}', 'event_type': 'addition', 'available_at': day + 'T13:30:00Z'})
     return rows
 
 
@@ -437,11 +439,12 @@ class ReflectionTests(unittest.TestCase):
             draft = _operate(self.state, 'framing', topic='index-options', request=request, operation_id='frame')
             approved = _operate(self.state, 'approve', parent=draft['run_id'],
                                 hash=draft['output']['brief_sha256'], reviewer='TEST ONLY')
+            approve_earlier(self.state, approved, '2025-01-03T12:00:00+00:00')
             order = _operate(self.state, 'order', parent=approved['run_id'])
             _operate(self.state, 'split-dataset', dataset_id='panel', training_through='2025-01-03')
             args = dict(parent=order['run_id'], dataset_id='panel')
             training = _operate(self.state, 'study', **args)
-            _operate(self.state, 'freeze-training', run=training['run_id'])
+            _operate(self.state, 'freeze-training', run=training['run_id'], **ready(self.state, training['run_id']))
             run = _operate(self.state, 'study', partition='holdout', **args)
         finding, = interpretations.recall(self.state, run_id=run['run_id'])['findings']
         interpretations.record(self.state, operation_id='valid', run_id=run['run_id'],
@@ -773,15 +776,16 @@ class ReflectionTests(unittest.TestCase):
         os.environ['JARVIS_DATASETS_FILE'] = str(registry / 'datasets.json')
         self.addCleanup(_restore_env, 'JARVIS_DATASETS_FILE', previous)
         request = read(ROOT / 'examples/index-request.json')
-        request.update(round_trip_cost='0.30', event_definition='Probe events')
+        request.update(round_trip_cost='0.30', event_definition='Probe events', evidence_plan=estimate())
         draft = _operate(self.state, 'framing', request=request, operation_id='p5', topic='index-options')
         self.assertEqual(draft['output']['readiness'], 'review')
         approved = _operate(self.state, 'approve', parent=draft['run_id'], hash=draft['output']['brief_sha256'],
                             reviewer='PROBE')
+        before_09(self.state, approved['run_id'])  # A newer approval opens no holdout that would stop the calculation.
         order = _operate(self.state, 'order', parent=approved['run_id'])
         _operate(self.state, 'split-dataset', dataset_id='realish', training_through='2025-01-03')
         train = _operate(self.state, 'study', parent=order['run_id'], dataset_id='realish')
-        _operate(self.state, 'freeze-training', run=train['run_id'])
+        _operate(self.state, 'freeze-training', run=train['run_id'], **ready(self.state, train['run_id']))
         failed = engine.operate(self.state, 'study', parent=order['run_id'], dataset_id='realish', partition='holdout')
         self.assertEqual(failed['status'], 'failed')
         shown = engine.operate(self.state, 'show', run=failed['run_id'])
@@ -1057,15 +1061,16 @@ class ReflectionInvariantTests(unittest.TestCase):
         manifest = _register_panel(self.registry, dataset_id, _panel_rows(sentinel, value, bad))
         os.environ['JARVIS_DATASETS_FILE'] = str(manifest)
         request = dict(read(ROOT / 'examples/index-request.json'))
-        request.update(round_trip_cost='0.30', event_definition='Probe events')
+        request.update(round_trip_cost='0.30', event_definition='Probe events', evidence_plan=estimate())
         draft = _operate(self.state, 'framing', request=request, operation_id=f'frame-{step}', topic='index-options')
         self.assertEqual(draft['output']['readiness'], 'review', draft['output'])
         approved = _operate(
             self.state, 'approve', parent=draft['run_id'], hash=draft['output']['brief_sha256'], reviewer='PROBE')
+        before_09(self.state, approved['run_id'])  # A newer approval opens no holdout that would stop the calculation.
         order = _operate(self.state, 'order', parent=approved['run_id'])
         _operate(self.state, 'split-dataset', dataset_id=dataset_id, training_through='2025-01-03')
         train = _operate(self.state, 'study', parent=order['run_id'], dataset_id=dataset_id)
-        _operate(self.state, 'freeze-training', run=train['run_id'])
+        _operate(self.state, 'freeze-training', run=train['run_id'], **ready(self.state, train['run_id']))
         failed = engine.operate(
             self.state, 'study', parent=order['run_id'], dataset_id=dataset_id, partition='holdout')
         self.assertEqual(failed['status'], 'failed')

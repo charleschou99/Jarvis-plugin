@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from daily.memory import remember
+from evidence_support import estimate, ready
 from kit import approval, datasets, engine, interpretations, outcomes, profiles
 from kit.store import Journal
 from kit import views
@@ -116,6 +117,7 @@ def _iv_rows(prefix, controls, dates=None):
     return [{
         "date": dates[index], "event_id": f"{prefix}{index}", "cohort": "c" + str(index % 2),
         "iv_before": "2", "iv_after": "3", "control_iv_change": control,
+        "instrument": f"S{prefix}{index}", "event_type": "addition", "available_at": dates[index] + "T13:30:00Z",
     } for index, control in enumerate(controls)]
 
 
@@ -813,7 +815,7 @@ class ViewTests(unittest.TestCase):
                 self._split(state, dataset, "2024-03-04")
                 ids.append(self._ok(engine.operate(state, "study", parent=order["run_id"], dataset_id=dataset))["run_id"])
             interpretations.record(state, operation_id="first-reading", run_id=ids[0],
-                                   evidence_sha256=_fingerprint(state, ids[0]), conclusion="promising",
+                                   evidence_sha256=_fingerprint(state, ids[0]), conclusion="unsupported",
                                    rationale="Only the initial estimate cleared costs.", revisit="Check for a revised panel.")
             for selected in (ids, ids[::-1]):
                 view = views.build_view(state, run_ids=selected)
@@ -824,8 +826,8 @@ class ViewTests(unittest.TestCase):
                 self.assertNotEqual(spec["revisit"], "Check for a revised panel.")
                 self.assertEqual([item["run_id"] for item in view["runs"]], selected)
             first = views.build_view(state, run_ids=ids[:1])["view_spec"]
-            self.assertEqual(first["research_status"], "promising")
-            self.assertEqual(first["conclusion"], "promising")
+            self.assertEqual(first["research_status"], "unsupported")
+            self.assertEqual(first["conclusion"], "unsupported")
             self.assertEqual(first["rationale"], "Only the initial estimate cleared costs.")
             self.assertEqual(first["revisit"], "Check for a revised panel.")
 
@@ -833,10 +835,10 @@ class ViewTests(unittest.TestCase):
         with TemporaryDirectory() as name:
             state = Path(name)
             self._use_manifest(_panel_manifest(state / "panels", {"panel": _iv_rows("e", ["0.2", "0.3", "0.3", "0.1", "0.4", "0.2"])}))
-            profile, order = self._approve(state, "partition-pair")
+            profile, order = self._approve(state, "partition-pair", {**_request(), "evidence_plan": estimate()})
             self._split(state, "panel", "2025-01-03")
             training = self._ok(engine.operate(state, "study", parent=order["run_id"], dataset_id="panel"))
-            self._ok(engine.operate(state, "freeze-training", run=training["run_id"]))
+            self._ok(engine.operate(state, "freeze-training", run=training["run_id"], **ready(state, training["run_id"])))
             holdout = self._ok(engine.operate(
                 state, "study", parent=order["run_id"], dataset_id="panel", partition="holdout",
             ))

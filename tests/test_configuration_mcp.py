@@ -33,7 +33,7 @@ class ConfigurationCommandTests(unittest.TestCase):
         client = found["chat_client"]
         for part in ("model", "model_revision", "system_prompts", "client", "client_version"):
             self.assertIn(part, client["unknown"])
-        self.assertEqual(len(client["parts"]["tools"]["items"]), 63)
+        self.assertEqual(len(client["parts"]["tools"]["items"]), 72)
         self.assertEqual(client["parts"]["server_instructions"]["state"], "known")
         self.assertFalse(client["can_qualify"])
 

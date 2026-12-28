@@ -613,6 +613,9 @@ def gaps(graph, judged=None, limit=30):
             paused.append(name)
         elif kind == "job" and (judged or {}).get(name) in ("no_candidate", "no_result"):
             add(node["at"], "job_without_candidate", f"The search {label} ended without a candidate. That is a normal result.", [name], "jarvis_research_report", job_id=name.partition(":")[2])
+        elif kind == "job" and (judged or {}).get(name) == "report_needed":
+            add(node["at"], "search_to_report", f"The search {label} ended, and an experiment passed on its research periods. Only the report compares it with the later periods.", [name],
+                "jarvis_research_report", job_id=name.partition(":")[2])
         elif kind == "memory" and state == "suggested":
             add(node["at"], "suggestion_waiting", f"A suggestion waits for the person's decision: {label}.", [name], "jarvis_decide_memory", item_id=name)
         elif kind == "memory" and graph.items[name]["kind"] == "question":
@@ -633,10 +636,15 @@ def gaps(graph, judged=None, limit=30):
         found = [(edge["detail"], nodes[other]["at"]) for name in pair for other, edge in near[name] if edge["relation"] == "concluded" and nodes[other]["state"] == "current"]
         said = {word for word, _ in found}
         return any(moment(time) >= moment(at) for _, time in found) and not ("unsupported" in said and said & {"promising", "validated"})
+
+    def left_out(pair):
+        """Whether every idea of these studies is paused, may be paused or is refused as outside finance."""
+        ideas = {idea for name in pair for idea in beside(name, "tested_by", "idea")}
+        return bool(ideas) and all(idea in graph.unsure or nodes[idea]["state"] == "paused" or nodes[idea]["outcome"] == "refused" for idea in ideas)
     disputes = {}
     for edge in graph.edges.values():
         pair = [edge["start"], edge["end"]]
-        if edge["relation"] == "contradicts" and edge["basis"] == "computed" and edge["state"] == "current" and all(name in nodes for name in pair) and not settled(pair, edge["at"]):
+        if edge["relation"] == "contradicts" and edge["basis"] == "computed" and edge["state"] == "current" and all(name in nodes for name in pair) and not left_out(pair) and not settled(pair, edge["at"]):
             disputes.setdefault(min(beside(pair[0], "tested_by", "idea"), default=pair[0]), []).append(edge)
         elif edge["id"] in graph.items and edge["state"] == "suggested":
             add(edge["at"], "suggestion_waiting", "A suggested link waits for the person's decision.", [edge["id"], *pair], "jarvis_decide_memory", item_id=edge["id"])

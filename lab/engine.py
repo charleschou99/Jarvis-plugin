@@ -10,6 +10,8 @@ process, so an attempt without a result under that lock was interrupted: it is c
 A job can have a second ledger in ``activity``: pause, resume and stop, and what the background worker did. It has its own
 lock, which is held for moments only, so that a stop is recorded while a calculation runs. An attempt is written while both
 locks are held, so none can follow a stop.
+A job can also search on the training part of a registered dataset. Then its first line holds ``study``, and ``lab/panel.py`` evaluates
+its formulas instead of the evaluator of the host. Everything about counting, locks and records is the same.
 Known limit: whoever rewrites a ledger and its head together, or deletes a job folder or its ``activity`` folder, is not noticed here.
 Without ``activity`` a stopped job is open again.
 """
@@ -22,6 +24,7 @@ import random
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -37,6 +40,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_ATTEMPTS, MAX_UNCOUNTED, MAX_OPEN = 10, 20, 5
+MAX_STUDY = 50_000  # Every answer about a job repeats these settings.
 TIMEOUT, WAIT = 900, 20
 MAX_MINUTES, MAX_CALLS, MAX_CONTROLS = 1440, 500, 200
 DEFAULT_MINUTES, DEFAULT_CALLS = 60, 60
@@ -215,6 +219,7 @@ class Job:
 
     def __init__(self, folder, read=patiently):
         self.ledger = Ledger(folder)
+        self.state, self._today = folder.parents[2], None
         self.entries = read(self.ledger.read)
         self.id = self.entries[0]["job_id"] if self.entries else None
         self.activity = Ledger(folder / "activity", first=None)
@@ -228,6 +233,20 @@ class Job:
     @property
     def background(self):
         return self.entries[0].get("mode") == "background"
+
+    @property
+    def study(self):
+        """What a search on a registered dataset works with, or None for a job on the host's research data."""
+        return self.entries[0].get("study")
+
+    def today(self, current):
+        """The hashes that this job would start with now. ``current`` are those of the host's research data, which a study does not use."""
+        if not self.study:
+            return current
+        if self._today is None:
+            from . import panel
+            self._today = [panel.today(self.state, self.study)]
+        return self._today[0]
 
     def of(self, *kinds):
         return [entry for entry in self.entries if entry["kind"] in kinds]
@@ -548,7 +567,16 @@ class Lab:
         if damaged:
             raise LabError("record_damaged", "A job record in this workspace was changed or cut off, so attempts cannot be counted. Tell the person.")
 
-    def start(self, operation_id, objective, max_attempts, mode="interactive", max_minutes=None, max_model_calls=None):
+    def evaluator_of(self, job):
+        """What calculates the formulas of this job, and what checks them first."""
+        if job.study:
+            from . import panel
+            found = panel.Study(self.state, job.study)
+            return found, found.check
+        from .formula import check
+        return self.evaluator, check
+
+    def start(self, operation_id, objective, max_attempts, mode="interactive", max_minutes=None, max_model_calls=None, study=None):
         operation_id, objective = text("operation_id", operation_id), text("objective", objective)
         if type(max_attempts) is not int or not 1 <= max_attempts <= MAX_ATTEMPTS:
             raise LabError("invalid_request", f"Choose from 1 to {MAX_ATTEMPTS} attempts.")
@@ -561,6 +589,15 @@ class Lab:
             request += [mode, *limits.values()]
         elif mode != "interactive" or max_minutes is not None or max_model_calls is not None:
             raise LabError("invalid_request", "The mode is interactive or background. Only a background job has limits for minutes and model calls.")
+        if study is not None:
+            try:
+                written = encode(study)
+                request += ["study", loads(written)]
+                size = len(written.encode("utf-8"))
+            except (TypeError, ValueError, RecursionError):
+                raise LabError("invalid_request", "study is not readable. It needs dataset_id and method.") from None
+            if size > MAX_STUDY:
+                raise LabError("invalid_request", f"study is longer than {MAX_STUDY} bytes. Shorten the texts in study.method.")
         request = digest(encode(request))
         with self.lock():
             jobs, damaged = self.jobs()
@@ -568,18 +605,27 @@ class Lab:
             if same := self.earlier(jobs, operation_id, request):
                 same[0].ledger.confirm()
                 return *same, True
-            self.evaluator.ready()
-            inputs = self.evaluator.inputs()
-            if sum(state(job, inputs) == "open" for job in jobs) >= MAX_OPEN:
+            if study is None:
+                evaluator = self.evaluator
+                evaluator.ready()
+                current = evaluator.inputs()
+                about = {"plan": PLAN, "evidence": "synthetic", "inputs": current}
+            else:
+                from . import panel
+                evaluator, current = panel.begin(self.state, study), self.current()
+                about = evaluator.about
+            if sum(state(job, current) == "open" for job in jobs) >= MAX_OPEN:
                 raise LabError("too_many_jobs", f"{MAX_OPEN} jobs still take proposals. Waiting and paused ones count. Finish one, or stop one if the person wants that.")
-            self.evaluator.build()
+            evaluator.build()
             job_id = uuid.uuid4().hex
+            if study is not None:
+                evaluator.look(job_id)
             number = 1 + max((number for _, number, _ in self.folders()), default=0)
             folder = self.folder / f"{number:06d}-{job_id}"
             owner, workspace = identity.binding()
             with self.writing(jobs, operation_id, request):
                 Ledger(folder).append("start", job_id=job_id, owner=owner, workspace=workspace, objective=objective, max_attempts=max_attempts,
-                                      max_uncounted=MAX_UNCOUNTED, mode=mode, **limits, plan=PLAN, evidence="synthetic", inputs=inputs,
+                                      max_uncounted=MAX_UNCOUNTED, mode=mode, **limits, **about,
                                       operation_id=operation_id, request_sha256=request, by=identity.origin())
             job = Job(folder)
             return job, job.entries[0], False
@@ -628,7 +674,7 @@ class Lab:
             raise LabError("worker_owns_job", "The background worker makes the proposals of this job. Follow its status, or start an interactive job.")
 
     def propose(self, operation_id, job_id, hypothesis, formula, worker=False):
-        from .formula import FormulaError, check
+        from .formula import FormulaError
         operation_id, hypothesis, formula = text("operation_id", operation_id), text("hypothesis", hypothesis), text("formula", formula)
         request = digest(encode(["propose", job_id, hypothesis, formula]))
         with self.lock():
@@ -648,15 +694,19 @@ class Lab:
                 raise LabError("proposals_exhausted", "This job had too many refused or repeated formulas and takes no more.")
             common = {"operation_id": operation_id, "request_sha256": request, "hypothesis": hypothesis, "by": identity.origin()}
             self.permitted(job, worker)
-            if self.current() not in (None, start["inputs"]):
+            if job.today(None if job.study else self.current()) not in (None, start["inputs"]):
                 raise LabError("inputs_changed", CHANGED)
+            evaluator, check = self.evaluator_of(job)
             try:
                 canonical = check(formula)
             except FormulaError as problem:
                 with self.writing(jobs, operation_id, request):
                     return job, job.append("refused", text=formula, reason=str(problem)[:500], **common), False
-            self.evaluator.ready()
-            inputs = self.evaluator.inputs()
+            evaluator.ready()
+            try:
+                inputs = evaluator.inputs()
+            except (sqlite3.Error, ValueError, TypeError) as problem:  # Only a study reads the journal.
+                raise LabError("engine_unavailable", f"The dataset of this job cannot be read. {type(problem).__name__}. Tell the person.") from None
             if inputs != start["inputs"]:
                 raise LabError("inputs_changed", CHANGED)
             for other in jobs:
@@ -664,19 +714,21 @@ class Lab:
                     if attempt["formula"] == canonical and other.results()[attempt["attempt"]]["status"] == "ok":
                         with self.writing(jobs, operation_id, request):
                             return job, job.append("duplicate", text=formula, formula=canonical, same_as={"job_id": other.id, "number": attempt["attempt"]}, **common), False
-            self.evaluator.build()
+            evaluator.build()
+            if job.study:
+                evaluator.look(job.id)  # Again, because the register can have been replaced since the job began.
             with self.writing(jobs, operation_id, request):
                 self.permitted(job, worker)  # A pause or stop may have come since.
                 attempt = job.append("attempt", attempt=len(attempts) + 1, formula=canonical, **common)
             def stopped():
                 with suppress(LabError, OSError):  # Not readable at this moment. The next look will tell.
                     return progress(job.activity.read())["stopped"]
-            self.evaluator.stopped = stopped
+            evaluator.stopped = stopped
             try:
-                result = {"status": "ok", "metrics": self.evaluator(canonical)}
+                result = {"status": "ok", "metrics": evaluator(canonical)}
             except Stopped:
                 result = {"status": "interrupted", "reason": "The job was stopped during this calculation. The attempt counts."}
-            except (RuntimeError, OSError) as problem:
+            except (RuntimeError, OSError, sqlite3.Error) as problem:
                 result = {"status": "failed", "reason": str(problem) if isinstance(problem, RuntimeError) else "The calculation could not be started."}
             job.append("result", attempt=attempt["attempt"], **result)
             job.look()
@@ -695,7 +747,9 @@ class Lab:
         """The oldest job that waits for the worker, or None."""
         jobs = [job for job in self.jobs()[0] if job.background and not ended(job) and not job.progress["paused"] and not job.progress["failed"]]
         current = self.current() if jobs else None
-        return next((job for job in jobs if state(job, current) == "open"), None)
+        ready = [job for job in jobs if state(job, current) == "open"]
+        # Without the host's research data only a study can be calculated, so it does not wait behind a job that cannot.
+        return next((job for job in ready if job.study or current is not None), next(iter(ready), None))
 
     def note(self, job_id, kind, **fields):
         """Write what the worker did: ``worker`` with an event, or ``tokens``. A call is asked for with ``call``."""
@@ -742,4 +796,4 @@ def state(job, current=None):
         return "exhausted"
     if job.progress["stopped"] or job.progress["ended"]:
         return "ended"
-    return "open" if current in (None, start["inputs"]) else "outdated"
+    return "open" if job.today(current) in (None, start["inputs"]) else "outdated"

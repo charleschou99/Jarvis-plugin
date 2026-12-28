@@ -44,7 +44,7 @@ def read(path):
     def finite_float(token):
         value = float(token)
         if not math.isfinite(value):
-            raise ValueError(f"Non-finite JSON number in {Path(path).name}.")
+            raise coded("number_out_of_range", f"Non-finite JSON number in {Path(path).name}.")
         return value
 
     return loads(Path(path).read_text(encoding="utf-8-sig"), parse_float=finite_float, parse_constant=finite_float)
@@ -56,6 +56,196 @@ MALFORMED = (KeyError, IndexError, TypeError, AttributeError, RecursionError, js
 
 class Unreadable(ValueError):
     """A stored record does not have the form it was written with."""
+    code = "record_unreadable"
+
+
+# Every refusal between the brief and the verdict carries one of these codes, for a program that has to decide what comes next. The words
+# beside a code may be improved at any time. A code keeps its meaning. The findings of kit/checks.py and kit/readiness.py have codes of their
+# own, and so do kit/scope.py, kit/register.py and the access policy. Where one of those already names the matter, it is used here too.
+REFUSALS = {
+    # The request itself.
+    "request_invalid": "A value of the call is missing, malformed or does not go together with another one.",
+    "person_missing": "The name of the person who decides, or their reason, is missing.",
+    "needs_another_person": "This person may not decide this alone.",
+    "secret_given": "The text holds a configured secret.",
+    "operation_id_used": "This operation ID belongs to another request.",
+    "record_unknown": "There is no record with this ID.",
+    "step_missing": "The step that comes before this one is not on record as finished.",
+    "record_exists": "Another record is already in this place.",
+    "record_changed": "A stored record is not the one that its hash or its successor names.",
+    "record_unreadable": "A stored record is damaged. Only a backup repairs it.",
+    "file_invalid": "A file does not have the form it needs.",
+    "file_unavailable": "A file cannot be opened.",
+    "journal_busy": "Another process is writing. Try again.",
+    "policy_required": "Only an access policy can allow this.",
+    "limits_invalid": "The limits for monitoring are wrong.",
+    "limits_exceeded": "A limit for monitoring is exceeded or cannot be judged.",
+    "alert_unknown": "There is no open alert with this ID.",
+    "standing_unknown": "There is no withdrawal or suspension with this ID.",
+    "standing_lifted": "The withdrawal or suspension has ended already.",
+    "incident_unknown": "There is no incident with this ID.",
+    "incident_open": "The incident is still open.",
+    "incident_closed": "The incident is closed.",
+    "model_not_configured": "No model provider is set up.",
+    "model_answer_invalid": "The answer of the model does not have the form that was asked for.",
+    "packet_invalid": "The packet of sources is incomplete or malformed.",
+    "configuration_invalid": "The configuration of this installation is wrong.",
+    "malformed": "A stored record or a value of the request does not have the expected form.",
+    "unexpected": "The step failed for a reason that Jarvis did not foresee.",
+    # The idea, its brief and its approval.
+    "topic_unknown": "There is no topic with this ID.", "topic_invalid": "The topic file cannot be used.",
+    "topic_mismatch": "The records belong to different topics.",
+    "question_missing": "The research question is missing.",
+    "settings_invalid": "A setting of the idea is malformed.",
+    "specification_invalid": "The typed specification is incomplete or malformed.",
+    "specification_missing": "The brief has no typed specification.",
+    "specification_conflict": "The specification says something else than what would run.",
+    "evidence_plan_invalid": "The evidence plan is incomplete or malformed.",
+    "protocol_invalid": "The locked protocol is incomplete or malformed.",
+    "brief_conflict": "Two parts of the brief contradict each other.",
+    "tolerance_too_wide": "Within the stated tolerance a result that passes and one that fails would count as agreement.",
+    "duplicate_idea": "The idea repeats saved research.",
+    "revision_outdated": "A newer revision of the idea exists.",
+    "profile_not_revised": "The request differs from the saved idea.",
+    "open_questions": "The brief still has open questions.",
+    "brief_changed": "The hash is not the one of the brief that was shown.",
+    "review_conflict": "The state of the review does not allow this.",
+    "draft_superseded": "A newer draft replaced this one, or changes were requested.",
+    "not_approved": "There is no valid approval of exactly this brief.",
+    "changed_design": "The design is not the approved one.",
+    "not_promising": "The result is exploratory, or it did not meet its criteria clearly, so it cannot be recorded as promising.",
+    "training_against_claim": "The training data shows the opposite of what the plan claims.",
+    "earlier_rules": "The approval is from before the evidence rules of 0.8.1.",
+    "method_missing": "No installed method calculates this.",
+    "method_changed": "The code of the method changed since it was bound.",
+    "method_not_verified": "Nobody verified this method for this idea.",
+    "method_does_not_fit": "The method does not calculate what the brief asks for.",
+    "method_settings_invalid": "The settings of the method cannot be carried out.",
+    "method_cannot_confirm": "This method can never confirm anything.",
+    "benchmark_missing": "The brief has no benchmark rule.",
+    # The data.
+    "registry_invalid": "The list of datasets is wrong.",
+    "dataset_unknown": "There is no dataset with this ID and kind.",
+    "dataset_changed": "The registered file or its entry is not the one that was recorded.",
+    "dataset_used": "This data was used before, so it is not new.",
+    "same_data": "The same data is on record under another dataset ID.",
+    "asset_class_missing": "The list of datasets does not say what trades in the file.",
+    "rows_not_registered": "Rows were given without a registered dataset.",
+    "columns_missing": "The data does not have a column that is needed.",
+    "values_missing": "A value that is needed is blank.",
+    "file_not_written": "The packet could not be written into the import folder.",
+    "values_invalid": "A value is no number, date or other kind that is needed.",
+    "number_out_of_range": "A number is not finite, or too large or too small for this data.",
+    "date_invalid": "A date is not written as YYYY-MM-DD.",
+    "time_invalid": "A date or time is not valid, or cannot be compared.",
+    "future_data": "Something was known, decided or entered later than its use needs it.",
+    "not_identified": "A row does not say which observation it is, or two rows say the same.",
+    "duplicate_observation": "An observation stands in the data twice.",
+    "periods_inconsistent": "The rows of one period do not share their times.",
+    "periods_overlap": "A period starts before the one before it ended.",
+    "no_rows": "Nothing is left to calculate with.",
+    "too_few_instruments": "A period has fewer instruments than the rule needs.",
+    "too_little_data": "There are too few observations for this.",
+    "ledger_invalid": "The trades and the daily marks do not agree.",
+    "split_missing": "The dataset has no recorded split.",
+    "split_recorded": "The dataset already has another split, and a split is final.",
+    "split_one_sided": "The split leaves one side empty.",
+    "split_does_not_fit": "The recorded split is not the one that this study needs.",
+    "holding_periods_unchecked": "The split was recorded without holding periods, and some cross it.",
+    # The study, its second calculation and its review.
+    "study_required": "This step needs a finished study of the right partition.",
+    "study_failed": "A failed study supports no conclusion.",
+    "preflight_failed": "The checks before a study found a reason not to start it.",
+    "build_not_approved": "This build of Jarvis may not be used here.",
+    "not_in_good_standing": "Something this rests on was withdrawn or suspended.",
+    "calculation_refused": "The method cannot calculate with these rows.",
+    "not_fitted": "The parameters of the training run are missing.",
+    "result_differs": "The method and the approved specification give different results.",
+    "evidence_not_verified": "The stored result could not be reproduced.",
+    "log_missing": "Nothing was said about earlier work.", "log_invalid": "The log of earlier work is malformed.",
+    "answer_invalid": "The answer to a packet does not have the form that the packet asks for.",
+    "packet_unknown": "This packet was not handed out for this study.",
+    "packet_stale": "The study changed after the packet was handed out.",
+    "packet_answered": "This packet was answered already.",
+    "no_failed_comparison": "There is no failed comparison to decide about.",
+    "independent_calculation_disagrees": "A second calculation gave another result.",
+    "rounds_used": "The study had all its rounds of objections.",
+    "objection_unknown": "There is no open objection with this ID.",
+    # The holdout, the confirmation and the verdict.
+    "already_opened": "The holdout is open, so this comes too late.",
+    "already_frozen": "The choices for this data were frozen by another training run.",
+    "not_frozen": "The training run was not frozen for exactly these inputs.",
+    "training_changed": "The training run or its data is not what was recorded.",
+    "readiness_stale": "The check of the study that was decided on is not the current one.",
+    "warnings_open": "A warning is open that the person did not accept, or something was accepted that is no open warning.",
+    "waiting_for_custodian": "The custodian has not given out the held-out rows.",
+    "custody": "The custody of the held-out rows cannot be shown.",
+    "holdout_rows_exposed": "A file holds rows of a holdout that is still sealed.",
+    "one_dataset_only": "A confirmation takes one dataset.",
+    "confirmation_used": "The design had its one confirmation.",
+    "confirmation_running": "Another study holds the one confirmation of this design.",
+    "confirmation_not_claimed": "This study does not hold the confirmation of its design, or no longer.",
+    "looks_not_recorded": "The study is from before looks at data were recorded.",
+    "register_not_shared": "Only this records folder was searched for earlier looks.",
+    "register_unavailable": "The register of earlier looks cannot be used.",
+    "holdout_used": "The holdout was seen before.",
+    "evidence_incomplete": "What a conclusion needs is not on record.",
+    "no_criteria": "The brief states no criteria.",
+    "criteria_not_met": "The result misses the approved criteria.",
+    "not_independent": "The result is from training or synthetic data.",
+    "not_confirmed": "The result does not reach the grade confirmed.",
+    "attempts_unknown": "How much was tried before is not on record.",
+    "not_countable": "The number of attempts is unknown or above a limit.",
+    "not_allowed_to_count": "This request may not see everything that has to be counted.",
+    "series_not_taken": "This return series cannot be supplied.",
+}
+
+
+def coded(code, text, findings=()):
+    """The error of a refusal: a ValueError with its words, its code and, where there are any, findings as in kit/checks.py.
+
+    It is a plain ValueError on purpose. Its words are written for a person, unlike those of the errors that Python derives from ValueError,
+    and several places tell the two apart by the type.
+    """
+    problem = ValueError(text)
+    problem.code = code
+    if findings:
+        problem.findings = list(findings)
+    return problem
+
+
+@contextmanager
+def coding(code):
+    """Give a refusal from code that knows no codes, such as an installed method, this one."""
+    try:
+        yield
+    except ValueError as problem:
+        if type(problem) is ValueError and not hasattr(problem, "code"):
+            problem.code = code
+        raise
+
+
+def described(problem):
+    """What a program needs to know about an error: {"code"} and, if there are any, {"findings"}. {} for an error without a known kind.
+
+    An error that was wrapped on its way keeps the code of the one that caused it.
+    """
+    seen = problem
+    while seen is not None:
+        findings = [item for item in getattr(seen, "findings", None) or getattr(seen, "problems", None) or () if isinstance(item, dict) and "code" in item]
+        code = getattr(seen, "code", None) or getattr(getattr(seen, "decision", None), "code", None)
+        if not isinstance(code, str):  # The number of an HTTP answer is no code of Jarvis.
+            code = findings[0]["code"] if findings else None
+        if code:
+            return {"code": code, **({"findings": findings} if findings else {})}
+        problem, seen = seen, seen.__cause__
+    if isinstance(problem, sqlite3.OperationalError) and getattr(problem, "sqlite_errorcode", None) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or isinstance(problem, TimeoutError):
+        return {"code": "journal_busy"}
+    if isinstance(problem, MALFORMED):
+        return {"code": "malformed"}
+    if isinstance(problem, LookupError):
+        return {"code": "record_unknown"}
+    return {"code": "file_unavailable"} if isinstance(problem, OSError) else {}
 
 
 def forgiving(db):
@@ -205,7 +395,7 @@ class Journal:
         row = self.db.execute("SELECT task FROM trial_prompts WHERE factory=? AND hash=?", (factory, key)).fetchone()
         if row is None:
             if required:
-                raise ValueError("Unknown trial prompt. Use the same factory and --state as trial-prompt.")
+                raise coded("record_unknown", "Unknown trial prompt. Use the same factory and --state as trial-prompt.")
             return None
         return loads(row["task"])
 
@@ -266,7 +456,7 @@ class Journal:
     def get(self, run_id):
         row = self._wait(self.db.execute, "SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
-            raise ValueError("Unknown run ID.")
+            raise coded("record_unknown", "Unknown run ID.")
         result = dict(row)
         if not all(isinstance(result[key], str) for key in ("factory", "action", "created", "status")) or not isinstance(result["parent"], str | None):
             raise Unreadable(f"The run {run_id} cannot be read. Nothing may rely on this run. Restore the state folder from a backup.")

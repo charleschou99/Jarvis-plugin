@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "jarvis",
   "display_name": "Jarvis",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Use Jarvis financial research tools from Claude Desktop.",
   "author": { "name": "Jarvis" },
   "server": {
@@ -18,6 +18,7 @@
         "JARVIS_EXTENSION_RESEARCH_DATA": "${user_config.research_data}",
         "JARVIS_EXTENSION_RESEARCH_PYTHON": "${user_config.research_python}",
         "JARVIS_EXTENSION_DATASETS_FILE": "${user_config.datasets_file}",
+        "JARVIS_EXTENSION_IMPORT_DIR": "${user_config.import_dir}",
         "JARVIS_EXTENSION_SHARED_REGISTER": "${user_config.shared_register}"
       }
     }
@@ -58,6 +59,12 @@
       "type": "file",
       "title": "List of datasets",
       "description": "The JSON file that names your own datasets for studies. Empty: only the examples that come with Jarvis.",
+      "required": false
+    },
+    "import_dir": {
+      "type": "directory",
+      "title": "Folder for new data files",
+      "description": "The one folder from which Jarvis may register a data file when you ask for it in a chat. Needs a list of datasets too. Empty: no file can be registered from a chat.",
       "required": false
     },
     "shared_register": {

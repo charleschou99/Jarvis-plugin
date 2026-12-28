@@ -25,7 +25,8 @@ from policy_support import ANA, BEN, LEA, OPEN_DATA, FundCase, authority, engine
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from review_http import LocalHTTPServer  # noqa: E402
 import server  # noqa: E402
-from spec_support import specified  # noqa: E402
+from evidence_support import reference  # noqa: E402
+from spec_support import approve_earlier, specified  # noqa: E402
 
 ORDER = {"order_id": "0" * 32, "dataset_id": "fomc"}
 RUN = "0" * 32
@@ -64,6 +65,12 @@ ARGUMENTS = {
     "jarvis_frame_brief": {"request": {"question": "q"}, "topic": "index-options"},
     "jarvis_create_work_order": {"approval_id": RUN}, "jarvis_split_dataset": {"dataset_id": "fomc", "training_through": "2025-01-31"},
     "jarvis_freeze_training": {"training_run_id": RUN}, "jarvis_run_study": ORDER, "jarvis_get_run": {"run_id": RUN},
+    "jarvis_check_study": {"training_run_id": RUN}, "jarvis_attach_log": {"training_run_id": RUN}, "jarvis_review_packet": {"training_run_id": RUN},
+    "jarvis_blind_packet": {"run_id": RUN}, "jarvis_blind_compare": {"run_id": RUN, "answer": {}},
+    "jarvis_blind_resolve": {"run_id": RUN, "decision": "accept_primary", "reviewer": "r", "note": "n"},
+    "jarvis_submit_objections": {"training_run_id": RUN, "answer": {}},
+    "jarvis_resolve_objection": {"training_run_id": RUN, "objection_id": "o", "decision": "accept_study", "reviewer": "r", "note": "n"},
+    "jarvis_register_dataset": {"path": "p.csv", "meta": {}},
 }
 
 
@@ -98,6 +105,7 @@ class ToolTests(FundCase, unittest.TestCase):  # Named here, because the release
         draft = tool("jarvis_frame_brief", request=specified(request, "2025-01-31"), topic="index-options", operation_id="o")
         approved = tool("jarvis_approve_brief", draft_id=draft["run_id"], brief_sha256=draft["output"]["brief_sha256"], reviewer="Typed")
         self.assertEqual(approved["approval_identity"], "host_supplied")
+        approve_earlier(self.state, {"run_id": approved["approval_id"]})
         return tool("jarvis_create_work_order", approval_id=approved["approval_id"])["run_id"]
 
     def test_every_tool_and_resource_is_registered_and_denied_without_a_grant(self):
@@ -139,7 +147,11 @@ class ToolTests(FundCase, unittest.TestCase):  # Named here, because the release
         self.refused("authorisation_required", "jarvis_run_study", **study)
         training = self.signed_tool("jarvis_run_study", **study)
         self.refused("already_used", "jarvis_run_study", **study)
-        self.signed_tool("jarvis_freeze_training", training_run_id=training["run_id"])
+        tool("jarvis_attach_log", training_run_id=training["run_id"], nothing_to_add=True, person="Typed")
+        tool("jarvis_blind_compare", run_id=training["run_id"], answer=reference("event").answer(tool("jarvis_blind_packet", run_id=training["run_id"])))
+        checked = tool("jarvis_check_study", training_run_id=training["run_id"])
+        self.assertEqual((checked["ready"], checked["blockers"]), (True, []))
+        self.signed_tool("jarvis_freeze_training", training_run_id=training["run_id"], readiness_sha256=checked["readiness_sha256"], person="Typed")
         holdout = self.signed_tool("jarvis_run_study", **study, partition="holdout")
         self.assertEqual(holdout["output"]["exposure"]["holdout_freshness"], "fresh")
         shown = tool("jarvis_get_run", run_id=holdout["run_id"])

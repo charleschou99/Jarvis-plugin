@@ -1,6 +1,13 @@
+behavior_tests	test_custody.Division.test_a_hidden_stream_of_a_file_is_no_file	alternate data streams are a part of Windows
+behavior_tests	test_custody.Status.test_a_file_in_use_is_no_refusal	only Windows locks a file for everybody
+behavior_tests	test_custody.Status.test_a_right_to_change_the_permissions_is_a_way_in	the owner of a file is asked for in another way elsewhere
+behavior_tests	test_custody.Status.test_the_owner_of_a_file_of_the_system_is_read	a file of the system
+behavior_tests	test_register.Refusals.test_the_permissions_of_the_registry_stay	on Windows the folder decides who may read a new file
 tests	test_evaluate_exposure.Exposure.test_every_formula_meets_the_same_benchmark_and_no_later_price	Set LAB_TEST_PYTHON to the Python with Qlib.
 tests	test_evaluate_exposure.Exposure.test_late_coins_and_more_risk_in_good_years_do_not_look_like_skill	Set LAB_TEST_PYTHON to the Python with Qlib.
 tests	test_evaluate_exposure.Exposure.test_what_is_left_after_market_exposure	Set LAB_TEST_PYTHON to the Python with Qlib.
+tests	test_evaluate_path.BelowTheHigh.test_growth_and_risk	Set LAB_TEST_PYTHON to the Python with Qlib.
+tests	test_evaluate_path.BelowTheHigh.test_the_longest_time_below_the_high	Set LAB_TEST_PYTHON to the Python with Qlib.
 tests	test_graph_view.Source.test_browser_part_with_the_playwright_of_this_computer	The browser part runs below.
 tests	test_lab_control.Versions.test_a_job_of_the_earlier_version_goes_on_here	Set LAB_TEST_EARLIER to a copy of the version before background jobs.
 tests	test_lab_control.Versions.test_the_earlier_version_reads_what_this_one_wrote	Set LAB_TEST_EARLIER to a copy of the version before background jobs.
@@ -11,6 +18,7 @@ tests	test_worker.RealLoop.test_a_killed_child_continues_and_nothing_is_done_twi
 tests	test_worker.RealLoop.test_a_killed_supervisor_leaves_nothing_running	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
 tests	test_worker.RealLoop.test_a_model_that_misbehaves	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
 tests	test_worker.RealLoop.test_a_pause_keeps_the_running_result_and_a_damaged_session_costs_nothing	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
+tests	test_worker.RealLoop.test_a_search_on_a_registered_dataset	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
 tests	test_worker.RealLoop.test_a_stop_during_a_calculation	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
 tests	test_worker.RealLoop.test_a_whole_job_and_what_the_next_one_learns	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.
 tests	test_worker.RealLoop.test_the_limit_of_model_calls_is_exact	Set LAB_TEST_WORKER_PYTHON and LAB_TEST_PYTHON to run the real loop.

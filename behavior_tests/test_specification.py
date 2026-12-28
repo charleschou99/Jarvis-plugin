@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 import blind_reference
 from daily import feasibility
+from evidence_support import before_grades, estimate, identified
 from kit import blind, datasets, engine, interpretations, outcomes, profiles, specification, study, views
 from kit.store import digest, encode, read
-from spec_support import A, B, C, CUTOFF, LATER, Pipeline, ROOT, event, example, request_for
+from spec_support import A, B, C, CUTOFF, LATER, Pipeline, ROOT, event, example, request_for, stated
 import review_http
 import unspecified_hashes
 
@@ -82,12 +83,12 @@ class Trace(Pipeline):
         self.assertEqual(outcomes.findings(self.state, run_id=result["run_id"])[0]["evidence_status"], "verified")
 
     def test_no_holdout_row_reaches_a_training_trace_or_packet(self):
-        training = self.study([A, B, C], example())
+        training = self.study(identified([A, B, C, LATER]), example(), evidence_plan=estimate())
         order = outcomes.findings(self.state, run_id=training["run_id"])[0]["order_run_id"]
         for shown in (training, blind.packet(self.state, training["run_id"]), blind.row_trace(self.state, training["run_id"])):
             self.assertNotIn(LATER["event_id"], encode(shown))
         self.op("study", parent=order, dataset_id="one", partition="holdout", fails="Freeze")
-        self.op("freeze-training", run=training["run_id"])
+        self.freeze(training["run_id"])
         holdout = self.op("study", parent=order, dataset_id="one", partition="holdout")
         self.assertEqual([row["id"] for row in holdout["output"]["specification"]["trace"]["rows"]], [LATER["event_id"]])
 
@@ -179,6 +180,47 @@ class Refusals(Pipeline):
     def test_a_topic_cannot_supply_one(self):
         with self.assertRaisesRegex(ValueError, "its own idea profile"):
             profiles.create_topic(self.state, "mine", "Listed stocks", "US equities", defaults={"specification": example()}, market=["equities"])
+
+
+class Tolerance(Pipeline):
+    """A tolerance that could not tell a result as planned from one that fails is refused before anybody approves it."""
+
+    def framed(self, total, *, limit=None, effect=None, fails=None):
+        spec = {**example(), "tolerance": {"kind": "absolute", "per_event": "0", "total": total}}
+        changes = {}
+        if limit is not None:
+            changes["validation_criteria"] = {"min_sample_size": 2, "mean_excess_above": limit}
+            spec["acceptance"] = {"kind": "mean_above", "value": limit, "min_sample_size": 2}
+        if effect is not None:
+            changes["evidence_plan"] = stated(expected_effect=effect, variability="0.5", expected_observations=8)
+        self.state = self.root / f"{total}-{limit}-{effect}"  # The same idea every time, so each needs a journal of its own.
+        done = self.op("framing", request=request_for(spec, **changes), operation_id="one", topic="index-options", fails=fails)
+        if fails:
+            self.assertEqual(done["output"]["code"], "tolerance_too_wide")
+            self.assertIn("State a tolerance that only covers rounding", done["output"]["error"])
+        return done
+
+    def test_the_planned_effect_against_the_limit(self):
+        self.framed("0.5", limit="0.5", effect="1.0", fails="The plan expects 1.0 and the criteria ask for more than 0.5, so a calculation that finds the planned effect would agree with one that does not meet")
+        self.framed("0.499", limit="0.5", effect="1.0")
+
+    def test_the_planned_effect_against_nothing(self):
+        for limit in (None, "0", "-1"):
+            with self.subTest(limit):
+                self.framed("1", limit=limit, effect="1.0", fails="would agree with one that finds nothing")
+                self.framed("0.99", limit=limit, effect="1.0")
+
+    def test_only_the_limit_is_known(self):
+        self.framed("0.5", limit="0.5", fails="a calculation that just meets them would agree with one that finds nothing")
+        self.framed("0.4", limit="0.5")
+        self.framed("5", limit="0")  # Nothing says how large the effect may be. The gate looks at the result.
+
+    def test_a_brief_that_was_approved_before_keeps_its_order(self):
+        with patch.object(specification, "too_wide", return_value=None):
+            order = self.order(request_for({**example(), "tolerance": {"kind": "absolute", "per_event": "0", "total": "3"}}, evidence_plan=stated(expected_effect="1.0", variability="0.5", expected_observations=8)))
+        self.register("one", [A, B, LATER])
+        self.split("one")
+        self.op("study", parent=order["run_id"], dataset_id="one")
 
 
 class Mapping(Pipeline):
@@ -288,13 +330,44 @@ class RowRules(Pipeline):
         rows = [{**A, "known": "2025-01-02"}, {**B, "known": "2025-01-03"}, {**LATER, "known": LATER["date"]}]
         self.study(rows, spec, fails="timestamps fails for row 2")
 
+    def test_times_with_an_offset_work_from_the_brief_to_the_second_calculation(self):
+        """Two times are compared by their moment. A date and a time are compared by the calendar day, and the same day is not later."""
+        spec = {**changed("timestamps", kind="session_date", column="announced", meaning="announcement", available_by="known"),
+                "exclusions": {"kind": "rows", "rules": [{"column": "known", "op": "after", "value_column": "announced", "reason": "Not known by then."},
+                                                          {"column": "announced", "op": "before", "value": "2024-12-31", "reason": "Too old."}]}}
+        def row(base, announced, known):
+            return {**base, "announced": announced, "known": known}
+        rows = [row(A, "2025-01-02T09:00:00-05:00", "2025-01-02T13:59:00+00:00"), row(B, "2025-01-02T09:00:00-05:00", "2025-01-02"),
+                row({**B, "event_id": "D"}, "2025-01-02T09:00:00-05:00", "2025-01-02T14:01:00+00:00"), row({**B, "event_id": "E"}, "2024-12-30T23:00:00+00:00", "2024-12-30"),
+                row({**B, "event_id": "F"}, "2025-01-02", "2025-01-02T23:00:00+00:00"), row(LATER, "2025-02-03T09:00:00+00:00", "2025-02-03")]
+        run = self.study(rows, spec)
+        self.assertEqual(sorted(run["output"]["by_event"]), ["A", "B", "F"])
+        packet = blind.packet(self.state, run["run_id"])
+        self.assertIn(*blind.TIMES, packet["instructions"])
+        answer = blind_reference.answer(packet)
+        self.assertEqual(blind.compare(self.state, answer)["blind_check"]["state"], "agreed")
+        finding, = outcomes.findings(self.state, run_id=run["run_id"])
+        self.assertEqual(finding["evidence_status"], "verified")
+
+    def test_a_time_after_the_announcement_is_future_data(self):
+        spec = changed("timestamps", kind="session_date", column="announced", meaning="announcement", available_by="known")
+        rows = [{**A, "announced": "2025-01-02T09:00:00+00:00", "known": "2025-01-02T09:00:01+00:00"}, {**LATER, "announced": LATER["date"], "known": LATER["date"]}]
+        self.assertEqual(self.study(rows, spec, fails="timestamps fails for row 1")["output"]["code"], "future_data")
+
+    def test_what_is_no_time_is_named_as_that(self):
+        spec = changed("timestamps", kind="session_date", column="announced", meaning="announcement")
+        failed = self.study([{**A, "announced": "2 January"}, {**LATER, "announced": LATER["date"]}], spec, fails="column announced does not hold a date such as 2025-01-31, or a full time with its UTC offset")
+        self.assertEqual(failed["output"]["code"], "time_invalid")
+
     def test_the_same_future_event_can_be_excluded_by_a_rule(self):
         spec = {**changed("timestamps", kind="session_date", column="date", meaning="announcement", available_by="known"),
                 "exclusions": {"kind": "rows", "rules": [{"column": "known", "op": "after", "value_column": "date", "reason": "Not known on the day."}]}}
         rows = [{**A, "known": "2025-01-02"}, {**B, "known": "2025-01-03"}, {**LATER, "known": LATER["date"]}]
-        output = self.study(rows, spec)["output"]
+        run = self.study(rows, spec)
+        output = run["output"]
         self.assertEqual(output["by_event"], {"A": "2"})
         self.assertEqual(output["specification"]["excluded"], {"exclusions rule 1: Not known on the day.": 1})
+        self.assertEqual(blind.packet(self.state, run["run_id"])["instructions"], [*blind.INSTRUCTIONS, *blind.TABLE])  # No rule compares a time.
 
     def test_a_repeated_event_and_an_empty_sample(self):
         self.study([A, B, A], example(), fails="Row 3 repeats an event")
@@ -334,12 +407,13 @@ class WithoutSpecification(Pipeline):
 class Promotion(Pipeline):
     CRITERIA = {"min_sample_size": 1, "mean_excess_above": "0.5"}
 
-    def holdout(self, spec):
-        # Only events that can be shown to be new may be promoted, so these rows say which events they are.
-        rows = [{**row, "instrument": row["event_id"], "event_type": "addition", "available_at": row["date"] + "T13:30:00Z"} for row in (A, B, LATER)]
-        training = self.study(rows, spec, validation_criteria=self.CRITERIA)
+    def holdout(self, spec, plan=None):
+        # Only events that can be shown to be new may be promoted, so these rows say which events they are. One observation has no range, so there are three.
+        later = [LATER, *({**LATER, "event_id": f"L{number}", "date": f"2025-02-0{number}", "iv_after": str(78 + number)} for number in (4, 5))]
+        plan = plan or stated(expected_effect="10", expected_observations=3)  # Three observations show only a very large effect.
+        training = self.study(identified((A, B, *later)), spec, validation_criteria=self.CRITERIA, evidence_plan=plan)
         order = outcomes.findings(self.state, run_id=training["run_id"])[0]["order_run_id"]
-        self.op("freeze-training", run=training["run_id"])
+        self.freeze(training["run_id"])
         return self.op("study", parent=order, dataset_id="one", partition="holdout")["run_id"]
 
     def validate(self, run, name="v"):
@@ -354,14 +428,18 @@ class Promotion(Pipeline):
         return {**example(), "acceptance": {"kind": "mean_above", "value": "0.5", "min_sample_size": 1}}
 
     def test_a_new_result_without_a_specification_is_not_promoted(self):
-        run = self.holdout(None)
+        with self.assertRaisesRegex(ValueError, "still sealed.*It needs a typed specification in the approved brief"):
+            self.holdout(None)
+        self.setUp()
+        run = self.holdout(None, estimate())
         with self.assertRaisesRegex(ValueError, "No typed specification.*cannot be recorded as validated"):
             self.validate(run)
         self.assertEqual(self.conclusion(run), "inconclusive")
 
     def test_an_earlier_promotion_without_one_is_still_read(self):
+        self.older = True
         run = self.holdout(None)
-        with patch.object(blind, "require_promotable"):  # As the version before specifications recorded it.
+        with before_grades(self.state):  # As the version before specifications recorded it.
             self.validate(run)
         self.assertEqual(self.conclusion(run), "validated")
 

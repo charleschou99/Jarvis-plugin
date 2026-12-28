@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from kit import engine, interpretations, outcomes, profiles
 from kit.store import Journal, encode, read
-from spec_support import specified
+from evidence_support import before_09, estimate, ready
+from spec_support import approve_earlier, specified
 
 
 class ValidationTest(unittest.TestCase):
@@ -19,15 +20,15 @@ class ValidationTest(unittest.TestCase):
         self.state = Path(temp.name)
         data = self.state / "test.csv"
         data.write_text("date,event_id,cohort,iv_before,iv_after,control_iv_change,instrument,event_type,available_at\n"
-                        "2025-01-01,a,first,2,3,0.2,AAA,addition,2025-01-01T13:30:00Z\n2025-01-02,b,second,2,4,0.3,BBB,addition,2025-01-02T13:30:00Z\n"
-                        "2025-01-03,c,third,2,3,0.3,CCC,addition,2025-01-03T13:30:00Z\n")
+                        "2025-01-01,a,first,2,3,0.2,AAA,addition,2025-01-01T13:30:00Z\n2025-01-02,b,second,2,3.51,0.3,BBB,addition,2025-01-02T13:30:00Z\n"
+                        "2025-01-03,c,third,2,3.49,0.3,CCC,addition,2025-01-03T13:30:00Z\n")
         registry = self.state / "registry.json"
         registry.write_text(encode({"fixture": {"path": data.name, "version": "1", "source": "Operator role fixture",
                                                  "kind": "observations", "asset_class": "listed-options", "sha256": hashlib.sha256(data.read_bytes()).hexdigest()}}))
         self.enterContext(patch.dict(os.environ, {"JARVIS_DATASETS_FILE": str(registry), "JARVIS_EXPOSURE_FILE": str(Path(self.enterContext(TemporaryDirectory())) / "shared.sqlite3")}))
 
     def study(self, minimum=2, cost="0.30", threshold="0.5", criteria=True, synthetic=False,
-              inspect_alias=False, typed=False):
+              inspect_alias=False, typed=False, older=False):
         def op(action, **kwargs):
             result = engine.operate(self.state, action, **kwargs)
             self.assertNotEqual(result.get("status"), "failed", result)
@@ -38,9 +39,14 @@ class ValidationTest(unittest.TestCase):
             request["validation_criteria"] = {"min_sample_size": minimum, "mean_excess_above": threshold}
         if typed:
             request = specified(request, "2025-01-01")
+        else:
+            request["evidence_plan"] = estimate()
         draft = op("framing", request=request, operation_id="validation", topic="index-options")
         self.assertEqual(draft["output"]["brief"]["round_trip_cost"], cost)
         approved = op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
+        approve_earlier(self.state, approved, "2025-01-01T12:00:00+00:00")
+        if older:
+            before_09(self.state, approved["run_id"])
         order = op("order", parent=approved["run_id"])
         data = "synthetic-index-events" if synthetic else "fixture"
         op("split-dataset", dataset_id=data, training_through="2026-06-04" if synthetic else "2025-01-01")
@@ -48,11 +54,11 @@ class ValidationTest(unittest.TestCase):
         train = op("study", **args)
         with self.assertRaises(ValueError):
             self.declare(train)
-        op("freeze-training", run=train["run_id"])
+        op("freeze-training", run=train["run_id"], **ready(self.state, train["run_id"]))
         if inspect_alias:
             alias = self.state / "alias.csv"
             alias.write_text("session,event_id,cohort,iv_before,iv_after,control_iv_change\n"
-                             "2025-01-02, b ,second,2,4,0.3\n2025-01-03,c,third,2,3,0.3\n")
+                             "2025-01-02, b ,second,2,3.51,0.3\n2025-01-03,c,third,2,3.49,0.3\n")
             registry = self.state / "registry.json"
             entries = read(registry)
             entries["alias"] = {**entries["fixture"], "path": alias.name,
@@ -115,7 +121,7 @@ class ValidationTest(unittest.TestCase):
 
     def test_synthetic_holdout(self):
         with self.assertRaisesRegex(ValueError, "non-synthetic"):
-            self.declare(self.study(synthetic=True, minimum=1)[0])
+            self.declare(self.study(synthetic=True, minimum=1, older=True)[0])  # The shipped file does not identify its events.
 
     def test_invalid_settings(self):
         for settings in ({"round_trip_cost": "-1"}, {"round_trip_cost": "inf"},

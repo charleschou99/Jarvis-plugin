@@ -11,6 +11,7 @@ on Windows by a job object, which the system closes with this process, elsewhere
 The attempts, model calls and minutes are counted in the job's own records, so nothing is lost with either program.
 """
 import argparse
+import contextlib
 import ctypes
 import json
 import os
@@ -407,10 +408,13 @@ def work(lab, python, once=False):
 
 
 def prepared():
-    """Say before any model call that the calculation cannot run here."""
+    """Say before any model call that the calculation cannot run here. A search on a registered dataset needs no host data."""
     try:
         engine.Evaluator().ready()
     except LabError as problem:
+        with contextlib.suppress(LabError, identity.IdentityError, OSError):
+            if any(job.study and job.background and not engine.ended(job) for job in Lab(service.state_dir()).jobs()[0]):
+                return say("Only searches on registered datasets can be calculated here, because no research data is set up.")
         raise SystemExit(f"{problem} Set {engine.DATA_ENV} and {engine.PYTHON_ENV} as in the client.") from None
 
 

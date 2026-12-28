@@ -9,10 +9,17 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.lab_fixture import HOSTILE, Stub  # noqa: E402
+
+
+def as_08_recorded():
+    """Before 0.8.1 a person could call any result promising, also one on training data. Such conclusions stay readable, and what shows them has to handle them."""
+    return patch("kit.validation.require_promising", lambda state, run_id: None)
+
 
 SOURCE = {"chat": "Morning talk", "date": "2026-12-20"}
 
@@ -21,7 +28,7 @@ def workspace(state, registry):
     """Studies that disagree, a withdrawn one, a holdout, ideas without a study, and a research job. Returns the run IDs."""
     os.environ.update({"JARVIS_STATE_DIR": str(state), "JARVIS_PRINCIPAL": "ana", "JARVIS_WORKSPACE": "synthetic-lab", "JARVIS_CLIENT": "claude", "JARVIS_MODEL": "scripted-model",
                        "JARVIS_MODEL_CUTOFF": "2026-01-31"})
-    from tests.outcome_fixtures import packet_registry, packet_studies
+    from tests.outcome_fixtures import packet_opened, packet_registry, packet_studies
     os.environ["JARVIS_DATASETS_FILE"] = str(packet_registry(registry)[0])
     from mcp import Client
     from kit import standing
@@ -31,12 +38,16 @@ def workspace(state, registry):
 
     async def studies():
         async with Client(server.mcp) as session:
-            found = [report["run_id"] for report in await packet_studies(session)]
+            opened = []
+
+            async def open_first(report):
+                opened.append(await packet_opened(session, report["run_id"]))
+
+            found = [report["run_id"] for report in await packet_studies(session, after_first=open_first)]
             shown = await call(session, "jarvis_get_run", {"run_id": found[0]})
             await call(session, "jarvis_record_conclusion", {"operation_id": "c-1", "run_id": found[0], "evidence_sha256": shown["evidence_sha256"], "conclusion": "inconclusive",
                                                              "rationale": "Three pairs are too few.", "revisit": "When more events are in the data."})
-            frozen = await call(session, "jarvis_freeze_training", {"training_run_id": found[0]})
-            found.append((await call(session, "jarvis_run_study", {"order_id": frozen["order_id"], "dataset_id": "packet-v1", "partition": "holdout"}))["run_id"])
+            found.append((await call(session, "jarvis_run_study", {"order_id": opened[0]["order_id"], "dataset_id": "packet-v1", "partition": "holdout"}))["run_id"])
             gaps = {"question": "Do opening gaps of large companies close on the same day?", "hypothesis": "Gaps after no news close more often.", "market": ["equities"]}
             await call(session, "jarvis_create_profile", {"topic": "equity-events", "request": gaps, "operation_id": "p-1"})
             carry = {"question": "Does selling index volatility pay after a calm month?", "hypothesis": "Calm months are followed by overpaid options.", "market": ["listed-options"]}

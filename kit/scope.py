@@ -12,13 +12,18 @@ the topic, and nothing is validated on data that does not say it.
 
 Reading old records never comes through here. A refusal writes at most one row to its own table.
 """
+from collections import UserDict
 from contextlib import contextmanager, suppress
+from hashlib import sha256
+import json
 from pathlib import Path
 import re
 import sqlite3
 
 from .store import digest, encode, now
 
+ROOT = Path(__file__).resolve().parents[1]
+CATALOG = ROOT / "recipes" / "catalog.json"
 SUPPORTED_TOPICS = ("index-options", "equity-events")
 HISTORY_TOPICS = ("software-ab", "general")
 # A pair is fx only between listed currencies (gold and silver included), so a coin nobody listed is never taken for one.
@@ -74,25 +79,115 @@ _DRIVER = re.compile(r"(?<!^)\b(?:after|before|when|once|if|as|because|following
                      r"|\b(?:whose|serving|treating|facing|react\w* to|respond\w* to|exposed to) (?:[\w-]+ )?$", re.I)
 # In a question only the clearest listing form counts, because "shares" and "listed" are also ordinary verbs.
 _ASKED = _words(r"\w+-listed|publicly[- ](?:traded|listed)|(?:in|of|for|among|across|do|does|did) listed(?! (?:buildings?|on|in|as|by|first)\b) \w+")
-_SUBJECT = re.compile(rf"\b{_COMPANY}", re.I)
 _OPENING = re.compile(r"(?:after|before|when|once|if|as|because|following)\b[^,]*$", re.I)
 _DESCRIBES = re.compile(rf"[- ](?:[\w-]+ )?{_COMPANY}| of (?:{'|'.join(ASSET_CLASSES.values())}|preferred|debt|notes)", re.I)
-_CHANGES = re.compile(r"\b(?:rais|lower|reduc|cut|improv|increas|chang|affect|shorten|lift|boost|get|gain|ha[sv]|win)(?:e?s|e|ed|ing|t?ing)?(?: [\w-]+){0,2} $", re.I)
-_CAUSES = re.compile(rf"(?i:.*?\b(?:hurt|lift|move|affect|predict|drive|help|lead|hit|boost|weigh on|precede|explain)s? )(?:.*(?i:\b(?:{_COMPANY}|\w{{3,}}[eo]rs\b))|[A-Z])")
+_CHANGES = re.compile(r"\b(?:(?:rais|lower|reduc|cut|improv|increas|chang|affect|shorten|lift|boost|get|gain|ha[sv]|win)(?:e?s|e|ed|ing|t?ing)?"
+                      r"|(?:predict|foretell|explain|rank|(?<!in )order)s?)(?: (?!by\b)[\w-]+){0,2} $", re.I)
+_CAUSES = re.compile(rf"(?i:.*?\b(?:hurt|lift|move|affect|predict|drive|help|lead|hit|boost|weigh on|precede|explain|rank|order)s? )(?:.*(?i:\b(?:{_COMPANY}|\w{{3,}}[eo]rs\b))|[A-Z])")
+# "Retailers that lose visitors" are chosen by it. "The first by visitors" are ranked by it, and "wounds dressed by nurses" are not.
+_RELATIVE = re.compile(r"\b(?:that|which|who|whose)(?: [\w-]+){1,2} (?:(?:the|more|most|fewer|many|few) )*$", re.I)
+_RANKED = re.compile(r"(?:(?<!ed )(?<!en )|\b(?:rank|sort|order|group|divid|select|weight|pick|chos)(?:ed|en) )\bby (?:[\w-]+ ){0,4}$", re.I)
+_WHOSE = re.compile(r"\bwhose (?:[\w-]+ ){1,3}(?:(?:the|more|most|fewer|many|few|best|worst|\w+est) )*$", re.I)
+_RESULT = re.compile(r", (?:so|then|hence|therefore)\b.*")
+_SIDE = re.compile(r"\b(?:after|before|when|while|if|as|because|since|during|with|than|that|which|who|whose)\b", re.I)
+_BUSINESS = _words(r"buy\w*|bought|sell\w*|sold|sales?|spend\w*|spent|pay\w*|paid|trad(?:e[rsd]*|ing)|invest\w*|markets?|pric(?:e[sd]?|ing)|demand|profits?|revenues?|earnings?|margins?|budgets?|customers?|shareholders?")
+_CORRELATION = re.compile(r"\bcorrelation\b.*?\b(?:of|between) .+ (?:with|and|to|against) (.+)", re.I)
 
 
-def _outside(text):
-    """A nonfinance quantity or subject that the text is about, or None. The cause of a market move is fine.
+def _market_measure(text):
+    """Whether a text states a kind of return, price, spread, volatility or liquidity. A return to work is none."""
+    text = re.sub(r"\breturns?(?= (?:to(?! (?:share|stock|bond)?holders)|visits?|home)\b)", "", text, flags=re.I)
+    return any(pattern.search(text) for pattern, _ in MEASURES.values())
 
-    A company named before the quantity is the subject, unless it is said to change the quantity.
+
+def _outside(text, heads=(), finance=False):
+    """A nonfinance quantity or subject that is the outcome of the text, or None. What drives a market move, or ranks instruments, is fine.
+
+    A company named before the quantity is the subject, unless it is said to change or predict the quantity.
+    "Makers' patients" and "stock returns" name no company as the subject.
+    ``heads`` are the nouns by which the universe calls its companies. ``finance`` says that other fields name what trades and a market measure.
     """
+    subject = re.compile(rf"\b(?:{_COMPANY}|(?:{'|'.join(map(re.escape, heads)) or '(?!)'})\b)(?!['’]| (?:returns?|prices?|markets?|volumes?|volatility)\b)", re.I)
     for sentence in re.split(r"(?<=[.?!])\s+", text):
         for found in _OUTSIDE.finditer(sentence):
             before, after = sentence[:found.start()], sentence[found.end():]
-            company = _SUBJECT.search(before) and not _CHANGES.search(before)
-            if not (company or _DRIVER.search(before) or _OPENING.match(before) and "," in after or _DESCRIBES.match(after) or _CAUSES.match(after)):
+            company = subject.search(before) and (not _CHANGES.search(before) or _RELATIVE.search(before))
+            ranked = finance and (_RANKED.search(before) or _WHOSE.search(before) or (so := _RESULT.search(after)) and _market_measure(so[0]))
+            later = _SIDE.split(after)[0]  # In "do visitors foretell share prices" the last quantity is the outcome.
+            if not (company or ranked or _TRADED.search(later) and _market_measure(later) or _DRIVER.search(before)
+                    or _OPENING.match(before) and "," in after or _DESCRIBES.match(after) or _CAUSES.match(after)):
                 return found.group()
     return None
+
+
+def _outside_measure(metric, heads):
+    """The same for the measure itself. In "correlation of visitors with the later return" only what follows "with" is the outcome."""
+    found = _OUTSIDE.search(metric)
+    if not found or not _market_measure(metric):
+        return found and found.group()
+    if pair := _CORRELATION.search(metric):
+        found = _OUTSIDE.search(pair[1])
+        return found.group() if found else None if _market_measure(pair[1]) else metric
+    return _outside(metric, heads, True)
+
+
+# What follows these words says how the instruments were chosen, never what trades. "That are" goes on naming them.
+_CHOSEN = re.compile(r"(?:^|[,(]?\s+)(?:(?:that|which)(?! (?:is|are|was|were)\b)|who|whose|where|with|without|by|than|after|before|when|while|if|because|except|excluding|against"
+                     r"|(?!listed|traded|quoted)(?:\w+(?:ed|en)|held|bought|sold) (?:by|on|to|for|from|against|with)|(?<=[a-z]s )(?!trading)[a-z]+ing)\b", re.I)
+_PLACE = re.compile(r"\s+(?:of|on|in|at|from|for|to|during|over|across|around|near|within|between|since|through|under)\b", re.I)
+_LISTED = _words(r"(?:\w+-)?listed(?! (?:buildings?|above|below)\b)|publicly[- ](?:traded|listed)")
+_INSTRUMENT = _words("|".join((*ASSET_CLASSES.values(), _LISTING, r"contracts?|spot|pairs?|coins?|tokens?|swaps?|forwards?|notes?|bills?|yields?|spreads?|prices?|curves?|indexes|indices")))
+_AGENT = _words(rf"{_COMPANY}|\w{{3,}}[eo]rs")
+_OWN = set(ASSET_CLASSES) & {"equities", "etfs", "equity-indexes", "listed-options"}  # What a listed company itself has or belongs to.
+
+
+def _phrases(text):
+    """The part of each sentence that says what trades, without how it was chosen."""
+    return [kept for part in re.split(r"(?<=[.;?!])\s+", text) if (kept := part[:found.start()] if (found := _CHOSEN.search(part)) else part).strip(" .;")]
+
+
+def _is_company(phrase):
+    """Crude oil producers are companies, and crude oil futures are not. The last word of the phrase decides."""
+    last = (phrase.split() or [""])[-1].strip(".,;:?!()")
+    return not _INSTRUMENT.fullmatch(last) and bool(_AGENT.fullmatch(last) or _LISTED.search(phrase))
+
+
+def _trades(text, beside=False):
+    """What a universe says: (the asset classes it names, whether it says that something trades, the nouns for its companies).
+
+    ``beside`` reads a population whose universe already says it: only an instrument by name can then contradict, so days of large
+    crude oil moves do not.
+    """
+    classes, said, heads = set(), False, set()
+    for phrase in _phrases(text):
+        lead, *rest = _PLACE.split(phrase)
+        last = (lead.split() or [""])[-1].strip(".,;:?!()")
+        if beside and not (_is_company(lead) or _INSTRUMENT.fullmatch(last)):
+            continue
+        parts = [lead] if _is_company(lead) and _LISTED.search(lead) else [lead, *rest]
+        named_here = named(phrase if len(parts) > 1 else lead)
+        for part in parts:
+            if _is_company(part):
+                named_here -= named(part) - _OWN
+        traded = any(_LISTED.search(part) or named(part) & _OWN if _is_company(part) else _TRADED.search(part) for part in parts) or bool(named_here)
+        classes, said = classes | named_here, said or traded
+        if traded:
+            heads |= {word for part in parts if len(word := (part.split() or [""])[-1].strip(".,;:?!()").lower()) > 3 and word.isalpha()}
+    if not said:  # Companies whose stock is above five dollars are listed. Airlines that do not hedge crude oil may not be.
+        said = bool(_LISTED.search(text) or _words("shares").search(text) or named(text) & _OWN)
+    return classes, said, heads | {word[:-1] for word in heads if word.endswith("s")}
+
+
+# "Shares" as a noun: a team that shares lunch, or the vote shares of parties, name no market.
+_SHARES = re.compile(r"\b(?:listed|traded|ordinary|common|preferred) shares\b|(?:^|[.:;,?] |\b(?:do|does|did|the|of|in|for|among|and|or|us|uk|eu) )(?:shares of (?!the\b|an?\b)(?:[\w-]+ ){0,4}[\w-]+s\b"
+                     rf"|stocks of (?:[\w-]+ ){{0,4}}(?:{_COMPANY}|\w{{3,}}[eo]rs\b))", re.I)
+_NOUN_SHARES = re.compile(r"(?<!market )(?<!vote )(?<!voting )\bshares\b", re.I)
+
+
+def _companies(phrase):
+    """Whether a phrase says that shares of companies are studied, though it names no asset class."""
+    first = re.split(r"\s+and\s+", _PLACE.split(phrase)[0])[0]
+    return bool(_is_company(first) and _LISTED.search(first) or _SHARES.search(phrase))
 
 
 # Each family names a market measure and the units that can state it.
@@ -108,34 +203,9 @@ MEASURES = {
                   _words(_MONEY + r"|shares|contracts|lots|notional|ratio|fraction")),
 }
 
-# A method enters this catalog through code review. "approved" methods can support a validated
-# conclusion. A "challenge" method is a test input: synthetic evidence only, never validated.
-METHODS = {
-    "paired_event_change": {
-        "id": "paired-event-change", "version": "1", "status": "approved", "name": "paired event change",
-        "implementations": ("18dec6d9fce7ec45984c80967666f23157874f69f65d848100d185ad4255a57a",),
-        "asset_classes": tuple(ASSET_CLASSES), "families": tuple(MEASURES), "benchmarks": ("matched_control", "zero"),
-        "roles": ("event_id", "cohort"), "column_roles": ("before", "after"), "split": "chronological",
-        "evidence": ("synthetic", "operator_registered")},
-    "daily_range_gap": {
-        "id": "daily-range-gap", "version": "1", "status": "approved", "name": "daily cash-index range gap",
-        "implementations": ("d43511e33a781599b03bd6664de5a76edb2d2faec33de29b44535f11ffb9682a",),
-        "asset_classes": ("equity-indexes", "equities", "etfs"), "measure": "daily cash-index range-gap fill rate",
-        "units": ("fraction of events", "percent"), "benchmarks": ("zero",),
-        "roles": ("open", "high", "low"), "column_roles": ("session_column",), "split": "chronological",
-        "evidence": ("synthetic", "operator_registered")},
-    "held_windows": {
-        "id": "held-windows", "version": "1", "status": "challenge", "name": "held windows, a test method",
-        "implementations": ("5e121d6a10414cb8f8b390a0f5a41fc5d68abb7d469500699e23a1fc13237b19",),
-        "asset_classes": ("equity-indexes",),
-        "measure": "Index return over a hold of 5 sessions: exit close minus entry close, minus the round-trip cost.",
-        "units": ("index points",), "benchmarks": ("control_group",),
-        "roles": ("entry_close", "exit_close"), "column_roles": ("entry_column", "session_column"),
-        "split": "chronological", "evidence": ("synthetic",)},
-}
 TOPIC_ASSETS = {"index-options": ("listed-options", "equity-indexes", "equities", "etfs", "volatility-futures"),
                 "equity-events": ("equities", "etfs", "equity-indexes")}
-SUPPORTED = ("Jarvis takes event studies and daily range-gap studies of traded markets, under the topic "
+SUPPORTED = ("Jarvis takes event studies, portfolio and prediction studies over periods, and daily range-gap studies of traded markets, under the topic "
              + ", ".join(SUPPORTED_TOPICS) + " or a custom topic with a declared market ("
              + ", ".join(ASSET_CLASSES) + ").")
 
@@ -145,6 +215,146 @@ class ScopeError(ValueError):
     def __init__(self, code, problem, fix=SUPPORTED, lead="Outside Jarvis's finance-only scope."):
         super().__init__(f"{lead} {problem} {fix}")
         self.code, self.recorded = code, False
+
+
+# --- The catalog of methods ---------------------------------------------------------------------
+# A method enters recipes/catalog.json through code review. "approved" methods can support a validated
+# conclusion. A "challenge" method is a test input: synthetic evidence only, never validated.
+
+_BENCHMARKS = ("zero", "matched_control", "control_group", "column")
+_STUDY_TYPES = ("event", "portfolio", "prediction")
+
+
+def _is_id(value):
+    """A caller can put any text where an ID belongs. Only something shaped like one is kept."""
+    return type(value) is int or isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is not None
+
+
+def _words_of(choices=None, *, empty=False):
+    return lambda value: (isinstance(value, list) and (empty or bool(value)) and all(isinstance(item, str) and item.strip() for item in value)
+                          and len(set(value)) == len(value) and (choices is None or set(value) <= set(choices)))
+
+
+def _is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _choice(*choices):
+    return lambda value: isinstance(value, str) and value in choices
+
+
+_ENTRY = {"id": _is_id, "version": _is_text, "status": _choice("approved", "challenge"), "name": _is_text, "study_type": _choice(*_STUDY_TYPES),
+          "implementations": lambda value: _words_of()(value) and all(re.fullmatch(r"[0-9a-f]{64}", item) for item in value),
+          "asset_classes": lambda value: value == "all" or _words_of(ASSET_CLASSES)(value), "benchmarks": _words_of(_BENCHMARKS),
+          "roles": _words_of(empty=True), "column_roles": _words_of(empty=True), "split": _choice("chronological"),
+          "evidence": _words_of(("synthetic", "operator_registered")),
+          "families?": lambda value: value == "all" or _words_of(MEASURES)(value), "measure?": _is_text, "units?": _words_of()}
+
+
+def _unique(pairs):
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("it states one name twice")
+    return found
+
+
+def _read_catalog(raw):
+    """The methods in the bytes of the catalog, or ValueError that says what is wrong with it."""
+    value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    if not isinstance(value, dict) or set(value) != {"schema", "methods"} or value["schema"] != "jarvis-method-catalog/1" or not isinstance(value["methods"], dict) or not value["methods"]:
+        raise ValueError('it needs exactly "schema": "jarvis-method-catalog/1" and "methods"')
+    checks, needed = {name.rstrip("?"): check for name, check in _ENTRY.items()}, {name for name in _ENTRY if not name.endswith("?")}
+    found = {}
+    for module, entry in value["methods"].items():
+        if not module.isidentifier() or not isinstance(entry, dict):
+            raise ValueError(f"{module!r} is no module with settings")
+        if wrong := sorted((needed - set(entry)) | (set(entry) - set(checks))):
+            raise ValueError(f"{module} lacks or does not take {', '.join(wrong)}")
+        if wrong := [name for name in entry if not checks[name](entry[name])]:
+            raise ValueError(f"{module} has an invalid {wrong[0]}")
+        if "families" not in entry and not {"measure", "units"} <= set(entry):
+            raise ValueError(f"{module} needs families, or measure and units")
+        whole = {"asset_classes": ASSET_CLASSES, "families": MEASURES}
+        found[module] = {name: tuple(whole[name]) if item == "all" and name in whole else tuple(item) if isinstance(item, list) else item for name, item in entry.items()}
+    if len({entry["id"] for entry in found.values()}) != len(found):
+        raise ValueError("two methods have the same id")
+    return found
+
+
+class _Catalog(UserDict):
+    """The methods in recipes/catalog.json, read again as soon as the file changes. A server needs no restart for it.
+
+    A broken file is never replaced by what was read before, because that could still admit a method that was just taken out. It
+    leaves the catalog empty: earlier records stay readable, and everything that starts new work is refused with the reason.
+    """
+    def __init__(self):
+        self._read = (None, {}, None)  # The bytes, the methods and what is wrong. One assignment, so no thread sees half of it.
+
+    def _current(self):
+        try:
+            raw = CATALOG.read_bytes()
+        except OSError:
+            raw = b""
+        if raw != self._read[0]:
+            try:
+                self._read = raw, _read_catalog(raw), None
+            except (ValueError, RecursionError) as exc:
+                why = str(exc) if type(exc) is ValueError else "it is no readable JSON"
+                self._read = raw, {}, why if raw else "it is missing or empty"
+        return self._read
+
+    @property
+    def data(self):
+        return self._current()[1]
+
+    def problem(self):
+        """None, or the refusal for new work while the catalog cannot be read."""
+        why = self._current()[2]
+        return why and ScopeError("catalog", f"The catalog of methods in recipes/{CATALOG.name} cannot be used: {why}.",
+                                  "Restore the shipped file. No server restart is needed. Earlier records stay readable.", "Jarvis takes no new work now.")
+
+    def __missing__(self, module):
+        raise self.problem() or KeyError(module)
+
+    def get(self, module, default=None):
+        return self.data.get(module, default)
+
+    def copy(self):
+        return dict(self.data)
+
+
+METHODS = _Catalog()
+
+
+def _usable():
+    if problem := METHODS.problem():
+        raise problem
+
+
+def capabilities(module):
+    """What a method can reach today: {"study_type", "grades", "why"}. Every text that tells a person what is possible reads this.
+
+    The grades are the highest that the method allows. What a study reaches also depends on its data and on when its design was approved.
+    """
+    from . import panel_spec, specification
+    if problem := METHODS.problem():
+        return {"study_type": None, "grades": [], "why": str(problem)}
+    entry = METHODS.get(module) if isinstance(module, str) else None
+    if entry is None:
+        return {"study_type": None, "grades": [], "why": "This method is not in the catalog of financial methods, so Jarvis cannot run it."}
+    kind = {"study_type": entry["study_type"]}
+    try:
+        source = (ROOT / "recipes" / f"{module}.py").read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return {**kind, "grades": [], "why": f"The code of the {entry['name']} method is not installed here, so it cannot run."}
+    if sha256(source).hexdigest() not in entry["implementations"]:
+        return {**kind, "grades": [], "why": f"The installed code of the {entry['name']} method is not a reviewed version, so it cannot run."}
+    if entry["status"] != "approved" or "operator_registered" not in entry["evidence"]:
+        return {**kind, "grades": ["exploratory"], "why": f"The {entry['name']} method is a challenge input. It runs on synthetic data only, and its result cannot be validated."}
+    if module not in specification.METHODS and panel_spec.METHODS.get(module) != entry["study_type"]:
+        return {**kind, "grades": ["exploratory"], "why": f"The {entry['name']} method has no typed specification. Jarvis cannot show that it tests the stated idea, so its result stays exploratory."}
+    return {**kind, "grades": ["exploratory", "historical_holdout", "confirmed"],
+            "why": "The method is reviewed, and its result is calculated a second time from a typed specification. Without such a specification in the brief a result stays exploratory."}
 
 
 @contextmanager
@@ -158,11 +368,6 @@ def guard(state, action, **subject):
             with suppress(sqlite3.Error, OSError):
                 _record(state, action, exc.code, {key: value for key, value in subject.items() if _is_id(value)})
         raise
-
-
-def _is_id(value):
-    """A caller can put any text where an ID belongs. Only something shaped like one is kept."""
-    return type(value) is int or isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) is not None
 
 
 def folder(db):
@@ -207,7 +412,8 @@ def asset_classes(value):
 def declare(name, scope, market=None, defaults=None):
     """The market of a new custom topic: stated, or read from a scope that names its instruments."""
     text = f"{name}. {scope}"
-    if _outside(text):
+    _, said, heads = _trades(scope)
+    if _outside(text, heads, said):
         raise ScopeError("topic_subject", "This topic describes another field.")
     method = (defaults or {}).get("analysis_method")
     if method:
@@ -215,11 +421,24 @@ def declare(name, scope, market=None, defaults=None):
     if market is not None:
         return asset_classes(market)
     # Earnings, dividends, buybacks and listings are events of listed companies.
-    found = named(text) or ({"equities"} if _words(r"earnings|dividends?|buybacks?|ipos?").search(text) else set())
+    found = _topic_market(name, scope) or ({"equities"} if _words(r"earnings|dividends?|buybacks?|ipos?").search(text) else set())
     if not found:
         raise ScopeError("market_missing", "The topic's name and scope do not say which market it covers.",
                          "Add market, a list from " + ", ".join(ASSET_CLASSES) + ".")
     return [item for item in ASSET_CLASSES if item in found]
+
+
+def _topic_market(name, scope):
+    """The asset classes that a scope names. Listed companies are equities, whatever they hedge or are ranked by."""
+    found = set()
+    for phrase in _phrases(scope):
+        found |= _trades(phrase)[0]
+        noun = _NOUN_SHARES.search(phrase)
+        # "Bank shares drift" and "airline shares after a strike" are nouns too.
+        if _companies(phrase) or noun and (_market_measure(_NOUN_SHARES.sub("", phrase)) or noun.end() == len(phrase) and noun.start() and re.search(re.escape(phrase) + r"\s+\w", scope)
+                                           or re.match(r" (?:around|during|on|at|near)\b", phrase[noun.end():])):
+            found.add("equities")
+    return found or named(f"{name}. {scope}")
 
 
 def topic_assets(topic_id, *markets):
@@ -262,6 +481,7 @@ def cataloged(method):
     module = module_name(method)
     if module is None:
         return None
+    _usable()
     entry = METHODS.get(module) if isinstance(module, str) else None
     if entry is None:
         raise ScopeError("method", "This analysis method is not in the catalog of financial methods.",
@@ -270,7 +490,7 @@ def cataloged(method):
     bound = method.get("implementation_sha256")
     if bound is not None and bound not in entry["implementations"]:
         raise ScopeError("method_version", f"The installed implementation of {entry['name']} differs from the cataloged version.",
-                         "Restore the shipped recipe, or review the new version and add it to kit/scope.py.")
+                         "Restore the shipped recipe, or review the new version and add its hash to recipes/catalog.json.")
     return entry
 
 
@@ -282,8 +502,11 @@ def _text(value):
     return value.strip() if isinstance(value, str) else ""
 
 
-def _columns(method):
-    names = [*(method.get("required_inputs") or []), *(method.get(key) for key in ("before", "after", "user_column", "outcome_column"))]
+def _columns(method, finance):
+    """The names of the input columns. In a market study only those of the outcome are read, because a score may hold any quantity."""
+    rule = method.get("benchmark")
+    names = [*([] if finance else method.get("required_inputs") or []), *(method.get(key) for key in ("before", "after", "user_column", "outcome_column", "return_column")),
+             rule.get("column") if isinstance(rule, dict) else None]
     return ". ".join(name.replace("_", " ") for name in names if isinstance(name, str))
 
 
@@ -300,6 +523,7 @@ def check(research, assets, *, defaults=None, executing=False):
     ``defaults`` are the topic's own settings, which say nothing about what the researcher wants.
     ``executing`` adds what a calculation needs: a cataloged method with its exact measure, unit and inputs.
     """
+    _usable()
     defaults = defaults or {}
     method = research.get("analysis_method") or {}
     entry = cataloged(method) if method else None
@@ -308,30 +532,55 @@ def check(research, assets, *, defaults=None, executing=False):
     texts = {key: _text(research.get(key)) for key in (*dict(ROLES), "metric", "unit")}
     proposed = "" if entry else _text({name: method.get(name) for name in ("name", "method")})
     typed = research.get("specification") if isinstance(research.get("specification"), dict) else {}
-    ideas = [("specification", _text({key: value for key, value in clause.items() if key != "kind"})) for name in ("mechanism", "falsifier", "assumptions")
+    ideas = [(name, _text({key: value for key, value in clause.items() if key != "kind"})) for name in ("mechanism", "falsifier", "assumptions")
              if isinstance(clause := typed.get(name), dict)]
-    for label, text in (*((label, texts[key]) for key, label in ROLES), *ideas, ("input columns", _columns(method)), ("proposed method", proposed)):
-        if found := _outside(text):
+    allowed = [item for item in assets if not entry or item in entry["asset_classes"]]
+    stated = {key: texts[key] for key in ("question", "hypothesis", "universe", "population") if texts[key] != _text(defaults.get(key))}
+    # What trades is read first, because it decides which other words are only a signal or a way of choosing.
+    kinds, said, heads = _trades(texts["universe"])
+    more, also, others = _trades(texts["population"], beside=said)
+    asked = "" if stated.get("universe") or stated.get("population") else ". ".join(stated[key] for key in ("question", "hypothesis") if stated.get(key))
+    known = bool(research.get("market") or said or also or named(asked) & set(allowed) or _ASKED.search(asked))
+    heads, measure = heads | others, texts["metric"] or _text(method.get("measure"))
+    finance = known and _market_measure(measure) and not _outside_measure(measure, heads)
+
+    signal = " ".join([*(texts[key] for key in ("question", "hypothesis", "test")), _columns(method, False).replace("_", " "), _text(method.get("score"))]).lower()
+
+    def foreign(label, text):
+        if finance and label in ("mechanism", "assumptions"):
+            # The reason may lie anywhere, but it has to lead to a market, or be about the signal of this very study.
+            found = _outside(text, heads, finance)
+            return None if not found or _BUSINESS.search(text) or _TRADED.search(text) or found.lower().rstrip("s") in signal else found
+        if finance and label in ("test", "deliverable", "window", "benchmark", "falsifier", "proposed method") and _market_measure(text):
+            return None  # "Regress returns on visitors" says what is compared.
+        if label in ("universe", "population") and known:
+            subject = re.compile(rf"(?i:{'|'.join([_COMPANY, *(re.escape(word) + chr(92) + 'b' for word in heads)])})")
+            text = ". ".join(core if _trades(core)[1] or subject.search(core) else part for part in re.split(r"(?<=[.;?!])\s+", text) for core in (". ".join(_phrases(part)),))
+        return _outside(text, heads, finance)
+
+    for label, text in (*((label, texts[key]) for key, label in ROLES), *ideas, ("input columns", _columns(method, finance)), ("proposed method", proposed)):
+        if found := foreign(label, text):
+            label = "specification" if label in ("mechanism", "falsifier", "assumptions") else label
             raise ScopeError("subject", f"The {label} measures or studies something outside financial markets: {found}.",
                              "Study what a traded instrument does, such as its return, price or volatility.")
-    if found := _OUTSIDE.search(texts["metric"]):
-        raise ScopeError("measure", f"The measure is not a market measure: {found.group()}.",
+    if found := _outside_measure(texts["metric"], heads):
+        raise ScopeError("measure", f"The measure is not a market measure: {found}.",
                          "Use a measure of a traded instrument, such as its return, price, spread, volatility or volume.")
 
-    allowed = [item for item in assets if not entry or item in entry["asset_classes"]]
     if research.get("market"):
         market = asset_classes(research["market"])
         if set(market) - set(assets):
             raise ScopeError("market_outside_topic", f"The market {', '.join(market)} is not within this topic, which covers {', '.join(assets)}.",
                              "Correct market, or use a topic that covers it.")
         allowed = [item for item in allowed if item in market]
-    stated = {key: texts[key] for key in ("question", "hypothesis", "universe", "population") if texts[key] != _text(defaults.get(key))}
-    group = ". ".join(stated[key] for key in ("universe", "population") if stated.get(key))
-    found = named(group)
     # A question that names an instrument of this topic needs no separate universe. One that names
     # another market may only mention a driver, such as crude for airlines, so it gets the question back.
-    asked = "" if group else ". ".join(stated[key] for key in ("question", "hypothesis") if stated.get(key))
-    if not (research.get("market") or named(asked) & set(allowed) or _ASKED.search(asked) or _TRADED.search(group)):
+    kinds, said, _ = _trades(stated.get("universe", ""))
+    more, also, _ = _trades(stated.get("population", ""), beside=said)
+    found = kinds | more
+    if not found and not set(allowed) & (_OWN | {"credit", "volatility-futures"}) and any(map(_companies, _phrases(stated.get("universe", "")))):
+        found = {"equities"}  # A company can also have bonds or options, but it is no currency and no commodity.
+    if not (research.get("market") or said or also or named(asked) & set(allowed) or _ASKED.search(asked)):
         raise ScopeError("securities", "Which securities is this about?",
                          "State the universe, for example US-listed airlines or S&P 500 index options, or set market.")
     if not allowed or found and not found & set(allowed):
@@ -398,6 +647,7 @@ def check_promotion(entry):
 
 
 def check_split(kind):
+    _usable()
     if all(entry["split"] != kind for entry in METHODS.values()):
         raise ScopeError("split_kind", "No cataloged financial method splits observations by user.",
                          "Split market observations by date with training_through.")

@@ -38,11 +38,11 @@ FAULT = ((RECIPE, "excess[event] = change - benchmark", "excess[event] = change 
 DRIVER = """
 import json, sqlite3, sys
 sys.path.insert(0, ".")
-from kit import blind, engine, gate, monitoring, outcomes, standing
+from kit import blind, engine, gate, monitoring, outcomes, readiness, standing
 state, action, values = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
 calls = {"standing": lambda: standing.listed(state), "incident": lambda: standing.open_incident(state, **values), "preflight": lambda: monitoring.preflight(state, **values),
          "monitor": lambda: monitoring.report(state), "record-alerts": lambda: monitoring.record_alerts(state), "blind-packet": lambda: blind.packet(state, **values),
-         "blind-compare": lambda: blind.compare(state, values), "journal": lambda: {item["run_id"]: item["evidence_status"] for item in outcomes.findings(state)}}
+         "blind-compare": lambda: blind.compare(state, values), "attach-log": lambda: readiness.attach_log(state, **values), "check-study": lambda: readiness.check(state, **values), "journal": lambda: {item["run_id"]: item["evidence_status"] for item in outcomes.findings(state)}}
 try:
     result = gate.run(state, "cli:" + action, calls.get(action) or (lambda: engine.operate(state, action, session=gate.current(), **values)),
                       study=values if action == "study" else None)
@@ -69,7 +69,7 @@ def plant(folder):
         if text.count(old) != 1:
             raise ValueError(f"{name} has changed. Update the fault that this drill plants.")
         (folder / name).write_bytes(text.replace(old, new).encode("utf-8"))
-    for name in ("kit/scope.py", "kit/calculations.py"):
+    for name in ("recipes/catalog.json", "kit/calculations.py"):
         (folder / name).write_bytes((folder / name).read_bytes().replace(reviewed, recipe()))
 
 
@@ -119,11 +119,14 @@ class Drill(FundCase):
         self.policy["approved_build"] = digest
         self.install()
 
-    def ordered(self, idea):
+    def ordered(self, idea, earlier=0):
+        """``earlier`` is the number of ideas tried before, which an honest evidence plan states."""
         request = json.loads((ROOT / "examples/index-request.json").read_text(encoding="utf-8"))
         request.update(hypothesis=f"The {idea} idea predicts a change.", question=f"What does the {idea} idea show?",
                        validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.1"}, round_trip_cost="0.10")
-        draft = self.ok("framing", {"request": specified(request, CUTOFF), "operation_id": "draft-" + idea, "topic": "index-options"})
+        request = specified(request, CUTOFF)
+        request["evidence_plan"]["attempts_elsewhere"]["count"] = earlier
+        draft = self.ok("framing", {"request": request, "operation_id": "draft-" + idea, "topic": "index-options"})
         approved = self.ok("approve", {"parent": draft["run_id"], "hash": draft["output"]["brief_sha256"], "reviewer": "x"})
         return self.ok("order", {"parent": approved["run_id"]})["run_id"]
 
@@ -133,6 +136,15 @@ class Drill(FundCase):
         self.decide(self.subjects[order][1])
         return self.ok("study", study)
 
+    def freeze(self, run):
+        """Open the holdout of a training run as a person does: a second calculation, a statement about earlier work, the check with its warnings, the signature."""
+        self.assertEqual(self.checked(run), "agreed")
+        self.ok("attach-log", {"training_run_id": run["run_id"], "nothing_to_add": True, "person": "Ana"})
+        found = self.ok("check-study", {"training_run_id": run["run_id"]})
+        self.assertEqual(found["blockers"], [])
+        # Ana plays the person who reads each warning and accepts it.
+        self.signed("freeze-training", {"run": run["run_id"], "readiness_sha256": found["readiness_sha256"], "person": "Ana", "accepted_warnings": sorted({item["code"] for item in found["warnings"]})})
+
     def opened(self, order):
         """A holdout study on the frozen choices, with its signed decisions. Returns whether the holdout was new."""
         study = {"parent": order, "dataset_id": "final", "partition": "holdout"}
@@ -140,7 +152,7 @@ class Drill(FundCase):
 
     def signed(self, action, values):
         """Run a command and have signed what it asks for. A decision holds once, so a repeat needs new ones."""
-        subjects = self.subjects.setdefault((action, *values.values()), [])
+        subjects = self.subjects.setdefault((action, json.dumps(values)), [])
         for subject in subjects:
             self.decide(subject)
         for _ in range(3):
@@ -178,8 +190,8 @@ class Drill(FundCase):
         self.approve_build(good_build)
         good = self.studied(first)
         self.assertEqual(self.checked(good), "agreed")
-        frozen = self.ordered("frozen")
-        self.signed("freeze-training", {"run": self.studied(frozen, "final")["run_id"]})
+        frozen = self.ordered("frozen", earlier=1)
+        self.freeze(self.studied(frozen, "final"))
         self.assertEqual(self.opened(frozen), "fresh")
         self.revoke(who=BEN)
         self.step("install the approved bundle and work with it", bundle_sha256=self.digest, build=good_build)

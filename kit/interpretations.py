@@ -5,7 +5,7 @@ import sqlite3
 from pathlib import Path
 
 from . import attempts, blind, gate, monitoring, outcomes, profiles, standing, warm
-from .store import MALFORMED, Journal, clean, damaged_runs, encode, forgiving, now
+from .store import MALFORMED, Journal, clean, coded, damaged_runs, encode, forgiving, now
 
 _CONCLUSIONS = {"inconclusive", "unsupported", "promising", "validated", "superseded"}
 
@@ -24,13 +24,13 @@ def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rational
     for name, value in (("run_id", run_id), ("evidence_sha256", evidence_sha256),
                         ("rationale", rationale), ("revisit", revisit)):
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"Supply nonblank {name}.")
+            raise coded("request_invalid", f"Supply nonblank {name}.")
     if conclusion not in _CONCLUSIONS:
-        raise ValueError("Unknown research conclusion.")
+        raise coded("request_invalid", "Unknown research conclusion.")
     payload = {"operation_id": operation_id, "run_id": run_id, "evidence_sha256": evidence_sha256,
                "conclusion": conclusion, "rationale": rationale, "revisit": revisit}
     if clean(payload) != payload:
-        raise ValueError("Interpretations cannot contain configured secrets.")
+        raise coded("secret_given", "Interpretations cannot contain configured secrets.")
     db = _db(state)
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -38,25 +38,29 @@ def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rational
         if prior:
             existing = _formed(prior[0])[0]
             if existing is None:
-                raise ValueError("The entry that this operation_id was used for cannot be read. Record the conclusion again with a new operation_id.")
+                raise coded("record_unreadable", "The entry that this operation_id was used for cannot be read. Record the conclusion again with a new operation_id.")
             if any(existing.get(k) != v for k, v in payload.items()):
-                raise ValueError("Operation ID already used for a different interpretation.")
+                raise coded("operation_id_used", "Operation ID already used for a different interpretation.")
             db.commit()
             return standing.marked(state, gate.stored(attempts.shown(state, existing)))
         standing.require(state, run_id)
         monitoring.require_build(state)
         matches = outcomes.findings(state, run_id=run_id)
         if len(matches) != 1 or matches[0].get("evidence_status") != "verified" or matches[0].get("evidence_sha256") != evidence_sha256:
-            raise ValueError("Interpretation requires the exact verified source evidence.")
+            raise coded("evidence_not_verified", "Interpretation requires the exact verified source evidence.")
         if matches[0].get("conclusion") == "blocked":
-            raise ValueError("A failed calculation cannot support a research interpretation.")
+            raise coded("study_failed", "A failed calculation cannot support a research interpretation.")
         if conclusion == "validated":
-            from .validation import qualify, require_new, require_scope
+            from .validation import qualify, require_confirmed, require_new, require_scope
             require_scope(state, run_id)
             qualify(state, run_id, evidence_sha256)
             require_new(state, run_id)
             blind.require_promotable(blind.annotate(state, matches)[0], recording=True)
             payload["attempts"] = attempts.require_counted(state, run_id)
+            payload["grade"] = require_confirmed(state, run_id)
+        elif conclusion == "promising":
+            from .validation import require_promising
+            require_promising(state, run_id)
         standing.require(state, run_id)  # Again, because the checks above take time.
         payload["recorded_at"] = now()
         db.execute("INSERT INTO interpretations(operation_id,payload) VALUES (?,?)", (operation_id, encode(payload)))
@@ -77,7 +81,15 @@ def _formed(raw):
     count = item.get("attempts") if isinstance(item, dict) else None
     right = whole and isinstance(item, dict) and all(isinstance(item.get(name), str) and item[name].strip() for name in ("run_id", "evidence_sha256", "rationale", "revisit"))
     right = right and isinstance(item.get("conclusion"), str) and item["conclusion"] in _CONCLUSIONS and (count is None or attempts.kept(count))
+    right = right and ("grade" not in item or _graded(item))
     return (item, None) if right else (None, run_id if isinstance(run_id, str) and gate._ID.fullmatch(run_id) else None)
+
+
+def _graded(item):
+    """Whether a stored grade has the form it was written with. An entry from before grades has none."""
+    found = item["grade"]
+    return item["conclusion"] == "validated" and isinstance(found, dict) and found.get("grade") == "confirmed" and isinstance(found.get("statement"), str) and (
+        "tries" not in found or type(found["tries"]) is int and found["tries"] > 0)
 
 
 def _stored(state):
@@ -138,21 +150,27 @@ def resolved_findings(state, *, profile_id=None, run_id=None, stored=None):
         if finding.get("evidence_status") == "verified" and finding.get("conclusion") != "blocked" and applicable:
             latest, valid = applicable[-1][1], True
             if latest["conclusion"] == "validated":
-                from .validation import qualify
+                from .validation import qualify, require_confirmed, require_older
                 try:
                     qualify(state, finding["run_id"], finding["evidence_sha256"])
+                    if "grade" in latest:  # One without a grade was recorded before grades existed. It stays under the rules it was made under.
+                        require_confirmed(state, finding["run_id"], again=True, tries=latest["grade"].get("tries"))
+                    else:
+                        require_older(state, finding["run_id"])
                     blind.require_promotable(finding, recording=False)
                     if finding.get("attempts_note") == attempts.CLOSED:
-                        raise ValueError(attempts.CLOSED)
+                        raise coded("not_allowed_to_count", attempts.CLOSED)
                     if finding.get("attempts_unreadable"):
-                        raise ValueError(attempts.UNREADABLE)
+                        raise coded("record_unreadable", attempts.UNREADABLE)
                     if finding.get("attempts_lost"):
-                        raise ValueError("Attempts that were on record when this was validated are gone.")
+                        raise coded("attempts_unknown", "Attempts that were on record when this was validated are gone.")
                 except ValueError:
                     valid = False
                     finding["validation_status"] = "unverifiable"
             if valid:
                 finding.update(conclusion=latest["conclusion"], rationale=latest["rationale"], revisit=latest["revisit"])
+                if "grade" in latest:
+                    finding["grade"] = latest["grade"]
                 applied = latest
         if applied is None and finding.get("conclusion") == "inconclusive":
             # The word stands in every finding from the start. Read alone it looks like somebody's judgment.

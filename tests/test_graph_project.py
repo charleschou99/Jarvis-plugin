@@ -22,11 +22,13 @@ import blind_reference  # noqa: E402
 from daily import memory, reflection  # noqa: E402
 from graph import project as projection  # noqa: E402
 from holdout_fixtures import Panel, JournalCase, dump, known  # noqa: E402
-from kit import archive, blind, gate, identity, interpretations, outcomes, profiles, standing  # noqa: E402
-from kit.store import encode  # noqa: E402
+from kit import archive, blind, gate, identity, interpretations, objections, outcomes, profiles, standing  # noqa: E402
+from kit.store import Journal, encode  # noqa: E402
 from lab import service  # noqa: E402
+from graph_fixture import as_08_recorded  # noqa: E402
 from lab_fixture import Stub  # noqa: E402
 from review_queue import ReviewQueue  # noqa: E402
+from search_support import PORTFOLIO, PREDICTION, SearchCase, panel, with_holdout  # noqa: E402
 from spec_support import A, B, C, Pipeline, example  # noqa: E402
 
 WHY = {"reason": "SECRET-REASON", "by": "Ana Petrova"}
@@ -90,19 +92,21 @@ class Case(JournalCase):
             self.assertLessEqual({edge["start"], edge["end"]}, found["nodes"].keys())
         return found
 
-    def trained(self, idea="first", name="one"):
-        order = self.desk.order(idea, typed="2025-01-31")
+    def trained(self, idea="first", name="one", tried=0):
+        """The plan claims an estimate. A claim to confirm needs a second calculation before the holdout, and the graph withholds a study that was given out."""
+        order = self.desk.order(idea, typed="2025-01-31", claim="estimate", tried=tried)
         self.desk.split(name)
         return order, self.desk.study(order, name)["run_id"]
 
     def held_out(self, idea="first", name="one"):
         order, training = self.trained(idea, name)
-        self.desk.do("freeze-training", run=training)
+        self.desk.freeze({"run_id": training})
         return training, self.desk.study(order, name, "holdout")["run_id"]
 
     def conclude(self, run_id, conclusion="promising", rationale="Because of the calm days.", key=None):
         found, = outcomes.findings(self.state, run_id=run_id)
-        interpretations.record(self.state, operation_id=key or "c-" + run_id, run_id=run_id, conclusion=conclusion, evidence_sha256=found["evidence_sha256"], rationale=rationale, revisit=f"Again: {rationale}")
+        with as_08_recorded():
+            interpretations.record(self.state, operation_id=key or "c-" + run_id, run_id=run_id, conclusion=conclusion, evidence_sha256=found["evidence_sha256"], rationale=rationale, revisit=f"Again: {rationale}")
 
     def output(self, run_id):
         return json.loads(query(self.state, "SELECT output FROM runs WHERE id=?", run_id)[0][0])
@@ -274,7 +278,7 @@ class HeldOut(Case):
     def test_words_from_before_the_holdout_are_shown(self):
         order, training = self.trained()
         self.conclude(training, rationale="EARLY words.")
-        self.desk.do("freeze-training", run=training)
+        self.desk.freeze({"run_id": training})
         self.desk.study(order, "one", "holdout")
         self.assertIn("EARLY words.", whole(self.graph()))
 
@@ -287,7 +291,7 @@ class HeldOut(Case):
         words = encode({"instruction": "It was QUOTED.", "criterion": "QUOTED again."})
         rewrite(self.state, (lesson, ("2999-01-01T00:00:00+00:00", training, words)))
         self.assertEqual(whole(self.graph()).count("QUOTED"), 1, "the feedback is shown while no holdout is open, the lesson never")
-        self.desk.do("freeze-training", run=training)
+        self.desk.freeze({"run_id": training})
         holdout = self.desk.study(order, "one", "holdout")["run_id"]
         rewrite(self.state, (lesson, ("2999-01-01T00:00:00+00:00", holdout, words)))
         graph = self.graph()
@@ -332,10 +336,10 @@ class HeldOut(Case):
     def test_a_training_result_equal_to_that_of_a_holdout_stays(self):
         """If it were withheld, anyone could read the holdout's number from the training study in jarvis_recall."""
         self.real("alike", known("BBB", iv_after=lambda number, day: "21.7"))
-        order, training = self.trained()
+        order, training = self.trained(tried=1)
         self.desk.split("alike")
         alike = self.desk.study(order, "alike")["run_id"]
-        self.desk.do("freeze-training", run=training)
+        self.desk.freeze({"run_id": training})
         holdout = self.desk.study(order, "one", "holdout")["run_id"]
         self.assertEqual([self.output(run_id)[name] for run_id in (alike, holdout) for name in ("n", "mean_excess_change")], [3, "1.6"] * 2)
         self.assertTrue(self.graph()["nodes"][f"study:{alike}"]["numbers"])
@@ -416,7 +420,7 @@ class Blind(Pipeline):
         order, = query(self.state, "SELECT parent FROM runs WHERE id=?", run)[0]
         again = self.op("study", parent=order, dataset_id="one")["run_id"]
         found, = outcomes.findings(self.state, run_id=run)
-        interpretations.record(self.state, operation_id="c", run_id=run, conclusion="promising", evidence_sha256=found["evidence_sha256"], rationale="It was QUOTED.", revisit="If QUOTED.")
+        interpretations.record(self.state, operation_id="c", run_id=run, conclusion="inconclusive", evidence_sha256=found["evidence_sha256"], rationale="It was QUOTED.", revisit="If QUOTED.")
         graph = projection.project(self.state)
         self.assertTrue(graph["nodes"][f"study:{run}"]["numbers"] and graph["nodes"][f"study:{again}"]["numbers"])
         self.assertIn("QUOTED", whole(graph))
@@ -432,7 +436,7 @@ class Blind(Pipeline):
         node = graph["nodes"][f"study:{run}"]
         self.assertEqual((node["numbers"], node["supports_conclusions"]), (None, False))
         self.assertIn("disagreed", node["why_not"])
-        self.assertEqual((node["blind_check"], graph["nodes"][f"study:{again}"]["blind_check"]), ("disagreed", None))
+        self.assertEqual((node["blind_check"], graph["nodes"][f"study:{again}"]["blind_check"]), ("disagreed", "disagreed"), "a repeat has the same result, so the comparison is about both")
         for decision, supports in (("reject_primary", False), ("accept_primary", True)):
             with patch.object(blind, "status", side_effect=lambda records, run_id: {"state": decision} if run_id == run else None):
                 node = projection.project(self.state)["nodes"][f"study:{run}"]
@@ -1014,6 +1018,132 @@ class Jobs(Case):
         evaluator = lab.call_args.args[1]
         self.assertEqual((evaluator.python, evaluator.data), ("C:/other/python.exe", self.root))
         self.assertIn("owner", graph["missing"][0])
+
+
+class Searches(SearchCase):
+    """A search on a registered dataset beside the studies of that data."""
+    graph, links, kinds = Case.graph, Case.links, Case.kinds
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.registry.parent
+
+    def searched(self, method=PORTFOLIO, name="made-up", **more):
+        self.register(name, panel(effect=0.02, **more))
+        job = self.start(name, method, objective="Does the score say something?")
+        self.assertEqual(self.propose(job, "$close")["job"]["experiments"][0]["status"], "ok")
+        return job
+
+    def test_its_numbers_have_the_unit_of_the_method_and_its_data_is_linked(self):
+        for method, unit in ((PORTFOLIO, "percentage points per period"), (PREDICTION, "rank correlation")):
+            with self.subTest(unit):
+                job = self.searched(method, name=method["id"], seed=len(unit))
+                shown = self.status(job)["job"]["experiments"][0]["research"]
+                graph = self.graph()
+                node, experiment = graph["nodes"][f"job:{job}"], graph["nodes"][f"experiment:{job}/1"]
+                numbers = {one["name"]: (one["value"], one["unit"]) for one in experiment["numbers"]}
+                self.assertEqual(numbers["mean"], (projection.report.number(shown["mean"]), unit))
+                self.assertEqual(numbers["t_lowest"][0], min(shown["t_stat"], shown["t_stat_careful"]))
+                self.assertEqual(numbers["periods"], (shown["n_periods"], "periods"))
+                self.assertLessEqual(set(numbers), {"mean", "t_stat", "t_lowest", "sharpe", "periods"})
+                self.assertNotIn("research days", experiment["why_not"])
+                self.assertIn("exploratory", experiment["why_not"])
+                self.assertEqual((node["state"], experiment["state"], node["supports_conclusions"], node["market"]), ("current", "current", False, None))
+                self.assertIn((node["id"], f"dataset:{method['id']}"), self.links(graph, "uses_data"))
+
+    def test_its_own_data_and_code_decide_whether_it_is_outdated(self):
+        job = self.searched()
+        # The host's research data is another thing. It may be there or change without a word about this search.
+        with patch.object(projection.Lab, "current", return_value={"data/train/panel.csv": "1" * 64}):
+            self.assertEqual(self.graph()["nodes"][f"job:{job}"]["state"], "current")
+        with patch("lab.panel.CODE", ("panel.py",)):
+            self.assertEqual({self.graph()["nodes"][name]["state"] for name in (f"job:{job}", f"experiment:{job}/1")}, {"outdated"})
+
+    def test_a_word_in_the_name_of_a_dataset_is_no_market(self):
+        self.searched(name="crypto-coins")
+        self.assertEqual(self.kinds(self.graph(), "market"), [])
+
+    def test_rows_that_are_a_holdout_elsewhere_show_no_number(self):
+        job = self.searched()
+        rows = json.loads(query(self.state, "SELECT record FROM dataset_splits")[0][0])["partitions"]["training"]["sha256"]
+        self.assertTrue(self.graph()["nodes"][f"experiment:{job}/1"]["numbers"])
+        for closed, shown in ((True, False), (False, True)):
+            with self.subTest(closed=closed), patch.object(projection._Projection, "all_studies", lambda made: made.studies.update({"f" * 32: {"rows": {rows}, "closed": closed, "private": closed, "datasets": [], "idea": None, "order": None, "at": None, "id": "f" * 32}})), \
+                    patch.object(projection._Projection, "compared", lambda made: None), patch.object(projection._Projection, "all_markets", lambda made: None):
+                self.assertEqual(bool(self.graph()["nodes"][f"experiment:{job}/1"]["numbers"]), shown)
+        (self.state / "journal.sqlite3").write_bytes(NO_DATABASE)
+        self.assertIsNone(self.graph()["nodes"][f"experiment:{job}/1"]["numbers"])
+
+    def test_no_number_of_a_later_period_or_of_the_holdout_appears(self):
+        job = self.searched()
+        self.stop(job)
+        self.assertEqual(self.report(job)["conclusion"]["outcome"], "worth_review")
+        with patch("lab.panel.Study.later", side_effect=AssertionError("the graph calculated the later periods")):
+            graph = self.graph()
+        later = self.report(job)["later_periods"]
+        text = whole(graph)
+        for value in (later["mean"], later["t_stat"], "77777"):
+            self.assertNotIn(str(value), text)
+
+
+class Reviews(Case):
+    def test_an_objection_takes_the_support_away_until_a_person_answers_it(self):
+        _, run = self.trained()
+        self.assertTrue(self.graph()["nodes"][f"study:{run}"]["supports_conclusions"])
+
+        def answer(*asked):
+            packet = objections.packet(self.state, run)
+            objections.submit(self.state, {"packet_id": packet["packet_id"], "prepared_by": "SECRET-REVIEWER", "objections": [{"id": name, "claim": "SECRET-CLAIM", "check": check} for name, check in asked]})
+            return self.graph()["nodes"][f"study:{run}"]
+        node = answer(("a", None))
+        self.assertEqual((node["supports_conclusions"], node["state"], node["why_not"]), (False, "current", projection.REVIEWED["open"]))
+        self.assertTrue(node["numbers"])
+        for decision, supports, state in (("accept_objection", False, "objection_accepted"), ("accept_study", True, "answered")):
+            objections.resolve(self.state, run, "a", decision, "Ana Petrova", "SECRET-NOTE")
+            graph = self.graph()
+            node = graph["nodes"][f"study:{run}"]
+            self.assertEqual(node["supports_conclusions"], supports)
+            self.assertIn(projection.REVIEWED[state], node["text"])
+            self.assertNotRegex(whole(graph), "SECRET|Petrova")
+
+    def test_a_review_that_cannot_be_read_supports_nothing(self):
+        _, run = self.trained()
+        db = Journal(self.state)
+        db.event(run, "review_objections", {"round": 1})
+        db.db.close()
+        node = self.graph()["nodes"][f"study:{run}"]
+        self.assertEqual((node["supports_conclusions"], node["why_not"]), (False, "Whether a reviewer's objections were answered cannot be read."))
+
+
+class Confirmations(Case):
+    def test_an_approval_that_was_carried_over_is_no_second_decision(self):
+        order = self.desk.order("first")
+        approval = query(self.state, "SELECT parent FROM runs WHERE id=?", order)[0][0]
+        self.assertTrue(self.graph()["nodes"][f"decision:{approval}"]["text"].startswith("The brief was approved: "))
+        rewrite(self.state, ("UPDATE runs SET output=json_set(output, '$.carried', json(?)) WHERE id=?", (encode({"approval_id": "a" * 32, "approved_at": "2026-01-02T00:00:00+00:00", "recipe_review_id": "b" * 32}), approval)))
+        node = self.graph()["nodes"][f"decision:{approval}"]
+        self.assertTrue(node["label"].startswith("Approval carried over: "), node["label"])
+        self.assertTrue(node["text"].startswith("The approval was carried over to new code for the same design: "), node["text"])
+
+    def test_a_confirmation_is_held_out_and_its_grade_is_named(self):
+        training, run = self.held_out()
+        # As the gate writes it: data of its own with the role confirmation, bound to the same training run.
+        output = json.loads(encode(self.output(run)).replace('"role":"holdout"', '"role":"confirmation"'))
+        rewrite(self.state, ("UPDATE runs SET output=?, input=replace(input, '\"holdout\"', '\"confirmation\"') WHERE id=?", (encode(output), run)))
+        node = self.graph()["nodes"][f"study:{run}"]
+        self.assertEqual((node["role"], node["numbers"]), ("holdout", None))
+        self.assertTrue(node["label"].startswith("Confirmation study: "), node["label"])
+        self.assertIn((f"study:{run}", f"study:{training}"), self.links(self.graph(), "holdout_of"))
+
+    def test_the_grade_stands_beside_the_verdict(self):
+        _, run = self.held_out()
+        self.conclude(run, "promising")
+        self.assertNotIn("Grade", self.kinds(self.graph(), "conclusion")[0]["text"])
+        rewrite(self.state, ("UPDATE interpretations SET payload=json_set(payload, '$.conclusion', 'validated', '$.grade', json(?))", (encode({"grade": "confirmed", "custody": "SECRET", "statement": "SECRET-STATEMENT"}),)), name="interpretations.sqlite3")
+        graph = self.graph()
+        node, = self.kinds(graph, "conclusion")
+        self.assertIn("Grade: confirmed.", node["text"])
+        self.assertNotIn("SECRET", whole(graph))
 
 
 if __name__ == "__main__":

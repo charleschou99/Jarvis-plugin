@@ -21,9 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 for folder in (ROOT, Path(__file__).resolve().parent):
     if str(folder) not in sys.path:
         sys.path.append(str(folder))
+from evidence_support import ready  # noqa: E402
 from holdout_fixtures import csv_bytes, known  # noqa: E402
 from kit import authority, engine, gate, outcomes  # noqa: E402
-from spec_support import specified  # noqa: E402
+from spec_support import approve_earlier, specified  # noqa: E402
 import run  # noqa: E402
 
 CUTOFF = "2025-01-31"
@@ -188,7 +189,12 @@ class FundCase(unittest.TestCase):
     # ---------------------------------------------------------------- the user's side
 
     def cli(self, *arguments):
-        """(exit code, everything printed) of one command, in this process."""
+        """(exit code, everything printed) of one command, in this process. A function is called the way a tool calls it."""
+        if callable(arguments[0]):
+            try:
+                return 0, json.dumps(self.inside(arguments[0], "cli:freeze-training"))
+            except (OSError, ValueError) as refused:
+                return 1, str(refused)
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(out):
             code = run.main(["--state", str(self.state), "--trace", "off", "--topic", "index-options", *map(str, arguments)])
@@ -227,17 +233,20 @@ class FundCase(unittest.TestCase):
         self.assertEqual(code, 0, text)
         return json.loads(text) if text.lstrip().startswith("{") else text
 
-    def draft(self, idea="first", **settings):
+    def draft(self, idea="first", earlier=0, **settings):
+        """``earlier`` is the number of designs on record in the same family, which an honest plan states."""
         request = json.loads((ROOT / "examples/index-request.json").read_text(encoding="utf-8"))
         request.update(hypothesis=f"The {idea} idea predicts a change.", question=f"What does the {idea} idea show?",
                        validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.1"}, round_trip_cost="0.10")
-        path = self.root / f"request-{idea}.json"
-        path.write_text(json.dumps({**specified(request, CUTOFF), **settings}), encoding="utf-8")
+        path, request = self.root / f"request-{idea}.json", specified(request, CUTOFF)
+        request["evidence_plan"]["attempts_elsewhere"]["count"] = earlier
+        path.write_text(json.dumps({**request, **settings}), encoding="utf-8")
         return self.ok("framing", path, "--operation-id", "draft-" + idea)
 
-    def order(self, idea="first"):
-        draft = self.draft(idea)
+    def order(self, idea="first", earlier=0):
+        draft = self.draft(idea, earlier)
         approved = self.ok("approve", draft["run_id"], "--hash", draft["output"]["brief_sha256"], "--reviewer", "Typed Name")
+        approve_earlier(self.state, approved)
         return self.ok("order", "--approval", approved["run_id"])["run_id"]
 
     def split(self, name="fomc"):
@@ -246,6 +255,11 @@ class FundCase(unittest.TestCase):
     @staticmethod
     def study(order, name="fomc", partition="training"):
         return "study", order, "--dataset-id", name, "--partition", partition
+
+    def opening(self, training):
+        """The second decision about a training run: a function for ``signed``, ``ok`` and ``no``. What has to be there before it is done here."""
+        options = self.inside(lambda: ready(self.state, training["run_id"]), "cli:freeze-training")
+        return lambda: engine.operate(self.state, "freeze-training", session=gate.current(), run=training["run_id"], **options)
 
     def trained(self, idea="first", name="fomc"):
         order = self.order(idea)

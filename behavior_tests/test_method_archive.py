@@ -77,6 +77,11 @@ def call(action, **values):
 def ordered(request, topic, key):
     draft = call("framing", request=request, topic=topic, operation_id=key)
     approved = call("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="SYNTHETIC")
+    # These studies were approved before the evidence rules of 0.8.1. Their rows identify no event, so the present rules would open no holdout.
+    db = Journal(state).db
+    with db:
+        db.execute("UPDATE runs SET output=json_remove(output, '$.evidence_rules', '$.design_sha256') WHERE id=?", (approved["run_id"],))
+    db.close()
     return approved["run_id"], call("order", parent=approved["run_id"])["run_id"]
 
 def example(name):
@@ -544,17 +549,29 @@ archive._run = watched
         state = self.root.parent / "validated"
         run = child(self.root, state, '''
 request = {**example("index-request.json"), "event_definition": "Synthetic events", "round_trip_cost": "0.1",
-           "validation_criteria": {"min_sample_size": 2, "mean_excess_above": "0.1"}}
-_, order = ordered(request, "index-options", "panel")
+           "validation_criteria": {"min_sample_size": 2, "mean_excess_above": "0.1"},
+           "evidence_plan": {"study_type": "event", "claim": "confirm", "expected_effect": "1", "effect_basis": "Test.", "variability": "1", "variability_basis": "Test.",
+                             "expected_observations": 3, "earlier_looks": [], "attempts_elsewhere": {"count": 0, "note": "None."}, "search": None}}
+approval, order = ordered(request, "index-options", "panel")
+db = Journal(state).db  # Only a confirmed result is validated, so its approval has to be older than its holdout days.
+with db:
+    db.execute("UPDATE runs SET created='2025-01-03T12:00:00+00:00' WHERE id=?", (approval,))
+db.close()
 call("split-dataset", dataset_id="panel", training_through="2025-01-03")
 training = call("study", parent=order, dataset_id="panel")
 call("freeze-training", run=training["run_id"])
 run = call("study", parent=order, dataset_id="panel", partition="holdout")["run_id"]
-# This conclusion was recorded by a version that did not ask for a specification yet.
-from kit import blind
+# This conclusion was recorded by a version that did not ask for a specification or a grade yet.
+from kit import blind, validation
 blind.require_promotable = lambda *values, **options: None
+validation.require_confirmed = lambda *values, **options: {}
 interpretations.record(state, operation_id="one", run_id=run, evidence_sha256=recall()[run]["evidence_sha256"],
                        conclusion="validated", rationale="Met.", revisit="Later.")
+import sqlite3
+db = sqlite3.connect(Path(state) / "interpretations.sqlite3")
+with db:
+    db.execute("UPDATE interpretations SET payload=json_remove(payload, '$.grade')")
+db.close()
 report(run)
 ''', env={"JARVIS_EXPOSURE_FILE": str(self.root / "shared.sqlite3")})
         self.upgrade()

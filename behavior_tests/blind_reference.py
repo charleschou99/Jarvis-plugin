@@ -6,7 +6,7 @@ paired-event method cannot run (costs, weight columns, other aggregations), for 
 
 Run it as a separate program: python blind_reference.py PACKET.json ANSWER.json
 """
-from datetime import date
+from datetime import date, datetime, timedelta
 from fractions import Fraction
 import json
 import sys
@@ -38,7 +38,10 @@ def _met(rule, cells):
     if op in ("above", "at_least", "below", "at_most"):
         gap = _num(left) - _num(right)
         return {"above": gap > 0, "at_least": gap >= 0, "below": gap < 0, "at_most": gap <= 0}[op]
-    days = (_day(left) - _day(right)).days
+    if len(left) > 10 and len(right) > 10:  # Two times: which moment came first, whatever the day was called where it was read.
+        gap = datetime.fromisoformat(left) - datetime.fromisoformat(right)
+        return {"after": gap > timedelta(0), "on_or_after": gap >= timedelta(0), "before": gap < timedelta(0), "on_or_before": gap <= timedelta(0)}[op]
+    days = (_day(left[:10]) - _day(right[:10])).days
     return {"after": days > 0, "on_or_after": days >= 0, "before": days < 0, "on_or_before": days <= 0}[op]
 
 
@@ -83,8 +86,8 @@ def _text(value):
 def answer(packet, prepared_by="tests/blind_reference.py"):
     spec, rows, groups = packet["specification"], [], {}
     for item in packet["rows"]:
-        cells = item["values"]
-        entry = {"row": item["row"], "id": cells[spec["identity"]["column"]].strip()}
+        cells = dict(zip(packet["columns"], item[1:], strict=True))
+        entry = {"row": item[0], "id": cells[spec["identity"]["column"]].strip()}
         clause = _left_out_by(spec, cells)
         if clause:
             rows.append({**entry, "included": False, "clause": clause})

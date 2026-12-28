@@ -8,13 +8,13 @@ from datetime import date, datetime
 import math
 import re
 
-from .store import digest
+from .store import coded, digest
 
 CONFLICT = "The locked protocol does not match the rest of the brief."
 LIMITS = ("deflated_sharpe", "probability_of_overfitting", "effective_trials", "mean_excess_change")
 # What a register can lack. A person accepts a gap by its kind and size, with a reason.
 GAPS = ("unregistered_studies", "unplaced_studies", "missing_entries", "missing_runs", "unreadable_entries",
-        "looks_without_a_study", "looks_not_checked", "declared_without_a_count")
+        "looks_without_a_study", "looks_not_checked", "declared_without_a_count", "searches_not_counted")
 
 
 def _text(value):
@@ -105,16 +105,16 @@ OPTIONAL = {
 def validate(value):
     """Refuse a field that is unknown, left out or malformed, naming it. ``null`` states that nothing was decided."""
     if not isinstance(value, dict):
-        raise ValueError("Supply the protocol as an object.")
+        raise coded("protocol_invalid", "Supply the protocol as an object.")
     if unknown := sorted(set(value) - {*FIELDS, *OPTIONAL}):
-        raise ValueError(f"Unknown protocol field: {', '.join(unknown)}. Use {', '.join((*FIELDS, *OPTIONAL))}.")
+        raise coded("protocol_invalid", f"Unknown protocol field: {', '.join(unknown)}. Use {', '.join((*FIELDS, *OPTIONAL))}.")
     if missing := [name for name in FIELDS if name not in value]:
-        raise ValueError(f"The protocol does not state: {', '.join(missing)}. Give each one, or null if it is not decided. "
-                         "An undecided field leads to HOLD.")
+        raise coded("protocol_invalid", f"The protocol does not state: {', '.join(missing)}. Give each one, or null if it is not decided. "
+                                        "An undecided field leads to HOLD.")
     for name, item in value.items():
         check, form = {**FIELDS, **OPTIONAL}[name]
         if item is not None and not check(item):
-            raise ValueError(f"The protocol field {name} takes {form}.")
+            raise coded("protocol_invalid", f"The protocol field {name} takes {form}.")
 
 
 def undecided(protocol):

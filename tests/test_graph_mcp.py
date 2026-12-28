@@ -27,8 +27,10 @@ CHANGES = {"jarvis_suggest_memory", "jarvis_link_records", "jarvis_decide_memory
 VIEW = "ui://jarvis/graph-view.html"
 # (tools, SHA-256 of their definitions, SHA-256 of the instructions) before the memory tools existed.
 RESEARCH_BEFORE = (5, "fbfc53ccd2740dc6c2dfa949f566964621ce1ed1ebb4b3edaa1f2f22dd027349", "3271f69f093066f7b47b629bf7a8ea11289daba25d46ad88195d4ed234d2ee5f")
-# The definitions of the full list changed once since: M4 added a sentence to jarvis_create_profile and to jarvis_research_report. tests/test_m3_acceptance.py compares the rest.
-FULL_BEFORE = (50, "b1e3d587691d1c9110e88a3d994c80bdb2145f0164609fe4194f9ecd1bbb7530", "4d712d700e318cbce3b56fa518d46fca109eb8a9c9e3feafa02bdf8d0c634db7")
+# The full list without the memory tools. 0.8.1 changed it: nine tools between the two decisions, the evidence plan in the brief, the recipe in parts, packets as a file, the example of a whole study, studies
+# in research jobs, the warnings that a person accepts, and what a log entry and a cost basis have to say. The list for research only stayed as it was.
+FULL_BEFORE = (59, "bad5b1f05364b71466a536d287b105706519f68fff2396d2cbe8db80a69e6903",
+               "f70e4bdd2124271b7ace0417df2e51e6742d45d7ca98e873eaf1f99300a7cc0e")
 
 
 class Memory(unittest.TestCase):
@@ -77,7 +79,7 @@ class Memory(unittest.TestCase):
                 self.assertNotIn(VIEW, [str(one.uri) for one in (await without.list_resources()).resources])
                 self.assertTrue((await without.call_tool("jarvis_graph_search", {})).is_error)
                 tools = {tool.name: tool for tool in (await claude.list_tools()).tools}
-                self.assertEqual(len(tools), 63)
+                self.assertEqual(len(tools), 72)
                 for name in READS | CHANGES:
                     hints = tools[name].annotations
                     self.assertEqual((hints.read_only_hint, bool(hints.destructive_hint)), (name in READS, name == "jarvis_forget_memory"), name)

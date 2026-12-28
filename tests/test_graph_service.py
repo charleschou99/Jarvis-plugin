@@ -20,7 +20,10 @@ for name in [name for name in os.environ if name.startswith("JARVIS_")]:
     del os.environ[name]
 
 from graph import query, service  # noqa: E402
+from kit import profiles  # noqa: E402
 from tests import graph_fixture  # noqa: E402
+sys.path.append(str(ROOT / "behavior_tests"))  # Last: both folders have a test_hermetic.py.
+from search_support import SearchCase, panel, with_holdout  # noqa: E402
 
 RUN = "{:032x}".format
 
@@ -268,6 +271,14 @@ class Room(unittest.TestCase):
                            ("far", lambda: query.expand(graph, [start], depth=3, limit=limit)[0]), ("both", lambda: query.expand(graph, [start, end], depth=2, limit=limit)[0])):
             yield name, call()
 
+    def test_a_contradiction_stays_open_while_one_of_its_ideas_is_worked_on(self):
+        studies = ["study:" + RUN(1), "study:" + RUN(2)]
+        for states, left in ((("paused", "current"), True), (("current", "paused"), True), (("paused", "paused"), False)):
+            graph = query.Graph(research([node(idea, state=state) for idea, state in zip(("idea:a", "idea:b"), states)] + [node(name) for name in studies],
+                                         [edge("idea:a", studies[0], "tested_by"), edge("idea:b", studies[1], "tested_by"), edge(*studies, "contradicts", "computed")]))
+            with self.subTest(states):
+                self.assertEqual("open_contradiction" in [gap["kind"] for gap in query.gaps(graph)[0]], left)
+
     def test_opinions_never_push_out_what_must_not_be_missed(self):
         for seed in range(400):
             rng = random.Random(seed)
@@ -459,6 +470,9 @@ class Gaps(unittest.TestCase):
                                  "job_without_candidate": {"job:" + RUN(1)}, "open_contradiction": {study[0]}, "open_question": {"memory:" + RUN(1)}, "suggestion_waiting": {"memory:" + RUN(2), "memory:" + RUN(3)}})
         self.assertEqual(total, len(found))
         self.assertNotRegex(json.dumps(found).lower(), "open (a|the) holdout|jarvis_run_study")
+        waiting, = [gap for gap in query.gaps(graph, {"job:" + RUN(2): "report_needed"})[0] if gap["ids"] == ["job:" + RUN(2)]]
+        self.assertEqual((waiting["kind"], waiting["tool"]), ("search_to_report", {"name": "jarvis_research_report", "arguments": {"job_id": RUN(2)}}))
+        self.assertIn("Only the report compares it with the later periods.", waiting["text"])
         some, *_ = query.gaps(graph, {}, limit=5)
         self.assertEqual(len({gap["kind"] for gap in some}), 5)
 
@@ -913,6 +927,59 @@ class Fixtures(unittest.TestCase):
                 changing = r"[0-9a-f]{64}|[0-9a-f]{32}|\d{4}-\d\d-\d\dT[0-9:.+]+"
                 return {path.name: sorted(line.rstrip(",") for line in re.sub(changing, "*", path.read_text(encoding="utf-8")).splitlines()) for path in Path(folder).glob("*.json")}
             self.assertEqual(plain(made), plain(ROOT / "docs" / "graph-contract"))
+
+
+class Searches(SearchCase):
+    """Searches on registered datasets are judged by the rule of their reports, as far as that goes without the later periods."""
+
+    def judged(self, *jobs):
+        """What the graph says about these jobs, and the tries it counted for each."""
+        from lab import report
+        counted, conclude = {}, report.conclude
+
+        def noted(experiments, tries, *rest):
+            counted[experiments[0]["evidence_id"].partition("/")[0]] = tries
+            return conclude(experiments, tries, *rest)
+        with patch.object(report, "conclude", noted), patch("lab.panel.Study.later", side_effect=AssertionError("the graph calculated the later periods")):
+            found = service._judged(self.state)
+        return [found[f"job:{job}"] for job in jobs], [counted[job] for job in jobs]
+
+    def ended(self, name, rows, through=None, formulas=("$close",)):
+        self.register(name, rows, through)
+        job = self.start(name, attempts=len(formulas))
+        for formula in formulas:
+            self.propose(job, formula)
+        return job
+
+    def test_only_the_report_decides_about_a_search_that_has_a_passing_experiment(self):
+        good, bad, late = self.ended("good", panel(effect=0.02)), self.ended("bad", panel(seed=5)), self.ended("late", panel(seed=7, effect=0.012, late_effect=-0.012))
+        self.assertEqual(self.judged(good, bad, late)[0], ["report_needed", "no_candidate", "report_needed"])
+        self.assertEqual([self.report(job)["conclusion"]["outcome"] for job in (good, bad, late)], ["worth_review", "no_candidate", "no_candidate"])
+        found = service.gaps(self.state)
+        self.assertIsNone(found["error"])
+        self.assertEqual({gap["ids"][0]: gap["kind"] for gap in found["gaps"] if gap["ids"][0].startswith("job:")},
+                         {f"job:{good}": "search_to_report", f"job:{late}": "search_to_report", f"job:{bad}": "job_without_candidate"})
+
+    def test_a_search_that_an_idea_took_up_waits_for_nobody(self):
+        job, other = self.ended("good", panel(effect=0.02)), self.ended("late", panel(seed=7, effect=0.012, late_effect=-0.012))
+        plan = {"study_type": "portfolio", "claim": "estimate", "expected_effect": "0.40", "effect_basis": "The later periods.", "variability": "2.5", "variability_basis": "The later periods.",
+                "expected_observations": 40, "earlier_looks": [], "attempts_elsewhere": {"count": 0, "note": "None."}, "search": {"job_id": job, "attempt": 1}}
+        self.assertEqual(self.judged(job, other)[0], ["report_needed", "report_needed"])
+        profiles.create_profile(self.state, "equity-events", {"question": "Does the score pay?", "hypothesis": "It does.", "universe": "Listed shares", "market": ["equities"], "evidence_plan": plan}, "idea-1")
+        self.assertEqual(self.judged(job, other)[0], ["not_finished", "report_needed"])
+        self.assertEqual([gap["ids"] for gap in service.gaps(self.state)["gaps"] if gap["kind"] == "search_to_report"], [[f"job:{other}"]])
+
+    def test_an_open_search_is_not_judged(self):
+        self.register("good", panel(effect=0.02))
+        job = self.start("good", attempts=3)
+        self.propose(job, "$close")
+        self.assertEqual(self.judged(job)[0], ["not_finished"])
+
+    def test_tries_on_a_copy_of_the_data_count_as_in_the_report(self):
+        rows, through = with_holdout(panel(effect=0.02))
+        jobs = [self.ended("first", rows, through, ("$close", "$volume")), self.ended("copy", rows[::-1], through), self.ended("other", panel(seed=9))]
+        self.assertEqual(self.judged(*jobs)[1], [3, 3, 1])
+        self.assertEqual([self.report(job)["tries"]["counted"] for job in jobs], [3, 3, 1])
 
 
 if __name__ == "__main__":

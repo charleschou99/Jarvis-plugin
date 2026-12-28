@@ -25,6 +25,7 @@ from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "behavior_tests")]
+from tests.graph_fixture import as_08_recorded  # noqa: E402
 from tests.lab_fixture import HOSTILE, Stub  # noqa: E402
 
 M1, M2 = ROOT.with_name("plugin-m1"), ROOT.with_name("plugin-m2")
@@ -75,6 +76,10 @@ def files(folder, skip=lambda path: False):
 def research_files(state):
     """Everything outside the folder with personal memory."""
     return files(state, lambda path: "personal" in path.relative_to(state).parts or path.name.startswith("graph-index.sqlite3"))
+
+
+# The two hidden numbers. "10:42:23.114148" is a time of day and no leak.
+NO_LEAK = r"(?<!\d\d:\d\d:)(?:23\.11|43\.21)"
 
 
 class Chat:
@@ -279,9 +284,9 @@ class Case(unittest.TestCase):
         return answer
 
     def data(self, name, word, training, holdout="22", content=None, evidence="synthetic", **changes):
-        """Register one file. ``training`` is the start of each training value, so 21. gives a mean above the threshold of 0.1 and 18. one below zero."""
+        """Register one file. ``training`` is the start of each training value, so 21. gives a mean above the threshold of 0.1 and 18. one below zero. A ``holdout`` that ends with a point gets different numbers too."""
         from holdout_fixtures import Panel, known
-        rows_of = known(word, iv_after=lambda number, day: f"{training}{number}" if day < "2025-02" else holdout, **changes)
+        rows_of = known(word, iv_after=lambda number, day: f"{training}{number}" if day < "2025-02" else f"{holdout}{number}" if holdout.endswith(".") else holdout, **changes)
         made = Panel(name, rows_of, evidence=evidence, content=content and content(rows_of))
         self.registry.parent.mkdir(exist_ok=True)
         entries = json.loads(self.registry.read_text(encoding="utf-8")) if self.registry.exists() else {}
@@ -295,12 +300,12 @@ class Case(unittest.TestCase):
         with patch.dict(os.environ, {**self.settings(), **shared}, clear=True):
             yield Desk(self.state)
 
-    def conclude(self, run_id, conclusion, rationale="Recorded.", operation=None):
+    def conclude(self, run_id, conclusion, rationale="Recorded.", operation=None, revisit="New data."):
         from kit import interpretations, outcomes
-        with self.desk():
+        with self.desk(), as_08_recorded():
             found, = outcomes.findings(self.state, run_id=run_id)
             interpretations.record(self.state, operation_id=operation or f"conclusion-{run_id}", run_id=run_id, conclusion=conclusion, evidence_sha256=found["evidence_sha256"],
-                                   rationale=rationale, revisit="New data.")
+                                   rationale=rationale, revisit=revisit)
 
     def research(self, jobs=True, hostile=False, opposed=False):
         """Ideas: first (two training and two holdout studies on alpha and alpha-two, whose numbers only differ), second (one training study on beta and a failed one),
@@ -316,7 +321,8 @@ class Case(unittest.TestCase):
         self.runs, self.jobs = {}, []
         with self.desk() as desk:
             typed = "2025-01-31"
-            order = desk.order("first", typed=typed)
+            # A claim to confirm needs a second calculation before the holdout, and the graph withholds a study that was given out for one.
+            order = desk.order("first", typed=typed, claim="estimate", tried=1)
             for name in ("alpha", "alpha-two", "beta", "broken", *(["gamma"] if opposed else [])):
                 desk.split(name)
             for name in ("alpha", "alpha-two"):
@@ -614,11 +620,11 @@ class Records(Case):
                 nodes = await ana.search(kinds=["study"])
                 self.assertEqual([nodes[name]["numbers"] for name in runs], [None, None])
                 found = [await ana.reads(name) for name in runs] + [await ana.around(*runs, depth=2)]
-                self.assertNotRegex(text_of(found), r"23\.11|43\.21")
+                self.assertNotRegex(text_of(found), NO_LEAK)
         asyncio.run(walk())
 
     def test_a_validated_conclusion_is_not_checked_by_the_graph(self):
-        self.data("solid", "GGG", "21.", "23.5", evidence=None)  # Made up, but not declared synthetic: only such data can validate.
+        self.data("solid", "GGG", "21.", "23.", evidence=None)  # Made up, but not declared synthetic: only such data can validate.
         with self.desk(JARVIS_EXPOSURE_FILE=str(self.state.parent / "shared.sqlite3")) as desk:
             order = desk.order("solid", typed="2025-01-31")
             desk.split("solid")
@@ -846,10 +852,13 @@ class Records(Case):
             async with self.chat() as ana:
                 holdouts = [self.study["alpha-holdout"], self.study["alpha-two-holdout"]]
                 later = {"alpha-two": "unsupported", "alpha-holdout": "unsupported", "alpha-two-holdout": "promising"}
+                words = {"rationale": "RATIONALE-CANARY: the mean was 7391.83, far too high.", "revisit": "REVISIT-CANARY: only above 5210.61."}
                 for name, verdict in later.items():  # All after the first holdout study of the idea.
+                    if verdict == "promising":  # A result on made-up data cannot be called that any more. An older record can say so.
+                        self.conclude(self.runs[name], verdict, **words)
+                        continue
                     finding, = (await ana.get("jarvis_recall", run_id=self.runs[name]))["findings"]
-                    await ana.get("jarvis_record_conclusion", operation_id="on-" + name, run_id=self.runs[name], evidence_sha256=finding["evidence_sha256"], conclusion=verdict,
-                                  rationale="RATIONALE-CANARY: the mean was 7391.83, far too high.", revisit="REVISIT-CANARY: only above 5210.61.")
+                    await ana.get("jarvis_record_conclusion", operation_id="on-" + name, run_id=self.runs[name], evidence_sha256=finding["evidence_sha256"], conclusion=verdict, **words)
                 nodes = await ana.search(kinds=["conclusion"])
                 hidden = [nodes[await ana.conclusion(self.study[name])] for name in later]
                 for new, verdict in zip(hidden, later.values()):
@@ -907,7 +916,7 @@ class Truth(Case):
             self.data("same", "BBB", "21.")
             self.data("later", "CCC", "21.")
             with self.desk() as desk:
-                order, second = desk.order("held", typed="2025-01-31"), desk.order("free", typed="2025-01-31")
+                order, second = desk.order("held", typed="2025-01-31", claim="estimate", tried=1), desk.order("free", typed="2025-01-31")
                 for name in ("own", "same", "later"):
                     desk.split(name)
                 runs = {"own": desk.study(order, "own")["run_id"], "same": desk.study(second, "same")["run_id"]}
@@ -959,7 +968,7 @@ class Truth(Case):
                 found, nodes = await shown()
                 self.assertEqual(found, {"others", "other-settings"})
                 self.assertIn("compar", nodes[runs["veiled"]]["text"] + (nodes[runs["veiled"]]["why_not"] or ""))
-                self.assertNotRegex(text_of([await ana.reads(run) for run in runs.values()]), r"23\.11|43\.21")
+                self.assertNotRegex(text_of([await ana.reads(run) for run in runs.values()]), NO_LEAK)
                 answer(right=True)
                 self.assertEqual((await shown())[0], {"others", "other-settings"})  # A comparison releases nothing.
         asyncio.run(walk())
@@ -1609,8 +1618,32 @@ class Archive(Case):
         asyncio.run(walk())
 
 
+# What 0.8.1 added on purpose, beside the graph: nine tools between the two decisions, and more to say or to pass in these twelve. Nothing was taken away.
+V09_TOOLS = {"jarvis_attach_log", "jarvis_blind_compare", "jarvis_blind_packet", "jarvis_blind_resolve", "jarvis_check_study", "jarvis_register_dataset", "jarvis_resolve_objection", "jarvis_review_packet", "jarvis_submit_objections"}
+V09_ARGUMENTS = {"jarvis_approve_brief": {"carries"}, "jarvis_create_profile": set(), "jarvis_frame_brief": set(), "jarvis_freeze_training": {"accepted_warnings", "person", "readiness_sha256"},
+                 "jarvis_get_example": {"whole_study"}, "jarvis_propose_experiment": set(), "jarvis_record_conclusion": set(), "jarvis_research_report": set(), "jarvis_review_recipe": {"first_character", "part"},
+                 "jarvis_run_study": {"accepted_warnings", "person", "readiness_sha256"}, "jarvis_split_dataset": {"entry_column"}, "jarvis_start_research": {"study"}}
+
+
 class Surface(Case):
     """10, and decision 10."""
+
+    def as_before_09(self, found, before):
+        """The tools without what 0.8.1 added. Every old argument is the same, and no old call needs a new one."""
+        tools = {name: dict(tool) for name, tool in found[0].items() if name not in V09_TOOLS}
+        for name, added in V09_ARGUMENTS.items():
+            schema, old = tools[name]["inputSchema"], before[0][name]["inputSchema"]
+            self.assertEqual(set(schema.get("properties", {})) - set(old.get("properties", {})), added, name)
+            self.assertEqual(schema.get("required", []), old.get("required", []), name)
+            same = {key: value for key, value in schema.get("properties", {}).items() if key not in added}
+            expected = dict(old.get("properties", {}))
+            if name == "jarvis_run_study":  # It also takes later data.
+                self.assertIn("confirmation", json.dumps(same.pop("partition")))
+                expected.pop("partition")
+            self.assertEqual(same, expected, name)
+            self.assertTrue(tools[name]["description"])
+            tools[name] = {**tools[name], "inputSchema": old, "description": before[0][name]["description"]}
+        return tools, found[1]
 
     async def definitions(self, root, **more):
         async with self.chat(root=root, **more) as found:
@@ -1626,6 +1659,8 @@ class Surface(Case):
             self.assertEqual(set(research[0]), RESEARCH)
             self.assertEqual(on_research, research)
             self.assertEqual(off_research, research)
+            self.assertEqual(set(off[0]) - set(before[0]), V09_TOOLS)
+            off, on = self.as_before_09(off, before), self.as_before_09(on, before)
             for found in (off, before, on):  # These two say more since M4, because models learned it only through an error. Everything else about them stays.
                 for name in ("jarvis_create_profile", "jarvis_research_report"):
                     self.assertTrue(found[0][name].pop("description"))

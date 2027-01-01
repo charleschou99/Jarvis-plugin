@@ -1,9 +1,5 @@
-"""Run the full behavior suite as an ordinary Windows user.
-
-Invoke with the workflow's uv Python from the plugin checkout. On an elevated
-runner, request the Basic User level documented by runas /showtrustlevels.
-runas reports launch status only, so the worker relays output and exit status.
-"""
+"""Run the behavior suite as the same Windows user with reduced rights."""
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -11,13 +7,12 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
-import traceback
 
 SCRIPT = Path(__file__).resolve()
 PLUGIN = SCRIPT.parents[2]
-COMMAND = [sys.executable, "-B", "release/checks.py", "suite", "behavior_tests",
-           "--output", "../reports/behavior.json"]
+REPORT = PLUGIN.parent / "reports" / "behavior.json"
+COMMAND = [sys.executable, "-B", "-u", "release/checks.py", "suite", "behavior_tests",
+           "--output", str(REPORT)]
 START_SECONDS = 60
 SUITE_SECONDS = 150 * 60
 RUN_KEYS = ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
@@ -34,97 +29,109 @@ def account():
     return user, enabled
 
 
-def suite(log=None, pulse=None):
-    deadline = time.monotonic() + SUITE_SECONDS
-    with subprocess.Popen(COMMAND, cwd=PLUGIN, stdout=log, stderr=subprocess.STDOUT if log else None) as process:
+def run_id():
+    run = [os.environ[key] for key in RUN_KEYS if key in os.environ]
+    if not run and os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    if len(run) != 2 or not all(re.fullmatch("[1-9][0-9]*", value) for value in run):
+        raise SystemExit("Expected numeric GitHub run ID and attempt.")
+    return "/".join(run)
+
+
+def worker(expected_user, run, preflight):
+    user, enabled = account()
+    if user != expected_user or enabled:
+        raise RuntimeError("Expected the same user without administrator or backup operator rights.")
+    if run_id() != run:
+        raise RuntimeError("Windows worker belongs to another run or attempt.")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=PLUGIN, text=True).strip()
+    if not head or head != os.environ.get("GITHUB_SHA", head):
+        raise RuntimeError("Wrong candidate commit in Windows worker.")
+    with tempfile.TemporaryFile(dir=REPORT.parent) as probe:
+        probe.write(b"test")
+    print(f"Standard user verified for {head}, run {run}, Python {sys.executable}", flush=True)
+    return 0 if preflight else subprocess.run(COMMAND, cwd=PLUGIN).returncode
+
+
+def launch(user, run, preflight):
+    import msvcrt
+    import win32api
+    import win32con
+    import win32event
+    import win32job
+    import win32process
+    import win32security
+    from kit import custody
+
+    mode = "preflight" if preflight else "suite"
+    command = subprocess.list2cmdline([sys.executable, "-B", "-u", "-X", "utf8", str(SCRIPT),
+                                       "--worker", user, run or "-", mode])
+    parent = win32api.GetCurrentProcess()
+    with ExitStack() as handles:
+        def keep(handle):
+            handles.callback(handle.Close)
+            return handle
+
+        # The only source is this process. No logon or privilege adjustment.
+        access = win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE | win32con.TOKEN_ASSIGN_PRIMARY
+        current = keep(win32security.OpenProcessToken(parent, access))
+        disable = [(win32security.ConvertStringSidToSid(sid), 0) for sid in custody.ALL_FILES]
+        reduced = keep(win32security.CreateRestrictedToken(
+            current, win32security.DISABLE_MAX_PRIVILEGE, disable, None, None))
+
+        # Keep the worker and all descendants in a job before running any worker code.
+        job = keep(win32job.CreateJobObject(None, ""))
+        info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
+
+        def redirect(stream):
+            handle = msvcrt.get_osfhandle(stream.fileno())
+            return keep(win32api.DuplicateHandle(parent, handle, parent, 0, True, win32con.DUPLICATE_SAME_ACCESS))
+
+        startup = win32process.STARTUPINFO()
+        startup.dwFlags = win32con.STARTF_USESTDHANDLES
+        startup.hStdInput = redirect(handles.enter_context(open(os.devnull, "rb")))
+        startup.hStdOutput = redirect(sys.stdout)
+        startup.hStdError = redirect(sys.stderr)
+        flags = win32process.CREATE_SUSPENDED | win32process.CREATE_NO_WINDOW
+        process, thread, pid, _ = win32process.CreateProcessAsUser(
+            reduced, sys.executable, command, None, None, True, flags, None, str(PLUGIN), startup)
+        keep(process)
+        keep(thread)
         try:
-            while True:
-                if pulse is not None:
-                    pulse.touch()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("Windows behavior suite exceeded its time limit.")
-                try:
-                    return process.wait(timeout=min(10, remaining))
-                except subprocess.TimeoutExpired:
-                    pass
+            win32job.AssignProcessToJobObject(job, process)
         except BaseException:
-            process.kill()
+            win32process.TerminateProcess(process, 1)
             raise
-
-
-def worker(folder, expected_user):
-    code = 1
-    with (folder / "output").open("ab", buffering=0) as log:
-        try:
-            user, enabled = account()
-            if user != expected_user or enabled:
-                raise RuntimeError("Expected the same user without administrator or backup operator rights.")
-            code = suite(log, folder / "running")
-        except Exception:
-            log.write(traceback.format_exc().encode("utf-8"))
-    pending = folder / "pending"
-    pending.write_text(str(code), encoding="ascii")
-    pending.rename(folder / "status")
-    return code
-
-
-def launch(folder, user, run):
-    # Keep the interpreter selected by uv. Pass one quoted command to runas,
-    # without a shell, passwords, profile edits or an elevated fallback.
-    runas = Path(os.environ["SystemRoot"]) / "System32" / "runas.exe"
-    command = subprocess.list2cmdline([sys.executable, "-B", "-X", "utf8", str(SCRIPT),
-                                       "--worker", str(folder), user, *run])
-    output, pulse, status = (folder / name for name in ("output", "running", "status"))
-    output.touch()
-    subprocess.run([str(runas), "/trustlevel:0x20000", command], cwd=PLUGIN,
-                   stdin=subprocess.DEVNULL, check=True, timeout=START_SECONDS)
-    start = time.monotonic()
-    heartbeat, last_seen = None, start
-    with output.open("rb") as log:
-        while True:
-            finished = status.is_file()
-            if data := log.read():
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
-            if finished:
-                return int(status.read_text(encoding="ascii"))
-            now = time.monotonic()
-            if pulse.is_file() and (stamp := pulse.stat().st_mtime_ns) != heartbeat:
-                heartbeat, last_seen = stamp, now
-            if now - last_seen > START_SECONDS:
-                raise TimeoutError("The standard-user worker failed to start or stopped responding.")
-            if now - start > SUITE_SECONDS + 2 * START_SECONDS:
-                raise TimeoutError("No final status from the standard-user worker.")
-            time.sleep(0.5)
+        print(f"Starting Windows {mode} worker {pid}", flush=True)
+        win32process.ResumeThread(thread)
+        seconds = START_SECONDS if preflight else SUITE_SECONDS
+        if win32event.WaitForSingleObject(process, seconds * 1000) != win32event.WAIT_OBJECT_0:
+            raise TimeoutError(f"Windows {mode} worker {pid} exceeded {seconds} seconds.")
+        code = win32process.GetExitCodeProcess(process)
+        print(f"Windows {mode} worker {pid} exited with {code}", flush=True)
+        return code
 
 
 def main():
     if os.name != "nt":
         raise SystemExit("This launcher is for Windows only.")
-    child = len(sys.argv) in (4, 6) and sys.argv[1] == "--worker"
-    if not child and len(sys.argv) != 1:
-        raise SystemExit("Usage: python -B release/hosted/windows_suite.py")
-    run = sys.argv[4:] if child else [os.environ[key] for key in RUN_KEYS if key in os.environ]
-    if run or os.environ.get("GITHUB_ACTIONS") == "true":
-        if len(run) != 2 or not all(re.fullmatch("[1-9][0-9]*", value) for value in run):
-            raise SystemExit("Expected numeric GitHub run ID and attempt.")
-        os.environ.update(zip(RUN_KEYS, run))
+    if len(sys.argv) == 5 and sys.argv[1] == "--worker" and sys.argv[4] in ("preflight", "suite"):
+        return worker(sys.argv[2], None if sys.argv[3] == "-" else sys.argv[3], sys.argv[4] == "preflight")
+    if sys.argv[1:] not in ([], ["--preflight"]):
+        raise SystemExit("Usage: python -B release/hosted/windows_suite.py [--preflight]")
     os.environ.update(PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
     os.environ["PATH"] = str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", os.defpath)
-    if child:
-        return worker(Path(sys.argv[2]), sys.argv[3])
-    user, enabled = account()
-    if not enabled:
-        code = suite()
-    elif "S-1-5-32-544" not in enabled:
-        raise SystemExit("Run without backup operator rights.")
-    else:
-        with tempfile.TemporaryDirectory(prefix="jarvis-windows-") as folder:
-            code = launch(Path(folder), user, run)
-    if code == 0 and run:
-        report = json.loads((PLUGIN / COMMAND[-1]).read_text(encoding="utf-8"))
-        if report["made_from"]["run"] != "/".join(run):
+    run = run_id()
+    preflight = bool(sys.argv[1:])
+    if os.path.lexists(REPORT):
+        raise SystemExit("Expected a fresh Windows behavior report.")
+    user, _ = account()
+    code = launch(user, run, preflight)
+    if code == 0 and not preflight:
+        report = json.loads(REPORT.read_text(encoding="utf-8"))
+        if report["made_from"]["run"] != run:
             raise SystemExit("Windows behavior report belongs to another run or attempt.")
     return code
 

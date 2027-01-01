@@ -90,6 +90,8 @@ def launch(user, run, preflight):
             return keep(win32api.DuplicateHandle(parent, handle, parent, 0, True, win32con.DUPLICATE_SAME_ACCESS))
 
         startup = win32process.STARTUPINFO()
+        # Let Windows choose the logon context's desktop instead of inheriting the runner's.
+        startup.lpDesktop = ""
         startup.dwFlags = win32con.STARTF_USESTDHANDLES
         startup.hStdInput = redirect(handles.enter_context(open(os.devnull, "rb")))
         startup.hStdOutput = redirect(sys.stdout)

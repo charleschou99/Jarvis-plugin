@@ -21,7 +21,7 @@ class _StandardLibrary:
         for name in sys.path:
             if not isinstance(name, str):
                 continue
-            absolute = os.path.normcase(os.path.abspath(name or "."))
+            absolute = os.path.normcase(os.path.realpath(name or "."))
             if absolute != cls._root and not (os.path.dirname(absolute) == cls._root and
                     os.path.basename(absolute) in ("lab", "kit", "graph", "daily", "recipes")):
                 search.append(name)

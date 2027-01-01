@@ -69,20 +69,28 @@ class Installed(unittest.TestCase):
 class Digest(Installed):
     def test_standard_library_imports_ignore_private_neighbours(self):
         """An optional local file cannot stand for a standard distribution in either import order."""
-        for module, before in (("csv", True), ("statistics", False)):
-            with self.subTest(module=module):
+        # A runner's short TEMP path and its long name can refer to the same installation.
+        alias = self.temporary / "alias"
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(self.copy), str(alias))
+        else:
+            alias.symlink_to(self.copy, target_is_directory=True)
+        for module, before, paths in (("csv", True, ()), ("statistics", False, ()),
+                                      ("csv", True, (alias,)), ("statistics", False, (alias,))):
+            with self.subTest(module=module, paths=paths):
                 other = self.copy / (module + ".py")
                 example = "raise RuntimeError('A library was taken from the study folder')\n"
                 try:
                     if before:
                         other.write_text(example, encoding="utf-8")
-                    start = ("import sys\nfrom kit import runtime\n"
+                    start = ("import sys\nsys.path[:0] = sys.argv[1:]\nfrom kit import runtime\n"
                              f"open({other.name!r},'w').write({example!r})\n"
                              f"import {module}\nprint({module}.__file__)")
-                    result = self.program(start)
+                    result = self.program(start, None, *paths)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertTrue(result.stdout.strip())
-                    self.assertFalse(Path(result.stdout.strip()).is_relative_to(self.copy))
+                    self.assertFalse(Path(result.stdout.strip()).resolve().is_relative_to(self.copy.resolve()))
                 finally:
                     other.unlink(missing_ok=True)
         self.assertEqual(runtime.measure(self.copy), runtime.LOADED)

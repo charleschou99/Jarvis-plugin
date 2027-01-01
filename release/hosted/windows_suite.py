@@ -53,50 +53,7 @@ def worker(expected_user, run, preflight):
     return 0 if preflight else subprocess.run(COMMAND, cwd=PLUGIN).returncode
 
 
-def private_desktop(user, handles):
-    """Keep a new, noninteractive station and desktop alive until the job closes."""
-    import pywintypes
-    import uuid
-    import win32api
-    import win32con
-    import win32security
-    import win32service
-
-    sid = win32security.ConvertStringSidToSid(user)
-    acl = win32security.ACL()
-    acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, sid)
-    attrs = pywintypes.SECURITY_ATTRIBUTES()
-    attrs.bInheritHandle = False
-    descriptor = attrs.SECURITY_DESCRIPTOR
-    descriptor.SetSecurityDescriptorOwner(sid, False)
-    descriptor.SetSecurityDescriptorDacl(True, acl, False)
-    protected = win32security.SE_DACL_PROTECTED
-    descriptor.SetSecurityDescriptorControl(protected, protected)
-
-    station_name = "Jarvis-" + uuid.uuid4().hex
-    desktop_name = "Tests-" + uuid.uuid4().hex
-    # Get* returns borrowed handles. Detach them and the explicitly closed handles
-    # so pywin32 never closes the original objects or closes a handle twice.
-    with ExitStack() as restore:
-        original = win32service.GetProcessWindowStation()
-        restore.callback(original.Detach)
-        thread = win32service.GetThreadDesktop(win32api.GetCurrentThreadId())
-        restore.callback(thread.Detach)
-        create_only = 1  # CWF_CREATE_ONLY in WinUser.h
-        station = win32service.CreateWindowStation(station_name, create_only, win32con.WINSTA_CREATEDESKTOP, attrs)
-        handles.callback(station.Detach)
-        handles.callback(station.CloseWindowStation)
-        # Only this launcher selects the new station, just while creating the desktop.
-        restore.callback(thread.SetThreadDesktop)
-        restore.callback(original.SetProcessWindowStation)
-        station.SetProcessWindowStation()
-        desktop = win32service.CreateDesktop(desktop_name, 0, win32con.DESKTOP_CREATEWINDOW, attrs)
-        handles.callback(desktop.Detach)
-        handles.callback(desktop.CloseDesktop)
-    return station_name + "\\" + desktop_name
-
-
-def launch(user, run, preflight, enabled):
+def launch(user, run, preflight):
     import msvcrt
     import win32api
     import win32con
@@ -116,17 +73,26 @@ def launch(user, run, preflight, enabled):
             return handle
 
         # The only source is this process. No logon or privilege adjustment.
-        access = win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE | win32con.TOKEN_ASSIGN_PRIMARY
+        access = win32con.TOKEN_QUERY | win32con.TOKEN_DUPLICATE
         current = keep(win32security.OpenProcessToken(parent, access))
         disable = [(win32security.ConvertStringSidToSid(sid), 0) for sid in custody.ALL_FILES]
-        reduced = keep(win32security.CreateRestrictedToken(
+        restricted = keep(win32security.CreateRestrictedToken(
             current, win32security.DISABLE_MAX_PRIVILEGE, disable, None, None))
 
-        desktop_name = ""
-        if (os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-                and "S-1-5-32-544" in enabled):
-            desktop_name = private_desktop(user, handles)
-            print("Using a private noninteractive Windows desktop.", flush=True)
+        # Only the new, reduced copy can have its creation defaults changed. The
+        # worker must be able to open its own objects without Administrators.
+        reduced = keep(win32security.DuplicateTokenEx(
+            restricted, win32security.SecurityIdentification,
+            access | win32con.TOKEN_ASSIGN_PRIMARY | win32con.TOKEN_ADJUST_DEFAULT,
+            win32security.TokenPrimary, None))
+        owner = win32security.GetTokenInformation(current, win32security.TokenUser)[0]
+        if win32security.GetTokenInformation(reduced, win32security.TokenUser)[0] != owner:
+            raise RuntimeError("Windows worker must retain the current account.")
+        acl = win32security.ACL()
+        acl.AddAccessAllowedAce(win32security.ACL_REVISION, win32con.GENERIC_ALL, owner)
+        win32security.SetTokenInformation(reduced, win32security.TokenDefaultDacl, acl)
+        if win32security.GetTokenInformation(reduced, win32security.TokenOwner) != owner:
+            win32security.SetTokenInformation(reduced, win32security.TokenOwner, owner)
 
         # Keep the worker and all descendants in a job before running any worker code.
         job = keep(win32job.CreateJobObject(None, ""))
@@ -139,7 +105,8 @@ def launch(user, run, preflight, enabled):
             return keep(win32api.DuplicateHandle(parent, handle, parent, 0, True, win32con.DUPLICATE_SAME_ACCESS))
 
         startup = win32process.STARTUPINFO()
-        startup.lpDesktop = desktop_name
+        # Let Windows choose the logon context's desktop instead of inheriting the runner's.
+        startup.lpDesktop = ""
         startup.dwFlags = win32con.STARTF_USESTDHANDLES
         startup.hStdInput = redirect(handles.enter_context(open(os.devnull, "rb")))
         startup.hStdOutput = redirect(sys.stdout)
@@ -177,8 +144,8 @@ def main():
     preflight = bool(sys.argv[1:])
     if os.path.lexists(REPORT):
         raise SystemExit("Expected a fresh Windows behavior report.")
-    user, enabled = account()
-    code = launch(user, run, preflight, enabled)
+    user, _ = account()
+    code = launch(user, run, preflight)
     if code == 0 and not preflight:
         report = json.loads(REPORT.read_text(encoding="utf-8"))
         if report["made_from"]["run"] != run:

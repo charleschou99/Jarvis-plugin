@@ -40,7 +40,7 @@ net user jarvis-custodian * /add
 
 ### Step 2. Create the folders and permissions
 
-Stay in the administrator window. The commands use the current account's Windows ID for Jarvis. If Jarvis runs as another user, replace the first line with `$me = "DOMAIN\username"` for that user. Use a new folder because an existing owner can change its permissions. Run the whole block together and stop if any command fails.
+Stay in the administrator window. The commands use the current account's Windows ID for Jarvis. If Jarvis runs as another user, replace the first line with `$me = "DOMAIN\username"` for that user. Use a new folder because an existing owner can change its permissions. Run the whole block together. It sets permissions separately on each new folder and checks the saved rules. Stop if any command fails.
 
 ```powershell
 $me = "*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -48,26 +48,60 @@ $keeper = "$env:COMPUTERNAME\jarvis-custodian"
 $base = "C:\JarvisCustody"
 & {
     $ErrorActionPreference = "Stop"
-    function Set-JarvisFolderAccess($path) {
-        icacls.exe $path /reset
-        if ($LASTEXITCODE -ne 0) { throw "Could not reset permissions. Stop here." }
-        icacls.exe $path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" @args
-        if ($LASTEXITCODE -ne 0) { throw "Could not set permissions. Stop here." }
-        if (-not (Get-Acl -LiteralPath $path).AreAccessRulesProtected) { throw "Folder still inherits permissions. Stop here." }
+    function Get-JarvisSid($account) {
+        if ($account.StartsWith("*")) { return [Security.Principal.SecurityIdentifier]::new($account.Substring(1)) }
+        return ([Security.Principal.NTAccount]$account).Translate([Security.Principal.SecurityIdentifier])
+    }
+    function Grant-JarvisAccess($who, $rights, $inherit = "ObjectInherit,ContainerInherit", $scope = "None") {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($who, $rights, $inherit, $scope, "Allow"))
     }
 
+    $reader = Get-JarvisSid $me
+    $custodian = Get-JarvisSid $keeper
+    if ($reader -eq $custodian) { throw "Jarvis and the custodian need separate accounts." }
     if (Test-Path -LiteralPath $base) { throw "The custody folder already exists. Stop here." }
     New-Item -ItemType Directory -Path $base | Out-Null
     $folders = "program", "incoming", "vault", "inbox"
     foreach ($name in $folders) { New-Item -ItemType Directory -Path "$base\$name" | Out-Null }
 
-    Set-JarvisFolderAccess $base "${keeper}:(OI)(CI)RX" "${me}:RX"
-    Set-JarvisFolderAccess "$base\program" "${keeper}:(OI)(CI)RX"
-    Set-JarvisFolderAccess "$base\incoming" "${keeper}:(OI)(CI)M"
-    Set-JarvisFolderAccess "$base\vault" "${keeper}:(OI)(CI)F" "${me}:(OI)(CI)(RC,RA,S)"
-    Set-JarvisFolderAccess "$base\inbox" "${keeper}:(OI)(CI)M" "${me}:(OI)(CI)RX" "${me}:(WD)" "*S-1-3-0:(OI)(CI)(IO)F"
+    foreach ($name in @(".") + $folders) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        Grant-JarvisAccess (Get-JarvisSid "*S-1-5-32-544") FullControl
+        Grant-JarvisAccess (Get-JarvisSid "*S-1-5-18") FullControl
+        switch ($name) {
+            "." {
+                Grant-JarvisAccess $custodian ReadAndExecute
+                Grant-JarvisAccess $reader ReadAndExecute None
+            }
+            "program"  { Grant-JarvisAccess $custodian ReadAndExecute }
+            "incoming" { Grant-JarvisAccess $custodian Modify }
+            "vault" {
+                Grant-JarvisAccess $custodian FullControl
+                # Read the owner and attributes of each vault file, without reading the rows.
+                Grant-JarvisAccess $reader "ReadPermissions,ReadAttributes,Synchronize"
+            }
+            "inbox" {
+                Grant-JarvisAccess $custodian Modify
+                Grant-JarvisAccess $reader ReadAndExecute
+                Grant-JarvisAccess $reader CreateFiles None
+                Grant-JarvisAccess (Get-JarvisSid "*S-1-3-0") FullControl "ObjectInherit,ContainerInherit" InheritOnly
+            }
+        }
+        $path = Join-Path $base $name
+        $expected = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        Set-Acl -LiteralPath $path -AclObject $acl
+        $saved = Get-Acl -LiteralPath $path
+        $actual = $saved.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $fields = "IdentityReference", "FileSystemRights", "AccessControlType", "InheritanceFlags", "PropagationFlags", "IsInherited"
+        if (-not $saved.AreAccessRulesProtected -or (Compare-Object $expected $actual -Property $fields)) {
+            throw "The permissions on $path differ from the request. Stop here."
+        }
+    }
 }
 ```
+
+The vault grants only `ReadPermissions,ReadAttributes,Synchronize` to the usual account. These rights correspond to the Windows flags `(RC,RA,S)`.
 
 `(RC,RA,S)` lets your usual account see that a vault file is there and whose it is. It cannot read it. Without this Jarvis cannot show that the vault is closed, and says so. In the inbox your usual account can add files and change its own, and it can only read those of the custodian. Otherwise a program could rewrite the receipt or the record of a release, and Jarvis would again say "not technically enforced".
 

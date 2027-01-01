@@ -184,7 +184,9 @@ class Custodian(custodian.CustodyCase):
     def test_the_permissions_of_the_guide_close_the_vault_and_leave_the_inbox_usable(self):
         """custody.md: "`(RC,RA,S)` lets your usual account see that a vault file is there and whose it is. It cannot read it", and "In the inbox your usual account can add files and change its own"."""
         block = GUIDES["custody"].split("### Step 2.")[1].split("```powershell")[1].split("```")[0]
-        self.assertIn("(OI)(CI)(RC,RA,S)", block)
+        vault = block.split('"vault" {', 1)[1].split("}", 1)[0]
+        self.assertIn('Grant-JarvisAccess $reader "ReadPermissions,ReadAttributes,Synchronize"', vault)
+        self.assertIn('$inherit = "ObjectInherit,ContainerInherit"', block)
         if os.name != "nt":
             return
         base = self.root / "JarvisCustody"
@@ -209,9 +211,21 @@ $selected = if ($me.StartsWith("*")) { $me.Substring(1) } else {
 }
 if ($selected -eq $env:JARVIS_TEST_ACCOUNT) { [Console]::WriteLine("guide-account-matched") }
 '''
-        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                              env={**os.environ, "JARVIS_TEST_ACCOUNT": user}, capture_output=True, timeout=60)
-        self.assertEqual((done.returncode, bool(done.stderr.strip())), (0, False), "Custody guide Step 2 failed during setup")
+        # Report only numeric diagnostics. The PowerShell error text can contain account names or paths.
+        trap = r'''trap {
+    [Console]::WriteLine(('guide-error line={0} category={1} code={2}' -f
+        $_.InvocationInfo.ScriptLineNumber, [int]$_.CategoryInfo.Category, $_.Exception.HResult))
+    exit 1
+}
+'''
+        try:
+            done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", trap + script],
+                                  env={**os.environ, "JARVIS_TEST_ACCOUNT": user}, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise self.failureException("Custody guide Step 2 timed out") from None
+        failure = re.search(rb"guide-error line=[0-9]+ category=[0-9]+ code=-?[0-9]+", done.stdout)
+        self.assertEqual((done.returncode, bool(done.stderr.strip())), (0, False),
+                         failure[0].decode() if failure else "Custody guide Step 2 failed during setup")
         self.assertTrue(b"guide-account-matched" in done.stdout.splitlines(), "Step 2 selected a different account from the test process")
         elevated = any(groups.get(group, 0) & 4 for group in custody.ALL_FILES)
         with self.assertRaises(PermissionError, msg="Step 2 allowed file creation in the vault before the fixture grant "

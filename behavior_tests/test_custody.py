@@ -27,7 +27,8 @@ from kit.store import digest, encode  # noqa: E402
 FROZEN = {"training_run_id": "a" * 32, "order_id": "b" * 32, "training_partitions": {"observations": "c" * 64}, "training_output_sha256": "d" * 64,
           "design_sha256": "e" * 64}
 OTHER = {**FROZEN, "design_sha256": "f" * 64}
-SECRET = ("quagga", "7391", "2025-02-0")
+# Match the planted decimal even in prose, or a bare amount. A digest or timestamp can also contain the digits 7391.
+SECRET = r"quagga|7391\.\d|\b7391\b|2025-02-0"
 KEYS = None
 
 
@@ -98,7 +99,7 @@ class CustodyCase(unittest.TestCase):
             call(*args, **options)
         message = str(caught.exception)
         self.assertIn(text, message)
-        self.assertEqual([word for word in SECRET if word in message], [])
+        self.assertNotRegex(message, SECRET)
         return message
 
     def handed_out(self):
@@ -115,8 +116,8 @@ class Division(CustodyCase):
         self.assertEqual((receipt["training"]["row_count"], receipt["holdout"]["row_count"], receipt["holdout"]["session_count"]), (3, 3, 3))
         self.assertEqual(receipt["holdout"]["rows_sha256"], digest(rows[3:]))
         for path in self.inbox.iterdir():
-            self.assertEqual([word for word in SECRET if word in path.read_text(encoding="utf-8")], [], path.name)
-        self.assertEqual([word for word in SECRET if word in json.dumps(made)], [])
+            self.assertNotRegex(path.read_text(encoding="utf-8"), SECRET, path.name)
+        self.assertNotRegex(json.dumps(made), SECRET)
 
     def test_the_partition_is_the_one_that_jarvis_would_record(self):
         """The same hash as without custody, so every later check works on the same rows."""
@@ -538,7 +539,7 @@ class Status(CustodyCase):
         self.assertEqual((found["enforced"], found["stage"]), (enforced, stage), found)
         self.assertIn(text, found["statement"])
         self.assertEqual("not technically enforced" in found["statement"], not enforced)
-        self.assertEqual([word for word in SECRET if word in found["statement"]], [])
+        self.assertNotRegex(found["statement"], SECRET)
         return found
 
     @contextmanager

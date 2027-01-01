@@ -50,7 +50,15 @@ def worker(expected_user, run, preflight):
     with tempfile.TemporaryFile(dir=REPORT.parent) as probe:
         probe.write(b"test")
     print(f"Standard user verified for {head}, run {run}, Python {sys.executable}", flush=True)
-    return 0 if preflight else subprocess.run(COMMAND, cwd=PLUGIN).returncode
+    if preflight:
+        # Exercise the guide on temporary folders. The full run still has to pass this case.
+        import unittest
+        sys.path.insert(0, str(PLUGIN / "behavior_tests"))
+        case = "test_promises_c.Custodian.test_the_permissions_of_the_guide_close_the_vault_and_leave_the_inbox_usable"
+        suite = unittest.defaultTestLoader.loadTestsFromName(case)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if result.testsRun == 1 and result.wasSuccessful() and not result.skipped and not result.expectedFailures else 1
+    return subprocess.run(COMMAND, cwd=PLUGIN).returncode
 
 
 def launch(user, run, preflight):

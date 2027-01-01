@@ -40,17 +40,31 @@ net user jarvis-custodian * /add
 
 ### Step 2. Create the folders and permissions
 
-Stay in the same window. `$me` is the account that runs Jarvis. Correct it if this window belongs to another account. `C:\JarvisCustody` must not exist yet: whoever made a folder can change its permissions.
+Stay in the administrator window. The commands use the current account's Windows ID for Jarvis. If Jarvis runs as another user, replace the first line with `$me = "DOMAIN\username"` for that user. Use a new folder because an existing owner can change its permissions. Run the whole block together and stop if any command fails.
 
 ```powershell
-$me = "$env:COMPUTERNAME\$env:USERNAME"
+$me = "*" + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $keeper = "$env:COMPUTERNAME\jarvis-custodian"
 $base = "C:\JarvisCustody"
-"program", "incoming", "vault", "inbox" | ForEach-Object { New-Item -ItemType Directory -Force "$base\$_" | Out-Null }
-icacls $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "${keeper}:(OI)(CI)RX" "${me}:RX"
-icacls "$base\incoming" /grant "${keeper}:(OI)(CI)M"
-icacls "$base\vault" /grant "${keeper}:(OI)(CI)F" "${me}:(OI)(CI)(RC,RA,S)"
-icacls "$base\inbox" /grant "${keeper}:(OI)(CI)M" "${me}:(OI)(CI)RX" "${me}:(WD)" "*S-1-3-0:(OI)(CI)(IO)F"
+& {
+    $ErrorActionPreference = "Stop"
+    function Set-JarvisFolderAccess {
+        icacls.exe @args
+        if ($LASTEXITCODE -ne 0) { throw "Could not set permissions. Stop here." }
+    }
+
+    if (Test-Path -LiteralPath $base) { throw "The custody folder already exists. Stop here." }
+    New-Item -ItemType Directory -Path $base | Out-Null
+    $folders = "program", "incoming", "vault", "inbox"
+    foreach ($name in $folders) { New-Item -ItemType Directory -Path "$base\$name" | Out-Null }
+
+    Set-JarvisFolderAccess $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "${keeper}:(OI)(CI)RX" "${me}:RX"
+    # Start each empty folder with only the permissions inherited from the secured parent.
+    foreach ($name in $folders) { Set-JarvisFolderAccess "$base\$name" /reset }
+    Set-JarvisFolderAccess "$base\incoming" /grant "${keeper}:(OI)(CI)M"
+    Set-JarvisFolderAccess "$base\vault" /grant "${keeper}:(OI)(CI)F" "${me}:(OI)(CI)(RC,RA,S)"
+    Set-JarvisFolderAccess "$base\inbox" /grant "${keeper}:(OI)(CI)M" "${me}:(OI)(CI)RX" "${me}:(WD)" "*S-1-3-0:(OI)(CI)(IO)F"
+}
 ```
 
 `(RC,RA,S)` lets your usual account see that a vault file is there and whose it is. It cannot read it. Without this Jarvis cannot show that the vault is closed, and says so. In the inbox your usual account can add files and change its own, and it can only read those of the custodian. Otherwise a program could rewrite the receipt or the record of a release, and Jarvis would again say "not technically enforced".

@@ -190,26 +190,42 @@ class Custodian(custodian.CustodyCase):
         base = self.root / "JarvisCustody"
         held = base / "vault" / "holdout.csv"
         # The lines as they stand, on a temporary folder. A built-in account stands for the custodian, so that no account is made.
-        script = block.replace('"$env:COMPUTERNAME\\jarvis-custodian"', '"*S-1-5-20"').replace('"C:\\JarvisCustody"', f"'{base}'")
+        quoted_base = "'" + str(base).replace("'", "''") + "'"
+        script = block.replace('"$env:COMPUTERNAME\\jarvis-custodian"', '"*S-1-5-20"').replace('"C:\\JarvisCustody"', quoted_base)
         self.assertNotIn("C:\\JarvisCustody", script)
         self.assertNotIn("jarvis-custodian", script)
+        self.assertEqual(script.count(quoted_base), 1, "Step 2 must use the temporary folder")
+        self.assertEqual(script.count('"*S-1-5-20"'), 1, "Step 2 must use the stand-in custodian")
 
         def give_back():
             for path in (base, base / "vault", held, base / "incoming", base / "inbox", base / "program"):
                 subprocess.run(["icacls", str(path), "/reset"], capture_output=True)
         self.addCleanup(give_back)
-        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=60)
-        self.assertEqual((done.returncode, done.stderr.strip()), (0, ""), done.stdout)
-        with self.assertRaises(PermissionError):
+        # Compare the documented account with the process doing the write. Log no names, SIDs or command output.
+        user, groups = custody._account()
+        script += r'''
+$selected = if ($me.StartsWith("*")) { $me.Substring(1) } else {
+    ([Security.Principal.NTAccount]$me).Translate([Security.Principal.SecurityIdentifier]).Value
+}
+if ($selected -eq $env:JARVIS_TEST_ACCOUNT) { [Console]::WriteLine("guide-account-matched") }
+'''
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                              env={**os.environ, "JARVIS_TEST_ACCOUNT": user}, capture_output=True, timeout=60)
+        self.assertEqual((done.returncode, bool(done.stderr.strip())), (0, False), "Custody guide Step 2 failed during setup")
+        self.assertTrue(b"guide-account-matched" in done.stdout.splitlines(), "Step 2 selected a different account from the test process")
+        elevated = any(groups.get(group, 0) & 4 for group in custody.ALL_FILES)
+        with self.assertRaises(PermissionError, msg="Step 2 allowed file creation in the vault before the fixture grant "
+                                                   f"(administrator or backup operator enabled: {elevated})"):
             held.write_bytes(b"planted")
         # The custodian would put the file there. This account made the folder, so it may give itself the right to add one, which no file inherits.
-        user = custody._account()[0]
-        subprocess.run(["icacls", str(base / "vault"), "/grant", f"*{user}:(WD)"], check=True, capture_output=True)
+        grant = subprocess.run(["icacls", str(base / "vault"), "/grant", f"*{user}:(WD)"], capture_output=True)
+        self.assertEqual(grant.returncode, 0, "Could not grant file creation in the temporary vault")
         with open(held, "xb") as out:
             out.write(b"secret")
         self.assertRaises(PermissionError, held.read_bytes)
         self.assertRaises(PermissionError, held.write_bytes, b"x")
-        self.assertEqual((os.lstat(held).st_size, custody._refused(held, custody.READ), custody._owner(held)), (6, True, custody._account()[0]))
+        self.assertEqual((os.lstat(held).st_size, custody._refused(held, custody.READ)), (6, True))
+        self.assertTrue(custody._owner(held) == custody._account()[0], "Temporary vault file owner differs from the test process")
         own = base / "inbox" / "own.json"
         own.write_bytes(b"one")
         own.write_bytes(b"two")

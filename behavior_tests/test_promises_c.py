@@ -781,7 +781,7 @@ class Evidence(unittest.TestCase):
                     (root / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
                 checks.evidence(root, "b", "c", root)
             with (patch.object(checks, "identity", return_value=identity), patch.object(checks, "pin", return_value="pin"), patch.object(checks, "made_from", return_value=identity),
-                  patch.object(checks, "required_ids", return_value={"one"}), patch.object(checks, "verify_retrieval")):
+                  patch.object(checks, "required_ids", return_value={"one"}), patch.object(checks, "verify_benchmark_reports")):
                 verify(good)
                 for name, spoil in spoiled.items():
                     with self.subTest(name):
@@ -799,7 +799,17 @@ class Evidence(unittest.TestCase):
         self.assertIn(f"|| '{''.join(base)}'", text)
         self.assertIn(f"--base {''.join(base)} ", GUIDES["release"])
         self.assertIn(f"`jarvis-0.4.2-baseline` at `{checks.BASELINE}`", GUIDES["release"])
-        tests, evaluator = (text.index(words) for words in ("checks.py suite tests", "repository: charleschou99/Jarvis-benchmark"))
+        lane = ".github/workflows/jarvis-environment.yml"
+        self.assertIn("uses: ./" + lane, text)
+        self.assertIn("gate/matrix.py verdicts", text)
+        environment = (ROOT / lane).read_text(encoding="utf-8")
+        for required in ("needs: [measure, capture]", "gate/produce.py", "gate/verify.py",
+                         "release/hosted/windows_suite.py", "checks.py suite behavior_tests",
+                         "needs.capture.outputs.receipts", "needs.capture.outputs.files",
+                         "needs.measure.outputs.files", "needs.measure.outputs.artifact",
+                         "needs.capture.outputs.artifact"):
+            self.assertIn(required, environment)
+        tests, evaluator = (environment.index(words) for words in ("checks.py suite tests", "repository: charleschou99/Jarvis-benchmark"))
         self.assertLess(tests, evaluator)  # Plugin tests run before the evaluator is there.
 
 

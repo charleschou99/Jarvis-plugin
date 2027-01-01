@@ -103,6 +103,8 @@ class Words(unittest.TestCase):
         brief = {"analysis_method": {"module": "paired_event_change"}, "validation_criteria": {"min_sample_size": 20, "mean_excess_above": "0.9"}}
         with able("event"):
             self.assertIn("has to lie above about 0.9, the approved criterion. The planned effect does not lie above that criterion, so the chance is at most 50%", plan.markdown(stated(), brief))
+            self.assertIn("The mean before costs", plan.markdown(stated(), brief))
+            self.assertIn("The mean before costs", plan.markdown(stated(), {**brief, "round_trip_cost": "0"}))
             self.assertIn("The mean after costs has to lie above about 0.7, the approved criterion.", plan.markdown(stated(), {**brief, "round_trip_cost": "0.2"}))
             self.assertNotIn("approved criterion", plan.markdown(stated(), {**brief, "validation_criteria": {"min_sample_size": 20, "mean_excess_above": "0"}}))
 

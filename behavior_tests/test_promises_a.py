@@ -31,7 +31,7 @@ def tried(design, at="2026-11-17T10:00:00Z", seen=True, through=support.CUTOFF, 
 
 
 class RepeatsInTheLog(Checks):
-    """docs/study-path.md: "every try in the log. A second run of an unchanged design is one try for the mark"."""
+    """The manual log counts reported steps. Internal replays and exact attachment retries are checked separately."""
 
     @classmethod
     def setUpClass(cls):
@@ -44,62 +44,69 @@ class RepeatsInTheLog(Checks):
         return found[0]["evidence"]["shown"]["log"] if found else None
 
     def test_repeated_runs_of_one_design_are_one_try(self):
-        """docs/study-path.md: "A second run of an unchanged design is one try for the mark"."""
+        """A manual report cannot verify a replay by citing the same digest."""
         for kind in KINDS:
             for times in (2, 7):
                 with self.subTest(kind, times=times):
-                    self.assertIsNone(self.counted(kind, [tried("a" * 63 + "1")] * times, 1))
+                    log = [tried("a" * 63 + "1")] * times
+                    self.assertEqual(self.counted(kind, log, 1), times)
+                    self.assertIsNone(self.counted(kind, log, times))
 
     def test_one_new_design_among_repeats_is_one_more_try(self):
-        """docs/study-path.md: "More was tried than the plan says", and a repeat of an unchanged design is one try."""
+        """Order and design labels cannot merge independent reports."""
         one, two = tried("1" * 64), tried("2" * 64)
         for kind in KINDS:
             for name, log in {"last": [one, one, one, two], "first": [two, one, one, one], "between": [one, two, one, two, one]}.items():
                 with self.subTest(kind, place=name):
-                    self.assertEqual(self.counted(kind, log, 1), 2)
-                    self.assertIsNone(self.counted(kind, log, 2))
+                    self.assertEqual(self.counted(kind, log, 1), len(log))
+                    self.assertEqual(self.counted(kind, log, 2), len(log))
+                    self.assertIsNone(self.counted(kind, log, len(log)))
 
     def test_a_repeat_whose_first_run_showed_nothing_is_still_one_try(self):
-        """docs/study-path.md: "A second run of an unchanged design is one try for the mark"."""
+        """The two reports of results count. The first, unseen one adds no result."""
         for kind in KINDS:
             with self.subTest(kind):
-                self.assertIsNone(self.counted(kind, [tried("v1", seen=False), tried("v1"), tried("v1")], 1))
+                log = [tried("v1", seen=False), tried("v1"), tried("v1")]
+                self.assertEqual(self.counted(kind, log, 1), 2)
+                self.assertIsNone(self.counted(kind, log, 2))
 
     def test_repeats_do_not_hide_a_design_that_nobody_stated(self):
-        """docs/study-path.md: "every try in the log" counts, so a plan of 0 is too low after a design that ran three times."""
+        """A plan of zero is too low after three reported results."""
         for kind in KINDS:
             with self.subTest(kind):
-                self.assertEqual(self.counted(kind, [tried("v1")] * 3, 0), 1)
+                self.assertEqual(self.counted(kind, [tried("v1")] * 3, 0), 3)
 
     def test_runs_without_a_named_design_are_each_a_try(self):
-        """docs/study-path.md: "every try in the log". Without a design nothing shows that a run repeats another."""
+        """Reports without design identity remain distinct."""
         for kind in KINDS:
             with self.subTest(kind):
                 self.assertEqual(self.counted(kind, [tried(None)] * 3, 2), 3)
                 self.assertIsNone(self.counted(kind, [tried(None)] * 3, 3))
 
     def test_a_repeat_beside_a_search_adds_nothing(self):
-        """docs/study-path.md: "every formula of a search on this data" counts, and a second run of an unchanged design does not."""
+        """The planned search cannot hide additional reported attempts."""
         search, log = {"job_id": "a" * 32, "attempt": 4}, [tried(f"v{number}") for number in range(5)]
         for kind in ("portfolio", "prediction"):
             with self.subTest(kind):
-                self.assertIsNone(self.counted(kind, [*log, log[0], log[0]], 1, search))
-                self.assertEqual(self.counted(kind, [*log, log[0], tried("new")], 1, search), 6)
+                self.assertEqual(self.counted(kind, [*log, log[0], log[0]], 1, search), 7)
+                self.assertIsNone(self.counted(kind, [*log, log[0], log[0]], 3, search))
+                self.assertEqual(self.counted(kind, [*log, log[0], tried("new")], 1, search), 7)
 
     def test_the_approved_design_after_its_approval_is_no_new_attempt(self):
-        """docs/study-path.md: "write its brief_sha256 as design. It is no new attempt then, and needs no new brief"."""
+        """Post-approval timing cannot verify a manual replay."""
         designs = {"approved": support.APPROVED, "run": support.APPROVED, "approved_at": APPROVED_AT}
         mine = [tried(support.APPROVED, at=at) for at in ("2026-11-18T09:00:01+00:00", "2026-11-19", "2026-11-20T08:00:00Z")]
         for kind in KINDS:
             with self.subTest(kind):
-                self.assertIsNone(self.counted(kind, mine, 0, designs=designs))
-                self.assertEqual(self.blocked(self.studies[kind], log=mine, designs=designs), [])
-                self.assertEqual(self.counted(kind, [*mine, tried("other")], 0, designs=designs), 1)
+                self.assertEqual(self.counted(kind, mine, 0, designs=designs), 3)
+                self.assertIsNone(self.counted(kind, mine, 3, designs=designs))
+                self.assertEqual(self.blocked(self.studies[kind], log=mine, designs=designs), ["unreported_attempts"])
+                self.assertEqual(self.counted(kind, [*mine, tried("other")], 0, designs=designs), 4)
 
     def test_the_approved_design_later_on_the_day_of_its_approval(self):
-        """docs/study-path.md: "For a run of the approved design after its approval, write its brief_sha256 as design. It is no new attempt". A log may give the day alone."""
+        """Same-day timestamps are ambiguous."""
         designs = {"approved": support.APPROVED, "run": support.APPROVED, "approved_at": APPROVED_AT}
-        self.assertIsNone(self.counted("event", [tried(support.APPROVED, at=APPROVED_AT[:10])], 0, designs=designs))
+        self.assertEqual(self.counted("event", [tried(support.APPROVED, at=APPROVED_AT[:10])], 0, designs=designs), 1)
 
 
 class OneObservation(Checks):
@@ -184,16 +191,17 @@ class EventStudy(Prepared):
         return [tried(design, at=f"2016-11-{17 + number}T09:00:00Z", through="2012-01-31", what=f"Run {number}") for number, design in enumerate(designs)]
 
     def test_repeats_in_an_attached_log_open_nothing_less(self):
-        """docs/study-path.md: "A second run of an unchanged design is one try for the mark"."""
+        """Three distinct reported dates raise the mark even under one label."""
         self.told(entries=[*LOG, *self.earlier("v1", "v1", "v1")])
-        self.assertNotIn("unreported_attempts", self.codes(self.check()))
-        self.assertEqual(self.check()["power"]["tries"], 2)
+        self.assertIn("unreported_attempts", self.codes(self.check()))
+        self.assertEqual(self.check()["power"]["tries"], 4)
 
     def test_a_new_design_among_repeats_in_an_attached_log(self):
-        """docs/study-path.md, unreported_attempts: "More was tried than the plan says"."""
+        """Four separate reports contribute four attempts."""
         self.told(entries=[*LOG, *self.earlier("v1", "v1", "v2", "v1")])
         found = [item for item in self.check()["blockers"] if item["code"] == "unreported_attempts"]
-        self.assertEqual([item["evidence"]["shown"]["log"] for item in found], [2])
+        self.assertEqual([item["evidence"]["shown"]["log"] for item in found], [4])
+        self.assertEqual(self.check()["power"]["tries"], 5)
 
     def test_the_same_log_attached_again_adds_no_try(self):
         """docs/study-path.md: "every try in the log" counts. One try that is attached twice, also after training again, is still one."""
@@ -271,12 +279,12 @@ class PanelRepeats:
     options = {"plan": {"attempts_elsewhere": {"count": 1, "note": "One earlier version."}}}
 
     def test_repeats_and_one_new_design_in_an_attached_log(self):
-        """docs/study-path.md: "A second run of an unchanged design is one try for the mark"."""
+        """Separate dated steps remain separate in a panel as well."""
         run = lambda number, design: tried(design, at=f"2013-11-{number:02d}", through="2005-01-31", what=f"Run {number}")
         self.told(entries=[*LOG, run(1, "v1"), run(2, "v1"), run(3, "v1")])
-        self.assertNotIn("unreported_attempts", self.codes(self.check()))
+        self.assertEqual([item["evidence"]["shown"]["log"] for item in self.check()["blockers"] if item["code"] == "unreported_attempts"], [3])
         self.told(entries=[run(4, "v2")])
-        self.assertEqual([item["evidence"]["shown"]["log"] for item in self.check()["blockers"] if item["code"] == "unreported_attempts"], [2])
+        self.assertEqual([item["evidence"]["shown"]["log"] for item in self.check()["blockers"] if item["code"] == "unreported_attempts"], [4])
 
 
 class PortfolioStudy(PanelRepeats, Prepared):

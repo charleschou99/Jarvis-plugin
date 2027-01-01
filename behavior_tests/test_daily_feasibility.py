@@ -262,11 +262,11 @@ class DailyFeasibilityTests(unittest.TestCase):
     def test_unbound_method_blocks_execution_for_any_question(self):
         cases = (
             (
-                "How do synthetic HSTECH constituent overnight gaps fill, "
+                "How often do shares of the invented Meridian 30 index recover within ten sessions of a dividend cut, "
                 "and how do hypothetical net returns compare with matched controls?",
-                "HSTECH constituent overnight gap fills",
-                "Read synthetic constituent sessions and calculate prior-close fills and matched-control returns.",
-                "hstech-style",
+                "Meridian 30 dividend cut recovery",
+                "Read synthetic dividend cuts and calculate recoveries and matched-control returns.",
+                "meridian-style",
             ),
             (
                 "How do synthetic widget-index opening gaps behave versus earlier quiet sessions?",
@@ -483,7 +483,7 @@ class DailyFeasibilityTests(unittest.TestCase):
     def test_module_does_not_hardcode_questions_or_external_calls(self):
         source = (ROOT / "daily" / "feasibility.py").read_text(encoding="utf-8")
         for banned in (
-            "HSTECH", "credit spreads", "SECRET_CELL", "urllib", "urlopen", "socket", "subprocess",
+            "Meridian", "credit spreads", "SECRET_CELL", "urllib", "urlopen", "socket", "subprocess",
             "partition_rows", "require_split", "freeze_training", "Journal", "datasets.snapshot",
             "requests",
         ):

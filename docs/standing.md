@@ -28,13 +28,13 @@ Lifting needs a person who neither recorded nor caused the item. Without a polic
 
 A withdrawal does not make a used holdout new and removes no attempt.
 
-Each entry leaves a digest in the exposure register. When an older journal is put back, nothing in it counts as support until each missing entry is recorded again with `withdraw ... --replaces ITEM_ID`. An older copy of both files together looks complete, so keep `JARVIS_EXPOSURE_FILE` in a different place from the journal backup.
+Each entry leaves a digest in the exposure register. When an older journal is put back, nothing in it counts as support until each missing entry is recorded again with `withdraw ... --replaces ITEM_ID`. Keep the [optional history checkpoint](history.md) independent of the journal and register backups. It detects a restore that lacks later reservations or withdrawal marks. Without a surviving checkpoint, restoring all the evidence together can look complete.
 
 If an entry about a withdrawal cannot be read, it is unknown what it withdrew, so nothing in the journal counts as support. `run.py standing` names the entry. Restore the journal from a backup, or record the withdrawal again with `--replaces` and that name, for example `entry-3`.
 
 ## Before a run
 
-`preflight ORDER_ID --dataset-id ID [--partition holdout]` answers whether a study may start, and changes nothing. The same checks run before every study. Each is `ok`, `failed` or `not checked`, with a reason. One that failed stops the study before a row is read.
+`preflight ORDER_ID --dataset-id ID [--partition holdout]` answers whether a study may start, and changes nothing. The same checks run before every study. Each is `ok`, `failed` or `not checked`, with a reason. `preflight` also fails a check if the method or the rules installed now would refuse the work order, or if a frozen holdout lacks the record of its opening. One that failed stops the study before a row is read.
 
 - A source file that is not the registered one is `failed`. A source file that is gone is `not checked`, because a study uses the rows recorded at the split.
 - `JARVIS_APPROVED_BUILD` names the only build that may make new studies and conclusions. `preflight` prints the digest of the running one. It covers every file of the installation with the calculation of `release/checks.py digest`, except the folders `.git`, `.github`, `.claude`, `.codex`, `var`, `tests`, `behavior_tests`, `docs`, `clients` and `release`, compiled copies in `__pycache__`, and notes and settings directly in the root (`*.md`, `.env`). Records in a state folder inside the installation do not count, but code there does. Keep your own data and settings files outside the installation or in `var`. A checkout and the Claude bundle hold different files and so have different digests.

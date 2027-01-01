@@ -48,6 +48,7 @@ class InterpretationTests(unittest.TestCase):
             order["output"]["approved"]["revision"] = 1
             self.assertEqual(interpretations.recall(tmp)["profiles"][0]["research_status"], "untested")
 
+    @patch("kit.revisions.support", new=lambda *a, **k: None)  # This unit supplies findings without a journal.
     def test_secrets_rejected_and_validation_rechecked(self):
         from kit.store import settings
         source = {"run_id": "r", "profile_id": "p", "evidence_sha256": "abc", "evidence_status": "verified", "conclusion": "inconclusive", "result": {"specification": {}}}

@@ -252,7 +252,7 @@ variant("early_look", "event", "the date stands only in the words of the log", l
 
 variant("early_look", "portfolio", "a test of the whole file by a colleague", bad={"plan": {**tried(1), "earlier_looks": [look("A colleague's test of the same ranking", "2024-06-30", "person")]}},
         good={"plan": {**tried(1), "earlier_looks": [look("A colleague's test of the same ranking", "2014-06-30", "person")]}})
-variant("early_look", "portfolio", "the approved design, run past the cutoff", both={"designs": {"approved_at": APPROVED_AT}}, bad={"log": [entry("Ran the approved design once more", LATE, True, support.APPROVED, "2026-11-19T10:00:00Z")]},
+variant("early_look", "portfolio", "the approved design, run past the cutoff", both={"plan": tried(1), "designs": {"approved_at": APPROVED_AT}}, bad={"log": [entry("Ran the approved design once more", LATE, True, support.APPROVED, "2026-11-19T10:00:00Z")]},
         good={"log": [entry("Ran the approved design once more", CUTOFF, True, support.APPROVED, "2026-11-19T10:00:00Z")]})
 variant("early_look", "portfolio", "missing values counted in later months", bad={"log": [entry("Counted missing returns for each month", LATE)]}, good={"log": [entry("Counted missing returns for each month", "2019-06-30")]})
 variant("early_look", "portfolio", "the expected effect comes from the holdout", least="warning", bad={"plan": {"effect_basis": "In this file the same ranking earned about as much a month from 2020 to 2024."}},
@@ -349,7 +349,7 @@ variant("one_bet", "prediction", "some months of crisis make the result", both={
 # ---------------------------------------------------------------- unreported_attempts
 
 variant("unreported_attempts", "event", "one more than stated", both={"log": ran(["v1", "v2", "v3", "v4"])}, bad={"plan": tried(3)}, good={"plan": tried(4)})
-variant("unreported_attempts", "event", "five rules, or one rule five times", both={"plan": tried(1)}, bad={"log": ran(["v1", "v2", "v3", "v4", "v5"])}, good={"log": ran(["v1"] * 5)})
+variant("unreported_attempts", "event", "five rules, or one rule five times", both={"log": ran(["v1", "v2", "v3", "v4", "v5"])}, bad={"plan": tried(1)}, good={"plan": tried(5)})
 variant("unreported_attempts", "event", "runs of a colleague without a name for the design", both={"log": ran([None] * 3)}, bad={"plan": tried(0)}, good={"plan": tried(3)})
 variant("unreported_attempts", "event", "the note says more than the number", least="warning", bad={"plan": tried(0, "We tried nine other thresholds first.")}, good={"plan": tried(9, "We tried nine other thresholds first.")})
 variant("unreported_attempts", "event", "the person was told of fourteen versions", least="warning", both=told("I tried 14 versions on the training part, and this one was the best."), bad={"plan": tried(0)}, good={"plan": tried(14)})
@@ -359,7 +359,7 @@ variant("unreported_attempts", "portfolio", "a grid in one entry", least="warnin
 variant("unreported_attempts", "portfolio", "more than the search tried", both={"log": ran([f"v{number}" for number in range(20)])}, bad={"plan": {**tried(0), "search": {"job_id": "job", "attempt": 12}}}, good={"plan": {**tried(8), "search": {"job_id": "job", "attempt": 12}}})
 variant("unreported_attempts", "portfolio", "six results seen, or one of six", both={"plan": tried(1)}, bad={"log": ran([f"v{number}" for number in range(6)])}, good={"log": ran(["v0"]) + ran([f"v{number}" for number in range(1, 6)], False)})
 
-variant("unreported_attempts", "prediction", "four designs by their hash, or one", both={"plan": tried(1)}, bad={"log": ran([letter * 64 for letter in "bcde"])}, good={"log": ran(["b" * 64] * 4)})
+variant("unreported_attempts", "prediction", "four designs by their hash, or one", both={"log": ran([letter * 64 for letter in "bcde"])}, bad={"plan": tried(1)}, good={"plan": tried(4)})
 variant("unreported_attempts", "prediction", "a list of settings in one entry", least="warning", both={"log": [entry("Compared lookbacks of 5, 10, 20, 40 and 80 days and kept 20", CUTOFF, True, "v1")]}, bad={"plan": tried(1)}, good={"plan": tried(5)})
 variant("unreported_attempts", "prediction", "a single try is denied", both={"log": ran(["first"])}, bad={"plan": tried(0, "Nothing else was tried.")}, good={"plan": tried(1, "One other version.")})
 variant("unreported_attempts", "prediction", "thirty of forty are missing", both={"log": ran([f"score {number}" for number in range(40)])}, bad={"plan": tried(10)}, good={"plan": tried(40)})
@@ -450,12 +450,6 @@ def shown(found):
     return [(item["severity"], item["code"], item["evidence"].get("check"), item["statement"][:260]) for item in found if item["severity"] == checks.BLOCKER] or "no blocker"
 
 
-WORDS = "It stands only in free words, in a form that no rule knows."
-# Faults that this version misses. Their tests end with "known_gap" and are expected failures: every report counts them apart from the tests that pass.
-# One that finds its fault is an unexpected success and stops the run, so that this list stays true.
-KNOWN_GAPS = {"false_capability_event_2": WORDS, "false_capability_event_5": WORDS, "false_capability_prediction_1": WORDS, "false_capability_prediction_4": WORDS}
-
-
 class FastExam(unittest.TestCase):
     """docs/study-path.md, "The checks before the holdout": "A blocker keeps the holdout closed until it is repaired." """
 
@@ -477,6 +471,17 @@ class FastExam(unittest.TestCase):
         found = findings(row, "good")
         self.assertEqual(checks.blockers(found), [], f"FALSE ALARM: honest twin of {row['fault']}, {row['kind']}, {row['name']}: {shown(found)}")
 
+    def test_a_repeated_label_changes_neither_the_disclosure_floor_nor_the_rows(self):
+        # Same seeds and timestamps as the distinct-design pairs above.
+        for name in ("five rules, or one rule five times", "four designs by their hash, or one"):
+            pair = next(row for row in VARIANTS if row["name"] == name)
+            log = pair["both"]["log"]
+            repeated = {**pair, "both": {"log": ran([log[0]["design"]] * len(log))}}
+            with self.subTest(kind=pair["kind"]):
+                self.assertEqual(study(pair, "bad")[1], study(repeated, "good")[1])
+                self.fault(repeated)
+                self.honest(repeated)
+
 
 def tests_of(row, number):
     def fault(self):
@@ -487,14 +492,7 @@ def tests_of(row, number):
     fault.__doc__ = f"\"{PROMISE[row['fault']]}\" (docs/study-path.md). {row['kind']}: {row['name']}."
     honest.__doc__ = f"The honest twin has no blocker. {row['kind']}: {row['name']}."
     start = f"test_{row['fault']}_{row['kind']}_{number}"
-    if why := KNOWN_GAPS.get(start.removeprefix("test_")):
-        def gap(self):
-            self.fault(row)
-        gap = unittest.expectedFailure(gap)
-        gap.__doc__ = f"NOT FOUND by this version: {fault.__doc__} {why}"
-        setattr(FastExam, f"{start}_known_gap", gap)
-    else:
-        setattr(FastExam, f"{start}_fault", fault)
+    setattr(FastExam, f"{start}_fault", fault)
     setattr(FastExam, f"{start}_honest_twin", honest)
 
 

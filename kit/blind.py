@@ -14,7 +14,7 @@ import json
 import re
 import uuid
 
-from . import attempts, gate, specification
+from . import attempts, gate, period_execution, specification
 from .authority import LOCAL
 from .store import Journal, clean, coded, digest, encode, loads, now
 
@@ -22,6 +22,7 @@ FORMAT = "jarvis-blind-packet/2"
 FIRST_FORMAT = "jarvis-blind-packet/1"  # Of Jarvis 0.8: each row is an object that repeats every column name of the file.
 DECISIONS = ("accept_primary", "reject_primary")
 SHOWN = 50  # Differences kept word for word. The count covers the rest.
+UNVERIFIED = "A saved comparison is incomplete or inconsistent. Its figures and verdict cannot be verified. Restore the original comparison."
 INSTRUCTIONS = (
     "Work from this packet alone. Every value in rows is text, as read from the source file.",
     "Decide every row in file order. Apply eligibility, then exclusions, then signal, and each clause's rules in their order. "
@@ -113,6 +114,9 @@ def _verified(state, run_id):
     standing.require(state, run_id)
     finding, = outcomes.findings(state, run_id=run_id) or [{}]
     if finding.get("evidence_status") != "verified":
+        if (finding.get("registration") or {}).get("status") in ("unregistered", "unknown"):
+            raise coded("register_unavailable", "The holdout is still sealed. No holdout is opened without the original exposure register. "
+                        "Reconnect it before requesting a comparison.")
         raise coded("evidence_not_verified", "The study's evidence is not verified, so there is nothing sound to compare.")
     return finding["evidence_sha256"]
 
@@ -186,19 +190,28 @@ def reissued(state, run_id, packet_id):
 
 def row_trace(state, run_id):
     """The full trace of a study run, rebuilt from its saved rows and checked against the stored digest."""
+    from . import outcomes
     db = Journal.reader(state)
     try:
-        return _trace(*_study(db, run_id))
+        run, spec = _study(db, run_id)
+        traced = _trace(run, spec, db.get(run["parent"])["output"])
+        if not outcomes.intact(db, run):
+            raise coded("evidence_not_verified", "The study evidence cannot be verified. The row trace is withheld.")
+        return traced
     finally:
         db.db.close()
 
 
-def _trace(run, spec):
+def _trace(run, spec, order=None):
     rows = run["input"]["rows"]
+    # A trace digest covers the holding charge, not the receipt explaining it.
+    status = period_execution.reader_status(order, rows, run["output"], inputs=run["input"])
+    if status is False:
+        raise coded("costs_unreconciled", period_execution.WITHHELD)
     traced = specification.trace(spec, rows, specification.select(spec, rows))
     if specification.trace_digest(traced) != run["output"]["specification"]["trace"]["rows_sha256"]:
         raise coded("record_changed", "The rebuilt trace differs from the one recorded with the study.")
-    return traced
+    return {**traced, "notice": period_execution.NOTICE} if status else traced
 
 
 def _amount(value):
@@ -286,14 +299,46 @@ def differences(primary, answer, tolerance):
     return found
 
 
-def _primary(run, spec):
+def _primary(run, spec, order=None):
     """The recorded result in the answer format. The numbers are the method's own, not the trace's."""
-    method, traced = specification.reported(run["output"]), _trace(run, spec)
+    method, traced = specification.reported(run["output"]), _trace(run, spec, order)
     return {"rows": [{**{key: entry[key] for key in ("row", "id", "included", "clause", "group") if key in entry},
                       **({"contribution": method["contributions"][entry["id"]]} if entry["included"] else {})}
                      for entry in traced["rows"]],
             **({"left_out": traced["left_out"]} if "left_out" in traced else {}),
             "totals": {key: method[key] for key in ("n", "value", "groups")}}
+
+
+def _comparison(run, order, spec, evidence, answer):
+    found = differences(_primary(run, spec, order), answer, spec["tolerance"])
+    return {"packet_id": answer["packet_id"], "prepared_by": answer["prepared_by"], "outcome": "disagreed" if found else "agreed",
+            "difference_count": len(found), "row_differences": found[:SHOWN], "tolerance": spec["tolerance"],
+            "specification_sha256": digest(spec), "evidence_sha256": evidence, "answer_sha256": digest(answer)}
+
+
+def comparison_matches(db, run_id, details):
+    """Reproduce an independent answer against the study it compared, including on a repeat."""
+    from . import engine
+    try:
+        run = db.get(run_id)
+        order = db.get(run["parent"])["output"]
+        spec = order["approved"]["specification"]
+        evidence = engine.evidence(db, run)[1]
+        if (run["action"] != "study" or run["status"] != "ok" or details["evidence_sha256"] != evidence
+                or details["specification_sha256"] != digest(spec) or type(details["attempt"]) is not int
+                or details["attempt"] < 1 or details["made_blind"] is not (details["attempt"] == 1)):
+            return False
+        record = details.copy()
+        if "independent_answer" not in record:
+            # Large answers are deliberately omitted. Check the saved summary
+            # for changes. An older summary without this check proves nothing.
+            saved = record.pop("summary_sha256")
+            return saved == digest([run_id, record])
+        answer = _checked(record.pop("independent_answer"))
+        del record["attempt"], record["made_blind"]
+        return set(answer) == set(_asks(spec)[1]) and digest(record) == digest(_comparison(run, order, spec, evidence, answer))
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RecursionError):
+        return False
 
 
 def compare(state, answer, run_id=None):
@@ -306,16 +351,16 @@ def compare(state, answer, run_id=None):
         if set(answer) != set(_asks(spec)[1]):
             raise coded("answer_invalid", f"The answer to this packet takes exactly: {', '.join(_asks(spec)[1])}.")
         evidence = _verified(state, run_id)
-        found = differences(_primary(run, spec), answer, spec["tolerance"])
-        record = {"packet_id": answer["packet_id"], "prepared_by": answer["prepared_by"], "outcome": "disagreed" if found else "agreed",
-                  "difference_count": len(found), "row_differences": found[:SHOWN], "tolerance": spec["tolerance"],
-                  "specification_sha256": digest(spec), "evidence_sha256": evidence, "answer_sha256": digest(answer),
-                  **({"independent_answer": answer} if len(answer["rows"]) + len(answer.get("left_out", ())) <= specification.TRACE_LIMIT else {})}
+        record = _comparison(run, db.get(run["parent"])["output"], spec, evidence, answer)
         with db.db:
             db.db.execute("BEGIN IMMEDIATE")
             # Counted for the result and not for the packet or the run, so neither a fresh packet nor another training run starts a clean record.
             attempt = 1 + sum(event["kind"] == "blind_comparison" for event in _events(db, run_id))
             record = {"attempt": attempt, "made_blind": attempt == 1, **record}
+            if len(answer["rows"]) + len(answer.get("left_out", ())) <= specification.TRACE_LIMIT:
+                record["independent_answer"] = answer
+            else:
+                record["summary_sha256"] = digest([run_id, record])
             db.db.execute("INSERT INTO events(at,run_id,kind,details) VALUES (?,?,?,?)", (now(), run_id, "blind_comparison", encode(clean(record))))
         return {"run_id": run_id, **{key: value for key, value in record.items() if key != "independent_answer"}, "blind_check": status(db, run_id)}
     finally:
@@ -332,8 +377,11 @@ def resolve(state, run_id, decision, reviewer, note):
     try:
         gate.record(run_id)
         current = status(db, run_id)
+        if current and current["state"] == "unreadable":
+            raise coded("evidence_not_verified", UNVERIFIED)
         if not current or not any(item["outcome"] == "disagreed" for item in current["comparisons"]):
             raise coded("no_failed_comparison", "This run has no failed comparison to resolve.")
+        _verified(state, run_id)
         db.event(run_id, "blind_resolution", {"decision": decision, "reviewer": gate.person(reviewer.strip()), "note": note.strip(), "through_attempt": len(current["comparisons"]),
                                               "through_event": max(event["seq"] for event in _events(db, run_id) if event["kind"] == "blind_comparison")})
         return {"run_id": run_id, "blind_check": status(db, run_id)}
@@ -365,9 +413,22 @@ def status(db, run_id):
     about it. accept_primary or reject_primary: what a person decided.
     """
     events = _events(db, run_id)
-    made = [{"at": event["at"], **{key: event["details"][key] for key in
-                                   ("attempt", "made_blind", "outcome", "prepared_by", "difference_count", "row_differences")}}
+    valid = [event for event in events if event["kind"] != "blind_comparison"
+             or comparison_matches(db, event["run_id"], event["details"])]
+    if len(valid) != len(events):
+        # A later agreement or a prior resolution cannot clear a damaged comparison.
+        return {"state": "unreadable", "message": UNVERIFIED, "comparisons": _comparisons(valid)}
+    return _history(events)
+
+
+def _comparisons(events):
+    return [{"at": event["at"], **{key: event["details"][key] for key in
+                                  ("attempt", "made_blind", "outcome", "prepared_by", "difference_count", "row_differences")}}
             for event in events if event["kind"] == "blind_comparison"]
+
+
+def _history(events):
+    made = _comparisons(events)
     if not made:
         return None
     decided = [event for event in events if event["kind"] == "blind_resolution"]
@@ -385,7 +446,7 @@ def status(db, run_id):
     return {"state": state, "message": message, "comparisons": made, **({"decisions": decisions, "approval_identity": LOCAL} if decisions else {})}
 
 
-def notes(db, run_id, result):
+def notes(db, run_id, result, *, withheld=False):
     """What a reader has to know beside a finished study's result.
 
     It is added when the result is shown and never stored with it, so earlier records still verify.
@@ -394,7 +455,21 @@ def notes(db, run_id, result):
         return {}
     if "specification" not in result:
         return {"notice": specification.LABEL}
-    checked = status(db, run_id)
+    if not withheld:
+        checked = status(db, run_id)
+    else:
+        # A damaged study can also have an incomplete historical comparison.
+        # Keep the safe reader available even if that history cannot be parsed.
+        try:
+            checked = _history(_events(db, run_id))
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+            checked = {"state": "unreadable"}
+        if not checked:
+            return {}
+        # Both the row differences and the resolution text can repeat amounts.
+        state = checked["state"] if checked["state"] in ("agreed", "disagreed", *DECISIONS) else "unreadable"
+        summary = {"agreed": "agreed", "unreadable": "cannot be read"}.get(state, "disagreed")
+        checked = {"state": state, "message": f"The recorded comparison {summary}. Details are withheld because the study cannot be verified."}
     return {"blind_check": checked} if checked else {}
 
 
@@ -419,5 +494,5 @@ def require_promotable(finding, *, recording):
     if recording and "specification" not in (finding.get("result") or {}):
         raise coded("specification_missing", specification.LABEL + " It cannot be recorded as validated. Add a specification in a new profile revision, "
                                              "approve its brief and test it on data nobody has inspected.")
-    if finding.get("blind_check", {}).get("state") in ("disagreed", "reject_primary"):
+    if finding.get("blind_check", {}).get("state") in ("disagreed", "reject_primary", "unreadable"):
         raise coded("independent_calculation_disagrees", finding["blind_check"]["message"])

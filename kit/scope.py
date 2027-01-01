@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import sqlite3
 
+from . import methods
 from .store import digest, encode, now
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,12 +259,18 @@ def _unique(pairs):
     return found
 
 
-def _read_catalog(raw):
-    """The methods in the bytes of the catalog, or ValueError that says what is wrong with it."""
+# A private method also names its settings file, because its folder has no other list of them.
+_PRIVATE = {**_ENTRY, "recipe": lambda value: (isinstance(value, dict) and set(value) == {"file", "sha256"} and _is_text(value["file"])
+                                               and isinstance(value["sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", value["sha256"]) is not None)}
+
+
+def read_catalog(raw, private=False):
+    """The methods in the bytes of a catalog, or ValueError that says what is wrong with it."""
+    fields = _PRIVATE if private else _ENTRY
     value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
     if not isinstance(value, dict) or set(value) != {"schema", "methods"} or value["schema"] != "jarvis-method-catalog/1" or not isinstance(value["methods"], dict) or not value["methods"]:
         raise ValueError('it needs exactly "schema": "jarvis-method-catalog/1" and "methods"')
-    checks, needed = {name.rstrip("?"): check for name, check in _ENTRY.items()}, {name for name in _ENTRY if not name.endswith("?")}
+    checks, needed = {name.rstrip("?"): check for name, check in fields.items()}, {name for name in fields if not name.endswith("?")}
     found = {}
     for module, entry in value["methods"].items():
         if not module.isidentifier() or not isinstance(entry, dict):
@@ -286,6 +293,8 @@ class _Catalog(UserDict):
 
     A broken file is never replaced by what was read before, because that could still admit a method that was just taken out. It
     leaves the catalog empty: earlier records stay readable, and everything that starts new work is refused with the reason.
+
+    The private methods of this computer (kit/methods.py) come after them. They can add to the shipped ones and never replace one.
     """
     def __init__(self):
         self._read = (None, {}, None)  # The bytes, the methods and what is wrong. One assignment, so no thread sees half of it.
@@ -297,15 +306,20 @@ class _Catalog(UserDict):
             raw = b""
         if raw != self._read[0]:
             try:
-                self._read = raw, _read_catalog(raw), None
+                self._read = raw, read_catalog(raw), None
             except (ValueError, RecursionError) as exc:
                 why = str(exc) if type(exc) is ValueError else "it is no readable JSON"
                 self._read = raw, {}, why if raw else "it is missing or empty"
         return self._read
 
+    def shipped(self):
+        return self._current()[1]
+
     @property
     def data(self):
-        return self._current()[1]
+        shipped = self.shipped()
+        own = methods.private().entries if shipped else {}
+        return {**own, **shipped} if own else shipped
 
     def problem(self):
         """None, or the refusal for new work while the catalog cannot be read."""
@@ -341,10 +355,14 @@ def capabilities(module):
         return {"study_type": None, "grades": [], "why": str(problem)}
     entry = METHODS.get(module) if isinstance(module, str) else None
     if entry is None:
+        if why := methods.why_not(module, ROOT):
+            return {"study_type": None, "grades": [], "why": why}
         return {"study_type": None, "grades": [], "why": "This method is not in the catalog of financial methods, so Jarvis cannot run it."}
     kind = {"study_type": entry["study_type"]}
     try:
-        source = (ROOT / "recipes" / f"{module}.py").read_bytes().replace(b"\r\n", b"\n")
+        source = methods.source(module, ROOT)
+    except ValueError as problem:
+        return {**kind, "grades": [], "why": f"The {entry['name']} method cannot run. {problem}"}
     except OSError:
         return {**kind, "grades": [], "why": f"The code of the {entry['name']} method is not installed here, so it cannot run."}
     if sha256(source).hexdigest() not in entry["implementations"]:
@@ -474,6 +492,21 @@ def module_name(method):
     return "paired_event_change" if module is None and method.get("id") == "paired-event-change" else module
 
 
+def _period_cost_terms(research, method):
+    """A method with period costs charges them itself, in the size of its scale. A brief that says otherwise fails only after the data was read."""
+    from . import plan  # It imports this module.
+    from .cost_words import scale
+    if not (contract := plan.declared_period_costs(method)):
+        return
+    why = None
+    if research.get("round_trip_cost") not in (None, ""):
+        why = "This method charges period costs from the rows, so the brief takes no round_trip_cost."
+    elif (whole := scale(research.get("unit") or "").get("fraction")) and whole != contract.get("scale"):
+        why = "The unit of the study does not fit the scale of the period costs of this method."
+    if why:
+        raise ScopeError("period_costs_differ", why, "Correct the brief, frame a new draft and approve it.", "Jarvis cannot take this work as stated.")
+
+
 def cataloged(method):
     """The catalog entry for a method, or None for a described method that nobody has installed."""
     if not isinstance(method, dict):
@@ -483,6 +516,12 @@ def cataloged(method):
         return None
     _usable()
     entry = METHODS.get(module) if isinstance(module, str) else None
+    own = methods.private()
+    if entry is None and own.problem:
+        raise ScopeError("method", f"This analysis method is not among those of the plugin, and the private methods cannot be used now: {own.problem}.",
+                         methods.FIX, "Jarvis cannot take this work now.")
+    if module in own.entries and (why := own.problem_of(module, ROOT)):
+        raise ScopeError("method", f"The {entry['name']} method cannot be used now: {why}.", methods.FIX, "Jarvis cannot take this work now.")
     if entry is None:
         raise ScopeError("method", "This analysis method is not in the catalog of financial methods.",
                          "Use " + ", ".join(key for key, value in METHODS.items() if value["status"] == "approved")
@@ -490,7 +529,11 @@ def cataloged(method):
     bound = method.get("implementation_sha256")
     if bound is not None and bound not in entry["implementations"]:
         raise ScopeError("method_version", f"The installed implementation of {entry['name']} differs from the cataloged version.",
-                         "Restore the shipped recipe, or review the new version and add its hash to recipes/catalog.json.")
+                         "Put the approved version of your method back, or draft the idea again with the installed version and approve it." if module in own.entries
+                         else "Restore the shipped recipe, or review the new version and add its hash to recipes/catalog.json.")
+    from . import plan  # It imports this module.
+    if why := plan.contract_problem(method):
+        raise ScopeError("period_costs_differ", why, "Give the settings of the method as they were reviewed, frame a new draft and approve it.", "Jarvis cannot take this work as stated.")
     return entry
 
 
@@ -515,11 +558,42 @@ ROLES = (("question", "question"), ("hypothesis", "hypothesis"), ("universe", "u
          ("window", "window"), ("test", "test"), ("deliverable", "deliverable"), ("benchmark", "benchmark"), ("benchmark_description", "benchmark"))
 
 
+def check_observations(research, name, catalog, *, confirmation=False):
+    """Verify a named dataset against an accessible registration without reading any rows.
+
+    A plan binds one snapshot for the training and holdout pair. Confirmation uses a different file,
+    but it has to state the same market. A guessed dataset ID gives no information about hidden files.
+    """
+    chosen = (research.get("evidence_plan") or {}).get("dataset")
+    if chosen is None:
+        return
+    entry = catalog.get(name) or {}
+    if (entry.get("kind") != "observations" or entry.get("asset_class") != chosen.get("asset_class")
+            or not confirmation and (name != chosen.get("dataset_id") or entry.get("sha256") != chosen.get("sha256"))):
+        raise ScopeError("dataset_mismatch", "The observation dataset does not match its registration, market or approved snapshot.",
+                         "Check the accessible observations in the dataset list and frame the design again if it changed.",
+                         "The data does not fit the design.")
+
+
+def _registered_market(research, assets, allowed, chosen):
+    from . import datasets, gate, plan
+    if not plan._dataset(chosen):
+        raise ScopeError("dataset_mismatch", "The dataset declaration is incomplete.", "Copy the ID, asset class and digest from the dataset list.")
+    catalog = gate.datasets_shown(datasets.registry(ROOT))
+    check_observations(research, chosen["dataset_id"], catalog)
+    if research.get("market"):
+        market = asset_classes(research["market"])
+        if set(market) - set(assets):
+            raise ScopeError("market_outside_topic", "The stated market lies outside this topic.", "Use a topic that covers the market.")
+        allowed = [item for item in allowed if item in market]
+    check_data(chosen["dataset_id"], chosen["asset_class"], allowed)
+
+
 def check(research, assets, *, defaults=None, executing=False):
     """Decide one design. Raise ScopeError, or return the catalog entry (None while a method is only proposed).
 
-    The market comes from structure: the topic, the optional ``market`` field, and a universe that says
-    what trades. The words of the question are read only for a contradiction, never for proof.
+    A declared and verified observation registration decides what trades. A study without one uses
+    the topic, optional market and words of the design as before.
     ``defaults`` are the topic's own settings, which say nothing about what the researcher wants.
     ``executing`` adds what a calculation needs: a cataloged method with its exact measure, unit and inputs.
     """
@@ -527,6 +601,8 @@ def check(research, assets, *, defaults=None, executing=False):
     defaults = defaults or {}
     method = research.get("analysis_method") or {}
     entry = cataloged(method) if method else None
+    if entry:
+        _period_cost_terms(research, method)
     if executing and entry is None:
         raise ScopeError("method", "No cataloged financial method is attached to this work.")
     texts = {key: _text(research.get(key)) for key in (*dict(ROLES), "metric", "unit")}
@@ -535,6 +611,9 @@ def check(research, assets, *, defaults=None, executing=False):
     ideas = [(name, _text({key: value for key, value in clause.items() if key != "kind"})) for name in ("mechanism", "falsifier", "assumptions")
              if isinstance(clause := typed.get(name), dict)]
     allowed = [item for item in assets if not entry or item in entry["asset_classes"]]
+    if "dataset" in (research.get("evidence_plan") or {}):
+        _registered_market(research, assets, allowed, research["evidence_plan"]["dataset"])
+        return _measurement(research, method, entry, texts, executing)
     stated = {key: texts[key] for key in ("question", "hypothesis", "universe", "population") if texts[key] != _text(defaults.get(key))}
     # What trades is read first, because it decides which other words are only a signal or a way of choosing.
     kinds, said, heads = _trades(texts["universe"])
@@ -588,6 +667,11 @@ def check(research, assets, *, defaults=None, executing=False):
         raise ScopeError("asset_class", f"This work is about {', '.join(sorted(found)) or 'a market'}, which its topic, market and method do not cover together.",
                          "Use the topic " + " or ".join(fits) + "." if fits else "Use a custom topic that declares that market.")
 
+    return _measurement(research, method, entry, texts, executing)
+
+
+def _measurement(research, method, entry, texts, executing):
+    """A verified asset class never waives the calculation, unit or method checks."""
     metric, unit = texts["metric"], texts["unit"]
     exact = entry is not None and bool(metric) and metric == (entry.get("measure") or method.get("measure"))
     if exact:
@@ -628,7 +712,7 @@ def check_theme(theme):
 
 
 def check_source(entry, evidence):
-    if evidence not in entry["evidence"]:
+    if evidence not in entry["evidence"] or (entry["status"] != "approved" and evidence != "synthetic"):
         raise ScopeError("source_class", f"The {entry['name']} method is a challenge input and runs on synthetic evidence only.",
                          "Register a synthetic snapshot, or use an approved method.")
 

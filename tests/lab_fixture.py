@@ -137,7 +137,7 @@ def background(state, stub, save):
     lab = Lab(state, evaluator=stub)
     provider = {"model": "scripted-model", "address": "127.0.0.1:8080"}
     components = [{"name": "Research loop, steps, saved sessions and history", "origin": "rd-agent", "version": "1.0.0"},
-                  {"name": "Scenario, checks, evaluator, decision and limits. No code is generated", "origin": "jarvis", "version": "0.8.1"},
+                  {"name": "Scenario, checks, evaluator, decision and limits. No code is generated", "origin": "jarvis", "version": service.build()["version"]},
                   {"name": "Language model: a stand-in with written answers, no evidence of research quality", "origin": "scripted", "version": "scripted-model"}]
 
     def as_(client):

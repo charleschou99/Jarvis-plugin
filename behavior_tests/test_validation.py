@@ -28,7 +28,7 @@ class ValidationTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"JARVIS_DATASETS_FILE": str(registry), "JARVIS_EXPOSURE_FILE": str(Path(self.enterContext(TemporaryDirectory())) / "shared.sqlite3")}))
 
     def study(self, minimum=2, cost="0.30", threshold="0.5", criteria=True, synthetic=False,
-              inspect_alias=False, typed=False, older=False):
+              inspect_alias=False, typed=False, older=False, late_alias=False):
         def op(action, **kwargs):
             result = engine.operate(self.state, action, **kwargs)
             self.assertNotEqual(result.get("status"), "failed", result)
@@ -41,21 +41,17 @@ class ValidationTest(unittest.TestCase):
             request = specified(request, "2025-01-01")
         else:
             request["evidence_plan"] = estimate()
-        draft = op("framing", request=request, operation_id="validation", topic="index-options")
-        self.assertEqual(draft["output"]["brief"]["round_trip_cost"], cost)
-        approved = op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
-        approve_earlier(self.state, approved, "2025-01-01T12:00:00+00:00")
-        if older:
-            before_09(self.state, approved["run_id"])
-        order = op("order", parent=approved["run_id"])
-        data = "synthetic-index-events" if synthetic else "fixture"
-        op("split-dataset", dataset_id=data, training_through="2026-06-04" if synthetic else "2025-01-01")
-        args = dict(parent=order["run_id"], dataset_id=data)
-        train = op("study", **args)
-        with self.assertRaises(ValueError):
-            self.declare(train)
-        op("freeze-training", run=train["run_id"], **ready(self.state, train["run_id"]))
-        if inspect_alias:
+
+        def approve(draft):
+            self.assertEqual(draft["output"]["brief"]["round_trip_cost"], cost)
+            approved = op("approve", parent=draft["run_id"], hash=draft["output"]["brief_sha256"], reviewer="TEST ONLY")
+            if not inspect_alias:
+                approve_earlier(self.state, approved, "2025-01-01T12:00:00+00:00")
+            if older:
+                before_09(self.state, approved["run_id"])
+            return op("order", parent=approved["run_id"])
+
+        def inspect(order):
             alias = self.state / "alias.csv"
             alias.write_text("session,event_id,cohort,iv_before,iv_after,control_iv_change\n"
                              "2025-01-02, b ,second,2,3.51,0.3\n2025-01-03,c,third,2,3.49,0.3\n")
@@ -81,6 +77,27 @@ class ValidationTest(unittest.TestCase):
                 self.assertEqual(finding["coverage"], {"start": "2025-01-02", "end": "2025-01-02"})
             finally:
                 journal.db.close()
+
+        draft = op("framing", request=request, operation_id="validation", topic="index-options")
+        if inspect_alias:
+            # The inspection already exists when the new plan states it.
+            inspect(approve(draft))
+            profile = draft["output"]["profile_id"]
+            plan = estimate(attempts_elsewhere={
+                "count": 1, "note": "One earlier training study on the same events using the session column."})
+            profiles.revise_profile(self.state, profile, {"evidence_plan": plan}, 1, "count-inspection")
+            draft = op("framing", profile=profile, operation_id="revised")
+        order = approve(draft)
+        data = "synthetic-index-events" if synthetic else "fixture"
+        op("split-dataset", dataset_id=data, training_through="2026-06-04" if synthetic else "2025-01-01")
+        args = dict(parent=order["run_id"], dataset_id=data)
+        train = op("study", **args)
+        with self.assertRaises(ValueError):
+            self.declare(train)
+        op("freeze-training", run=train["run_id"], **ready(self.state, train["run_id"]))
+        if late_alias:
+            inspect(order)
+            return engine.operate(self.state, "study", partition="holdout", **args), args
         return op("study", partition="holdout", **args), args
 
     def declare(self, run):
@@ -106,10 +123,21 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "criteria"):
             self.declare(self.study(minimum=3)[0])
 
+    def test_an_undeclared_alias_inspection_after_freeze_refuses_reuse(self):
+        run, _ = self.study(late_alias=True)
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["output"]["code"], "unreported_attempts")
+        finding, = run["output"]["findings"]
+        self.assertEqual((finding["evidence"]["stated"], finding["evidence"]["shown"]), (0, {"log": 0, "register": 1}))
+
     def test_prior_inspection_with_an_aliased_session_column(self):
         run, _ = self.study(inspect_alias=True)
-        with self.assertRaisesRegex(ValueError, "exploratory"):
+        exposure = run["output"]["exposure"]
+        self.assertEqual(exposure["holdout_freshness"], "unknown")
+        self.assertIn("earlier study", exposure["note"])
+        with self.assertRaisesRegex(ValueError, "exploratory") as refusal:
             self.declare(run)
+        self.assertEqual(refusal.exception.code, "holdout_used")
 
     def test_cost_tie(self):
         with self.assertRaisesRegex(ValueError, "cost"):

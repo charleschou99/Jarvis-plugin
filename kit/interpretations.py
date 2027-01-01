@@ -4,7 +4,8 @@ import re
 import sqlite3
 from pathlib import Path
 
-from . import attempts, blind, gate, monitoring, outcomes, profiles, standing, warm
+from . import attempts, blind, exposure, gate, monitoring, outcomes, profiles, standing, warm
+from .plan import unsaid
 from .store import MALFORMED, Journal, clean, coded, damaged_runs, encode, forgiving, now
 
 _CONCLUSIONS = {"inconclusive", "unsupported", "promising", "validated", "superseded"}
@@ -19,7 +20,8 @@ def _db(state):
     return db
 
 
-def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rationale, revisit):
+def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rationale, revisit, depends_on=None, replacement=None):
+    from . import revisions
     profiles.operation(operation_id)
     for name, value in (("run_id", run_id), ("evidence_sha256", evidence_sha256),
                         ("rationale", rationale), ("revisit", revisit)):
@@ -29,6 +31,10 @@ def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rational
         raise coded("request_invalid", "Unknown research conclusion.")
     payload = {"operation_id": operation_id, "run_id": run_id, "evidence_sha256": evidence_sha256,
                "conclusion": conclusion, "rationale": rationale, "revisit": revisit}
+    if depends_on is not None:
+        payload["depends_on"] = depends_on
+    if replacement is not None:
+        payload["replacement"] = replacement
     if clean(payload) != payload:
         raise coded("secret_given", "Interpretations cannot contain configured secrets.")
     db = _db(state)
@@ -39,10 +45,25 @@ def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rational
             existing = _formed(prior[0])[0]
             if existing is None:
                 raise coded("record_unreadable", "The entry that this operation_id was used for cannot be read. Record the conclusion again with a new operation_id.")
-            if any(existing.get(k) != v for k, v in payload.items()):
+            if any(existing.get(k) != payload.get(k) for k in (*payload, "replacement", "depends_on")):
                 raise coded("operation_id_used", "Operation ID already used for a different interpretation.")
             db.commit()
-            return standing.marked(state, gate.stored(attempts.shown(state, existing)))
+            returned = standing.marked(state, gate.stored(attempts.shown(state, existing)))
+            change = revisions.support(state, run_id, saved=existing["conclusion"])
+            if change and existing["conclusion"] in revisions.POSITIVE:
+                returned = {**returned, "when_saved": {"conclusion": existing["conclusion"]}}
+                revisions.apply(returned, change)
+            if existing["conclusion"] == "validated":
+                current = outcomes.findings(state, run_id=run_id)
+                found = current[0] if len(current) == 1 else {}
+                check = (change or {}).get("history_check") or found.get("history_check") or exposure.history_check(None, "unknown")
+                returned = {**returned, "history_check": check}
+                if returned.get("conclusion") == "validated" and (check["status"] != "verified" or
+                        found.get("evidence_status") != "verified" or found.get("evidence_sha256") != evidence_sha256):
+                    returned["when_saved"] = {"conclusion": "validated"}
+                    revisions.apply(returned, {"status": "suspended", "reason": "The original validation cannot be verified against the current records.",
+                                               "next_step": revisions.STOP})
+            return returned
         standing.require(state, run_id)
         monitoring.require_build(state)
         matches = outcomes.findings(state, run_id=run_id)
@@ -50,22 +71,33 @@ def record(state, *, operation_id, run_id, evidence_sha256, conclusion, rational
             raise coded("evidence_not_verified", "Interpretation requires the exact verified source evidence.")
         if matches[0].get("conclusion") == "blocked":
             raise coded("study_failed", "A failed calculation cannot support a research interpretation.")
+        revisions.require(state, payload)
+        check = None
         if conclusion == "validated":
             from .validation import qualify, require_confirmed, require_new, require_scope
             require_scope(state, run_id)
             qualify(state, run_id, evidence_sha256)
             require_new(state, run_id)
+            check = matches[0].get("history_check")
+            if check and check["status"] != "verified":
+                raise coded("uncertain_history", "Reconcile the shared history before recording a validated conclusion.")
             blind.require_promotable(blind.annotate(state, matches)[0], recording=True)
             payload["attempts"] = attempts.require_counted(state, run_id)
             payload["grade"] = require_confirmed(state, run_id)
+            if check:
+                # Record the scope of the decision. Current support is always calculated on read.
+                payload["history_check"] = {"scope": check["scope"], "anchor_required": check["anchor_supplied"]}
+                payload["saved_scope_sha256"] = revisions.scope_receipt(payload)
         elif conclusion == "promising":
             from .validation import require_promising
             require_promising(state, run_id)
+        if said := matches[0].get("shows"):
+            payload["shows"] = said  # What a ranking leaves open stays with the conclusion, whatever its rationale says.
         standing.require(state, run_id)  # Again, because the checks above take time.
         payload["recorded_at"] = now()
         db.execute("INSERT INTO interpretations(operation_id,payload) VALUES (?,?)", (operation_id, encode(payload)))
         db.commit()
-        return attempts.shown(state, payload)
+        return attempts.shown(state, {**payload, "history_check": check} if check else payload)
     finally:
         db.close()
 
@@ -82,6 +114,9 @@ def _formed(raw):
     right = whole and isinstance(item, dict) and all(isinstance(item.get(name), str) and item[name].strip() for name in ("run_id", "evidence_sha256", "rationale", "revisit"))
     right = right and isinstance(item.get("conclusion"), str) and item["conclusion"] in _CONCLUSIONS and (count is None or attempts.kept(count))
     right = right and ("grade" not in item or _graded(item))
+    if right and ("depends_on" in item or "replacement" in item):
+        from . import revisions
+        right = revisions.shape(item)
     return (item, None) if right else (None, run_id if isinstance(run_id, str) and gate._ID.fullmatch(run_id) else None)
 
 
@@ -134,6 +169,7 @@ def _damaged_runs(state):
 
 def resolved_findings(state, *, profile_id=None, run_id=None, stored=None):
     """Yield each finding and the exact interpretation that still applies, if any."""
+    from . import revisions
     found = blind.annotate(state, outcomes.findings(state, profile_id=profile_id, run_id=run_id))
     history, damaged = stored or _stored(state)
     for finding in found:
@@ -152,6 +188,8 @@ def resolved_findings(state, *, profile_id=None, run_id=None, stored=None):
             if latest["conclusion"] == "validated":
                 from .validation import qualify, require_confirmed, require_older
                 try:
+                    if "history_check" in finding and finding["history_check"]["status"] != "verified":
+                        raise coded("uncertain_history", finding["history_check"]["statement"])
                     qualify(state, finding["run_id"], finding["evidence_sha256"])
                     if "grade" in latest:  # One without a grade was recorded before grades existed. It stays under the rules it was made under.
                         require_confirmed(state, finding["run_id"], again=True, tries=latest["grade"].get("tries"))
@@ -171,6 +209,8 @@ def resolved_findings(state, *, profile_id=None, run_id=None, stored=None):
                 finding.update(conclusion=latest["conclusion"], rationale=latest["rationale"], revisit=latest["revisit"])
                 if "grade" in latest:
                     finding["grade"] = latest["grade"]
+                    if (latest["grade"]["grade"] == "confirmed" and exposure.HISTORY_SCOPE not in latest["grade"]["statement"]):
+                        finding["grade"] = {**latest["grade"], "statement": latest["grade"]["statement"] + " " + exposure.HISTORY_SCOPE}
                 applied = latest
         if applied is None and finding.get("conclusion") == "inconclusive":
             # The word stands in every finding from the start. Read alone it looks like somebody's judgment.
@@ -178,6 +218,29 @@ def resolved_findings(state, *, profile_id=None, run_id=None, stored=None):
                                                    "No conclusion that can be read is recorded for this study. One that cannot be read may be about it." if damaged.get(None) else
                                                    "Nobody has recorded a conclusion for this study.")
                                + " The word inconclusive only stands for that.")
+        required = bool(finding.get("has_prerequisites")) and finding.get("evidence_status") == "verified"
+        if "standing" not in finding and (required or revisions.linked(entries) or applicable and applicable[-1][1]["conclusion"] in revisions.POSITIVE):
+            change = revisions.support(state, finding["run_id"], stored=(history, damaged), required=required)
+            if change:
+                revisions.apply(finding, change)
+                if change["status"] == "suspended" and finding.get("conclusion") == "inconclusive":
+                    applied = None
+                elif applied and applied.get("conclusion") in revisions.POSITIVE:
+                    applied = {**applied, "rationale": change["reason"], "revisit": change["next_step"]}
+        if finding.get("evidence_status") != "verified":
+            # A past rationale or grade can quote the result. Keep the history
+            # of decisions without presenting those amounts as current evidence.
+            decisions = []
+            for entry in finding["interpretation_history"]:
+                # The original scope is part of the decision, even when its
+                # present standing is uncertain. It never carries a current grade.
+                saved = entry.get("history_check")
+                decision = {key: entry[key] for key in ("operation_id", "run_id", "evidence_sha256", "recorded_at", "conclusion") if key in entry}
+                if (isinstance(saved, dict) and saved.get("scope") in ("selected_register", "journal", "unknown")
+                        and type(saved.get("anchor_required")) is bool):
+                    decision["history_check"] = {key: saved[key] for key in ("scope", "anchor_required")}
+                decisions.append(decision)
+            finding["interpretation_history"] = decisions
         yield finding, applied
 
 
@@ -250,8 +313,15 @@ def _recall(state, profile_id, run_id, query, include_paused):
             latest = related[0]
             status["latest_outcome"] = {k: latest.get(k) for k in
                                         ("run_id", "evidence_sha256", "evidence_status", "conclusion", "revisit")}
+            if "shows" in latest:
+                status["latest_outcome"]["shows"] = latest["shows"]
+            if "history_check" in latest:
+                status["latest_outcome"]["history_check"] = latest["history_check"]
             if "conclusion_note" in latest:
                 status["latest_outcome"]["conclusion_note"] = latest["conclusion_note"]
+            if "support" in latest:
+                status["latest_outcome"]["support"] = latest["support"]
+                status["next_step"] = latest["support"]["next_step"]
             if "attempts_note" in latest:
                 status["attempts_note"] = status["latest_outcome"]["attempts_note"] = latest["attempts_note"]
             if "standing" in latest:
@@ -271,9 +341,10 @@ def _recall(state, profile_id, run_id, query, include_paused):
     if query:
         needle = query.casefold().strip()
         if needle:
-            found = [f for f in found if needle in encode(f).casefold()]
+            # Not in the words of Jarvis: "no profit was tested" is no study of profit.
+            found = [f for f in found if needle in unsaid(encode(f), lambda said: encode(said)[1:-1]).casefold()]
             ids = {f.get("profile_id") for f in found}
-            statuses = [p for p in statuses if p.get("profile_id") in ids or needle in encode(p).casefold()]
+            statuses = [p for p in statuses if p.get("profile_id") in ids or needle in encode({**p, "latest_outcome": None}).casefold()]
     result = {"findings": found, "profiles": statuses}
     if paused:
         result["paused_left_out"] = len(left_out)

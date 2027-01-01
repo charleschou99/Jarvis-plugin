@@ -8,7 +8,7 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import archive, gate, warm
+from . import archive, gate, period_execution, plan, warm
 from .store import Journal, clean, coded, digest, encode, loads, masked_values
 
 _TAMPERED = "tampered"
@@ -19,11 +19,14 @@ _CODE_CHANGED = ("The installed code gives a different result, and this study ha
 _CANNOT_TELL = ("The installed code gives a different result. This study has neither an archived copy of its code nor a "
                 "settled receipt, so Jarvis cannot tell whether the code or the stored evidence changed.")
 _POINTER = ("profile_id", "revision", "profile_sha256")
+CONFLICT = "The study action or status conflicts with its recorded evidence. Restore the original record."
 
 
 def _sources(db, run):
     """Verify source links and return a fingerprint of exactly the evidence used."""
     from . import approval, datasets, profiles
+    if run.get("action") != "study":
+        return "mismatch", None
     sources = [run]
     try:
         order = db.get(run['parent'])
@@ -60,6 +63,9 @@ def _sources(db, run):
         if checks[0] != expected_check:
             return 'mismatch', None
         sources.append(checks[0])
+        for link in ("training_run_id", "input_provenance"):
+            if run["status"] == "ok" and (run["output"] or {}).get(link) != (run["input"] or {}).get(link):
+                return 'mismatch', None
         provenance = (run['output'] or {}).get('input_provenance') or (run['input'] or {}).get('input_provenance') or {}
         if run['status'] == 'ok' and not provenance:
             return 'missing', None
@@ -90,6 +96,132 @@ def _sources(db, run):
         return 'verified', digest(sources)
     except (ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
         return 'missing', None
+
+
+def _index_matches(row, item, fingerprint, run):
+    return (row['evidence_sha256'] == fingerprint and
+            (row['snapshot'] == encode(item) or row['snapshot'] == encode({**item, 'coverage': _legacy_coverage(run)})))
+
+
+def _facts(db, run):
+    """The approved economics and the observation, independent of tracing, indexing or later replay."""
+    path = []
+    for action in ("study", "order", "approve", "framing"):
+        if run["action"] != action or run["status"] != "ok":
+            raise coded("evidence_incomplete", "The study no longer has its original approval chain.")
+        path.append({key: run[key] for key in ("id", "parent", "action", "created", "factory", "input", "output")})
+        if action != "framing":
+            run = db.get(run["parent"])
+    return digest({"contract": "jarvis-study/1", "records": path})
+
+
+def witness(db, run_id):
+    """Never backfill a witness from the result it is meant to verify. The register commits first.
+
+    A crash can leave a look without a completed study. That look stays spent. No result leaves
+    the engine if its commitment failed. A later index rebuild never writes these receipts.
+    """
+    from . import exposure
+    run = db.get(run_id)
+    if run["action"] != "study" or run["status"] != "ok" or not (run["input"] or {}).get("exposure"):
+        return
+    proof = _facts(db, run)
+    if exposure.attest(db, run_id, proof) != "matched":
+        raise coded("evidence_incomplete", "The exposure register could not retain this study receipt. Its look remains recorded. Reconnect the register before retrying.")
+    db.db.execute("CREATE TABLE IF NOT EXISTS study_proofs (run_id TEXT PRIMARY KEY, facts TEXT NOT NULL)")
+    db.db.execute("INSERT INTO study_proofs VALUES (?,?)", (run_id, proof))
+
+
+def _original(db, run, *, independent=False):
+    """An existing commitment must agree. Its absence in older records is not a verification."""
+    if run["status"] != "ok" or run.get("action") != "study":
+        return False
+    local = None
+    if db.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_proofs'").fetchone():
+        local = db.db.execute("SELECT facts FROM study_proofs WHERE run_id=?", (run["id"],)).fetchone()
+    if not local and not independent:
+        return False
+    proof = _facts(db, run)
+    if local and local[0] != proof:
+        raise coded("evidence_incomplete", "The study or its approved terms changed after it was recorded.")
+    if independent:
+        from . import exposure
+        if exposure.anchor_missing(run["input"] or {}):
+            raise coded("anchor_missing", exposure.REVIEW["anchor_missing"])
+        other = exposure.attestation(db, run["id"], proof, current=True)
+        if other in exposure.REVIEW:
+            raise coded(other, exposure.REVIEW[other])
+        if other == "changed":
+            raise coded("evidence_incomplete", "This study conflicts with the original receipt in the exposure register.")
+        if other == "missing" and local and exposure.local_original(db, run, proof):
+            return True
+        if local and other != "matched":
+            raise coded("evidence_incomplete", "Reconnect the original exposure register to verify this study's receipt.")
+        return other == "matched"
+    return bool(local)
+
+
+def _conflicting_brief(index, order):
+    if not index:
+        return False
+    cached = _json_object(index["snapshot"])
+    return bool(cached and cached.get("evidence_sha256") == index["evidence_sha256"] and
+                cached.get("brief_sha256") and cached["brief_sha256"] != order.get("brief_sha256"))
+
+
+def require_receipt(db, run):
+    """Check source and index against the same journal snapshot without running archived code to display a grade."""
+    _require_pnl(db, run)
+    row = db.db.execute("SELECT source_sha256, snapshot, evidence_sha256, outcome_index.run_id AS indexed FROM outcome_receipts "
+                        "LEFT JOIN outcome_index USING (run_id) WHERE outcome_receipts.run_id=?", (run["id"],)).fetchone()
+    witnessed = _original(db, run, independent=True)
+    status, source = _sources(db, run)
+    item, fingerprint = _project(db, run)
+    item.pop('_pointers', None)
+    # A missing derived row can be reconstructed in memory only with a second matching original.
+    # An existing but conflicting row is evidence of a problem and still blocks confirmation.
+    if not row or status != "verified" or not source or row["source_sha256"] != source or not (
+            _index_matches(row, item, fingerprint, run) if row["indexed"] is not None else witnessed):
+        raise coded("evidence_incomplete", "The study evidence does not match its original receipt.")
+    return fingerprint
+
+
+def intact(db, run):
+    """Whether a result is still what was recorded, and None if nothing on record can tell. A result that was changed raises, whatever its grade is.
+
+    A study from before the receipts has none, and one whose method was missing has a pending one. Then the index decides, and without it the calculation.
+    """
+    _require_pnl(db, run)
+    held = {name: None for name in ("outcome_receipts", "outcome_index")}
+    for name in held:
+        if db.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+            held[name] = db.db.execute(f"SELECT * FROM {name} WHERE run_id=?", (run["id"],)).fetchone()
+    receipt, index = held.values()
+    witnessed = _original(db, run, independent=True)
+    if _conflicting_brief(index, db.get(run["parent"])["output"]):
+        raise coded("evidence_incomplete", "The terms of the approved study changed.")
+    status, source = _sources(db, run)
+    if receipt and receipt["source_sha256"] not in (_UNVERIFIABLE, _UNAVAILABLE):
+        # A lost or damaged index entry says nothing: it is built from the study again. One whose own two copies of the digest agree does, if it holds another result.
+        if (status, source) == ("verified", receipt["source_sha256"]) and not (index and f'"evidence_sha256":"{index["evidence_sha256"]}"' in str(index["snapshot"])
+                                                                               and index["evidence_sha256"] != _project(db, run)[1]):
+            return True
+        raise coded("evidence_incomplete", "The study evidence does not match its original receipt.")
+    changed = status == "mismatch"
+    if index and not changed:
+        item, fingerprint = _project(db, run)
+        item.pop("_pointers", None)
+        if _index_matches(index, item, fingerprint, run):
+            return True
+        changed = True
+    if not changed and witnessed and status == "verified":
+        return True
+    if not changed:
+        verdict = _recompute_verdict(db, run, archive.Archive(db), False).name
+        changed = verdict == "differ"
+    if changed:
+        raise coded("evidence_incomplete", "The study evidence does not match its original record.")
+    return True if verdict == "match" else None
 
 
 def observation_dates(db, run):
@@ -124,6 +256,150 @@ def _legacy_coverage(run):
     return _coverage([r['date'] for r in (run['input'] or {}).get('rows', []) if r.get('date')])
 
 
+def _study_inputs(db, run):
+    """Restore omitted arrays together from the same run, never from a dataset."""
+    given = run["input"]
+    arrays = ("rows", "ledger", "marks") if "pnl" in run["output"] else ("rows",)
+    if all(given.get(key) is not None for key in arrays):
+        return given
+    saved = db.get(run["id"])["input"]
+    # Only the graph's null placeholders may differ. Never repair a changed
+    # charge, an empty attachment or conflicting provenance with a second copy.
+    for key, value in given.items():
+        if key in ("rows", "ledger", "marks") and value is None:
+            continue
+        if key not in saved or digest(value) != digest(saved[key]):
+            raise coded("record_changed", "The shortened record differs from the saved run.")
+    return saved
+
+
+def _execution_status(db, run, order):
+    result = run.get("output")
+    inputs = run.get("input")
+    if period_execution.requested(order) or period_execution.has_pnl(result, inputs) or isinstance(result, dict) and "by_instrument" in result:
+        try:
+            inputs = _study_inputs(db, run)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError, sqlite3.Error):
+            return False
+    if not isinstance(inputs, dict):
+        return False if period_execution.requested(order) or period_execution.has_pnl(result, inputs) else None
+    return period_execution.reader_status(order, inputs.get("rows"), result, inputs=inputs)
+
+
+def _require_pnl(db, run):
+    """An index can repeat the same unsupported P&L as its journal."""
+    if run.get("status", "ok") == "ok" and period_execution.has_pnl(run.get("output"), run.get("input")):
+        if _execution_status(db, run, db.get(run["parent"])["output"]) is False:
+            raise coded("evidence_incomplete", period_execution.WITHHELD)
+
+
+def inconsistent(run):
+    """A failed study can report a failure. It cannot carry a completed result."""
+    if run.get("action", "study") != "study":
+        return True
+    output = run.get("output")
+    return (run.get("status", "ok") != "ok" and output is not None and
+            (not isinstance(output, dict) or not isinstance(output.get("error"), str)
+             or bool(output.keys() - {"error", "type", "code", "findings"})))
+
+
+def readable(db, run):
+    """The output of a finished study as a reader gets it: of a method with period costs the approved result comes first, see ``checks.period_result``."""
+    from . import checks  # It imports this module.
+    if inconsistent(run):
+        return {"withheld": CONFLICT}
+    if (isinstance(run.get("output"), dict) and "training_run_id" in run["output"] and
+            (not isinstance(run.get("input"), dict) or run["output"]["training_run_id"] != run["input"].get("training_run_id"))):
+        return {"withheld": "The training reference does not agree with the recorded inputs."}
+    try:
+        order = db.get(run["parent"])["output"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        order = {}
+    if run.get("status", "ok") != "ok":
+        return run["output"]
+    status = _execution_status(db, run, order)
+    if status is False:
+        return {"withheld": period_execution.WITHHELD}
+    if status:
+        output = run["output"]
+        return {**output, "limitations": [period_execution.NOTICE, *output.get("limitations", ())]}
+    try:
+        if checks.has_scheduled_costs(order) and not _schedule_agrees(db, run, order):
+            return checks.set_aside(run["output"])
+        if not plan.no_interval(order["approved"].get("analysis_method")):
+            if checks.legacy_ledger_problem(order, run["output"]):
+                return checks.set_aside(run["output"])
+            return run["output"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return run["output"]
+    try:
+        rows = run["input"].get("rows")  # The graph reads a study without its rows.
+        return checks.period_result(order, db.get(run["id"])["input"]["rows"] if rows is None else rows, run["output"])
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+        return checks.set_aside(run["output"]) if isinstance(run["output"], dict) else run["output"]
+
+
+def _schedule_agrees(db, run, order):
+    from . import checks
+    try:
+        inputs = _study_inputs(db, run)
+        return checks.stored_costs_agree(order, inputs["rows"], run["output"], inputs=inputs) is True
+    except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, RecursionError, sqlite3.Error):
+        return False
+
+
+def left_open(db, run):
+    """What the reader of a study has to know beside its record (``plan.shows``), or None. It is no part of ``_project``: that is compared with what is stored, and words of one version would
+    make every other version call the study altered."""
+    if inconsistent(run):
+        return CONFLICT
+    try:
+        order = db.get(run["parent"])["output"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        order = {}
+    try:
+        said = plan.shows(order["approved"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        said = None
+    if run.get("status", "ok") != "ok":
+        return said
+    status = _execution_status(db, run, order)
+    if status is not None:
+        notice = period_execution.NOTICE if status else period_execution.WITHHELD
+        return " ".join(filter(None, (notice, said)))
+    if not isinstance(order, dict) or not isinstance(order.get("approved"), dict):
+        return said
+    from . import checks  # It imports this module.
+    if checks.has_scheduled_costs(order) and not _schedule_agrees(db, run, order):
+        return " ".join(filter(None, (plan.COSTS_UNVERIFIED, "The charges do not match the approved schedule.", said)))
+    if not plan.no_interval(order["approved"].get("analysis_method")):
+        if checks.legacy_ledger_problem(order, run["output"]):
+            return " ".join(filter(None, (plan.COSTS_UNVERIFIED, "The original charge schedule is missing and the old period ledger has an unexplained gap.", said)))
+        return said
+    try:
+        inputs = _study_inputs(db, run)
+        agree = checks.stored_costs_agree(order, inputs["rows"], run["output"], inputs=inputs)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        agree = False
+    return said if agree else " ".join(filter(None, (plan.COSTS_UNVERIFIED, said)))
+
+
+def refused(db, run, *, check_training=True):
+    """Why a stored result cannot count as met or missed, or None: it is not what its receipt recorded, or without a settled one its index entry, or its costs do not
+    agree with its rows. A record that is missing says nothing against it. Nothing is calculated by the method for this."""
+    try:
+        if not intact(db, run):
+            return "The original evidence is unavailable and this result cannot be independently reproduced."
+        if check_training and (prior := (run.get("input") or {}).get("training_run_id")):
+            training = db.get(prior)
+            if training["parent"] != run["parent"] or not intact(db, training):
+                return "This result depends on training evidence that cannot be verified."
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, sqlite3.Error):
+        return "The study or its training evidence does not match its original record."
+    said = left_open(db, run)
+    return plan.COSTS_UNVERIFIED if said and said.startswith(plan.COSTS_UNVERIFIED) else None
+
+
 def _project(db, run):
     inp = run['input'] or {}
     output = run['output'] or {}
@@ -146,7 +422,8 @@ def _project(db, run):
     research = profile.get('research') or {}
     brief = order.get('approved') or {}
     provenance = output.get('input_provenance') or inp.get('input_provenance') or {}
-    obs = provenance.get('observations') or {}
+    # A changed report cannot supply identifiers for an otherwise withheld finding.
+    obs = (inp.get('input_provenance') or {}).get('observations') or {}
     checks = next((e['details'] for e in db.entries(run['id']) if e['kind'] == 'eval'), None)
     fingerprint = digest({'input': run['input'], 'output': run['output'], 'checks': checks})
     try:
@@ -194,6 +471,8 @@ def _project(db, run):
     result['revision'] = chosen.get('revision')
     result['profile_sha256'] = chosen.get('profile_sha256')
     result['_pointers'] = pointers
+    if inp.get("prerequisites"):
+        result["has_prerequisites"] = True
     return result, fingerprint
 
 
@@ -334,15 +613,15 @@ def _reproduces(run, result):
 
 
 def _installed_recipe(method, module):
-    """The installed source of an ordered method, or None if it changed or is missing."""
-    path = Path(__file__).resolve().parents[1] / "recipes" / f"{module}.py"
+    """The installed source of an ordered method, or None if it changed, is missing or may not run."""
+    from . import methods
     approved = method.get("implementation_sha256")
-    if not path.is_file():
-        if not approved:
-            raise _CannotRecompute("The analysis method module is missing.")
-        return None
     try:
-        source = path.read_bytes().replace(b"\r\n", b"\n")
+        source = methods.source(module)
+    except (FileNotFoundError, ValueError) as exc:
+        if not approved:
+            raise _CannotRecompute("The analysis method module is missing." if isinstance(exc, FileNotFoundError) else str(exc)) from exc
+        return None
     except OSError as exc:
         raise _CannotRecompute("The analysis method module cannot be read.") from exc
     return source if not approved or hashlib.sha256(source).hexdigest() == approved else None
@@ -356,7 +635,7 @@ def _installed_verdict(run, values):
         return Verdict("match", runtime="installed") if _reproduces(run, analyze(**values)) else Verdict("differ", _DIFFERS)
     except ValueError as exc:
         text = str(exc)
-        if text in (IMPLEMENTATION_CHANGED, NEEDS_IMPLEMENTATION) or "installed analysis method" in text:
+        if text in (IMPLEMENTATION_CHANGED, NEEDS_IMPLEMENTATION) or "installed analysis method" in text or getattr(exc, "code", None) == "method_not_loaded":
             return Verdict("unverifiable", text)
         return Verdict("differ", _DIFFERS)
     except OSError:
@@ -597,6 +876,63 @@ def _nameless(state):
         conn.close()
 
 
+def _withhold(item):
+    """A report can repeat measurements and claims outside the result itself."""
+    item.update(result=None, sample_size=None, conclusion="inconclusive", revisit=None,
+                limitations=None, unit=None, input_provenance={}, error=None)
+    item.pop("replay", None)
+    if (item.get("shows") or "").startswith(period_execution.NOTICE):
+        item["shows"] = period_execution.WITHHELD
+
+
+def _check_register(db, records):
+    """Re-read the current register even on a journal cache hit. Never cache this overlay.
+
+    Older journals can have a look without an independent receipt. Keep them readable and
+    distinguish an unregistered study from one whose own receipt is missing or disagrees.
+    """
+    from . import exposure
+    observed = {}
+    checks = [(item, item.pop("_receipt_check")) for item in records if "_receipt_check" in item]
+    if not checks:
+        return records
+    try:
+        path, _ = exposure._location(db)
+        if path.is_file():
+            with exposure._reading(path, db=db) as archive_db:
+                if not archive_db.in_transaction:
+                    archive_db.execute("BEGIN")
+                for item, (proof, _) in checks:
+                    look = exposure._key("look", item["run_id"])
+                    if not archive_db.execute("SELECT 1 FROM looks WHERE look=?", (look,)).fetchone():
+                        value = "unregistered"
+                    else:
+                        value = exposure._active_receipt(archive_db, db, item["run_id"], look, proof)
+                    observed[item["run_id"]] = value
+        else:
+            observed = {item["run_id"]: "unregistered" for item, _ in checks}
+    except (exposure.Unavailable, sqlite3.Error, OSError, TypeError, AttributeError):
+        observed.clear()
+    for item, (proof, required) in checks:
+        seen = observed.get(item["run_id"], "unknown")
+        result = item.get("result")
+        look = result.get("exposure") if isinstance(result, dict) else None
+        if isinstance(look, dict) and exposure.anchor_missing(result):
+            seen = "anchor_missing"
+        if (item.get("partition") in ("holdout", "confirmation") and isinstance(look, dict)
+                and (look.get("checked_against") == "shared register" or seen in exposure.REVIEW or seen == "changed")):
+            item["history_check"] = exposure.history_check(look, seen)
+        original = (required and seen in ("missing", "unregistered") and
+                    exposure.local_original(db, db.get(item["run_id"]), proof))
+        if seen in exposure.REVIEW or seen == "changed" or required and seen != "matched" and not original:
+            item.update(evidence_status="mismatch" if seen == "changed" else "unverifiable",
+                        evidence_reason=exposure.REVIEW.get(seen, "The original receipt could not be verified. Reconnect the original register before relying on this study."))
+            _withhold(item)
+        if seen in ("unregistered", "unknown"):
+            item["registration"] = {"status": seen, "note": "This look cannot be verified in the selected register. Reconcile the folder before claiming fresh data."}
+    return records
+
+
 def _findings(state, profile_id, run_id, replays):
     path = Path(state) / 'journal.sqlite3'
     if not path.exists():
@@ -609,13 +945,17 @@ def _findings(state, profile_id, run_id, replays):
         if key is not None:
             if gate.governed():
                 key = warm.digest(key, "archived code allowed" if gate.replay_allowed() else "archived code refused")
-            cached = warm.get(key)
-            if cached is not None:
-                return cached
             try:
                 db = Journal.reader(state, snapshot=raw)
             except sqlite3.Error:
                 key = db = None
+            else:
+                cached = warm.get(key)
+                if cached is not None:
+                    try:
+                        return _check_register(db, cached)
+                    finally:
+                        db.db.close()
     if db is None:
         db = Journal.reader(state)
     conn = db.db
@@ -638,7 +978,7 @@ def _findings(state, profile_id, run_id, replays):
         for rid in saved.keys() | runs.keys():
             row = saved.get(rid)
             reason = runtime = warning = None
-            pointers = []
+            pointers, said = [], None
             try:
                 if rid not in runs:
                     cached = loads(row['snapshot'])
@@ -652,7 +992,7 @@ def _findings(state, profile_id, run_id, replays):
                     except (ValueError, json.JSONDecodeError):
                         raise _CannotRecompute('Study record is unreadable.') from None
                     item, fingerprint = _project(db, run)
-                    pointers = item.pop('_pointers', [])
+                    pointers, said = item.pop('_pointers', []), left_open(db, run)
                     status, source_hash = _sources(db, run)
                     receipt = conn.execute('SELECT source_sha256 FROM outcome_receipts WHERE run_id=?',
                                            (rid,)).fetchone() if has_receipts else None
@@ -687,9 +1027,7 @@ def _findings(state, profile_id, run_id, replays):
                         elif not row or not receipt:
                             status = 'unindexed'
                             reason = None
-                        elif (fingerprint != row['evidence_sha256']
-                              or (encode(item) != row['snapshot']
-                                  and encode({**item, 'coverage': _legacy_coverage(run)}) != row['snapshot'])):
+                        elif not _index_matches(row, item, fingerprint, run):
                             status = 'mismatch'
                             reason = 'The outcome index does not match the stored study.'
                         else:
@@ -727,7 +1065,23 @@ def _findings(state, profile_id, run_id, replays):
                     method = analysis_method(db.get(item['order_run_id'])['output']) or {}
                     if (method.get('module'), method.get('implementation_sha256')) not in shipped:
                         key = None
+            if status == 'verified' and item.get('status') == 'ok':
+                try:
+                    local = _original(db, run)
+                    if (run["input"] or {}).get("exposure") or local:
+                        item["_receipt_check"] = (_facts(db, run), local)
+                except (ValueError, sqlite3.Error, KeyError, TypeError, AttributeError):
+                    status, reason = 'mismatch', 'The result or approved terms do not match the original study commitment.'
+            if status == 'verified' and said and said.startswith(plan.COSTS_UNVERIFIED):
+                # A faithful replay can reproduce a wrong published mean. Do not reuse it as verified evidence.
+                status, reason = 'unverifiable', said
+            if status == 'verified' and item.get('result') is not None:
+                item['result'] = readable(db, run)
+                if isinstance(item['result'], dict) and item['result'].get('limitations') is not None:
+                    item['limitations'] = item['result']['limitations']
             item['evidence_status'] = status
+            if said:
+                item['shows'] = said
             if status == 'verified' and runtime:
                 # Which code reproduced the result. An archived method says nothing about the installed one.
                 bound = archive.link(db, rid)
@@ -737,10 +1091,7 @@ def _findings(state, profile_id, run_id, replays):
             if reason and status != 'verified':
                 item['evidence_reason'] = reason
             if status != 'verified':
-                item['conclusion'] = 'inconclusive'
-                item['result'] = None
-                item['sample_size'] = None
-                item['revisit'] = None
+                _withhold(item)
             identities = {item.get('profile_id')}
             identities.update(pointer.get('profile_id') for pointer in pointers)
             if row is not None:
@@ -761,6 +1112,6 @@ def _findings(state, profile_id, run_id, replays):
         result = sorted(records, key=lambda x: (x['created'], x['run_id']), reverse=True)
         if key is not None:
             warm.put(key, result)
-        return result
+        return _check_register(db, result)
     finally:
         conn.close()

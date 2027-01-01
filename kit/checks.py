@@ -1,9 +1,9 @@
 """Fixed checks of a study on its training rows, before anybody opens the holdout.
 
-``run(order, rows, result, context=...)`` returns findings. A blocker keeps the holdout shut, a warning is shown. Nothing here reads a
-file, a journal or the holdout, and nothing decides about an idea: a check says what is wrong with the evidence and how to repair it.
+``run(order, rows, result, context=...)`` returns findings. A blocker keeps the holdout shut, a warning is shown. The optional
+period execution check compares installed method bytes. No check opens a journal, source ledger or holdout.
 
-    {"code": str, "severity": "blocker" | "warning", "statement": str, "fix": str, "evidence": dict}
+    {"code": str, "severity": "blocker" | "warning" | "note", "statement": str, "fix": str, "evidence": dict}
 
 ``context`` holds what the rows cannot show:
 
@@ -17,6 +17,7 @@ file, a journal or the holdout, and nothing decides about an idea: a check says 
     custody        how the holdout is kept (kit/custody.status). Without it no statement that the holdout is protected can be true
     cost_basis     what the researcher says the costs are, or None
     designs        {"approved": digest, "run": digest} and, if known, ``approved_at``
+    execution_withheld  True if the stored run failed its own input or evidence check
 
 A key that is absent gives the warning ``not_checked`` that names what was not checked. Something that is there and cannot be read
 gives the blocker ``not_checked``: it is never treated as fine.
@@ -25,19 +26,22 @@ An awkward study is not a wrong one. High turnover, few instruments, fat tails a
 for a large effect and for one that chance does not explain, and stay silent otherwise. ``behavior_tests/fixtures/checks_error_rates.py``
 measures how often they miss a planted fault and how often they stop a clean study.
 """
+from calendar import monthrange
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
+from fractions import Fraction
 import math
 import re
 from statistics import fmean, median, stdev
 
-from . import datasets, exposure, grades as grades_of, plain_words, power, protection_words, specification, validity
+from . import charges, datasets, exposure, grades as grades_of, period_execution, plain_words, power, protection_words, specification, validity
 from .cost_words import AMOUNT, SIDE, TRIP, _numeral, _ranges, in_digits, readings, scale, stated_costs
-from .plan import above
+from .plan import above, forecast_basis, no_interval, period_costs, series_reference, stored_contract, version
 from .profiles import analysis_method
 from .store import coded, digest
 
 BLOCKER, WARNING = "blocker", "warning"
+NOTE = "note"  # Shown, and nothing to accept: it is said elsewhere on the screen or changes no decision.
 NOT_CHECKED = "not_checked"
 CODES = ("future_data", "future_data_suspected", "timing_not_shown", "costs_missing", "costs_wrong", "edge_dies_at_double_cost", "too_little_data",
          "one_bet", "unreported_attempts", "earlier_look", "false_capability", "changed_design", "not_identified", NOT_CHECKED)
@@ -87,14 +91,19 @@ def _finding(code, severity, statement, fix, **evidence):
     return {"code": code, "severity": severity, "statement": statement, "fix": fix, "evidence": evidence}
 
 
-def _number(value):
+def _decimal(value):
+    """Keep a finite decimal intact for exact ranking and payment checks."""
     try:
-        found = float(Decimal(str(value).strip()))
+        found = Decimal(str(value).strip())
     except (InvalidOperation, ValueError):
-        found = math.nan
-    if isinstance(value, bool) or not math.isfinite(found):
+        found = Decimal("NaN")
+    if isinstance(value, bool) or not found.is_finite() or not math.isfinite(float(found)):
         raise Unreadable("A number in the training rows or in the result is missing or is no number.")
     return found
+
+
+def _number(value):
+    return float(_decimal(value))
 
 
 def _show(value, digits=4):
@@ -179,7 +188,7 @@ def _formula_scores(order, rows):
     from lab import panel_formula
     method = analysis_method(order)
     found = panel_formula.evaluate(method["score"]["formula"], rows, method)
-    return [None if found.get(number) is None else float(found[number]) for number in range(1, len(rows) + 1)]
+    return [None if found.get(number) is None else _decimal(found[number]) for number in range(1, len(rows) + 1)]
 
 
 def lookback(order):
@@ -190,16 +199,17 @@ def lookback(order):
     return panel_formula.lookback(score["formula"], method["score_inputs"]) if score.get("kind") == "formula" else 0
 
 
-def periods(order, rows):
-    """A panel as its periods in time order: {"key", "decision", "entry", "exit", "rows": {instrument: {...}}}. Numbers are floats.
+def periods(order, rows, *, exact=False):
+    """A panel as its periods in time order: {"key", "decision", "entry", "exit", "rows": {instrument: {...}}}. Scores retain their decimal order.
 
     A blank score is no score. The first periods, which a formula needs before it has a full window, are left out as the method does.
     """
     where, method, rows = columns(order, rows), analysis_method(order), [row for _, row in studied(order, rows)]
     kind = (method.get("score") or {}).get("kind")
     scores = _formula_scores(order, rows) if kind == "formula" else [
-        _number(row[method["score"]["column"]]) if row[method["score"]["column"]].strip() else None for row in rows]
+        _decimal(row[method["score"]["column"]]) if row[method["score"]["column"]].strip() else None for row in rows]
     benchmark = (method.get("benchmark") or {}).get("column")
+    amount = _decimal if exact else _number
     groups = {}
     for row, score in zip(rows, scores):
         entry = datasets._moment(row[where["entry"]].strip())
@@ -207,13 +217,15 @@ def periods(order, rows):
         group = groups.setdefault(row[where["exit"]].strip(), {
             "key": row[where["exit"]].strip(), "entry": entry, "exit": exit_, "rows": {},
             "decision": datasets._moment(row[where["decision"]].strip()) if where["decision"] else entry,
-            "benchmark": _number(row[benchmark]) if benchmark else 0.0})
+            "benchmark": amount(row[benchmark]) if benchmark else 0})
         name = row[where["instrument"]].strip()
         if not name or name in group["rows"]:
             raise Unreadable("A period lists an instrument twice or has a row without an instrument.")
-        group["rows"][name] = {"score": score, "outcome": _number(row[where["outcome"]]),
-                               **{key: _number(row[where[key]]) if where[key] else 0.0 for key in ("trade_cost", "hold_cost")}}
-        group["rows"][name]["exit_cost"] = _number(row[where["exit_cost"]]) if where["exit_cost"] else group["rows"][name]["trade_cost"]
+        if exact and benchmark and group["benchmark"] != amount(row[benchmark]):
+            raise Unreadable("The rows of one period disagree about their benchmark.")
+        group["rows"][name] = {"score": score, "outcome": amount(row[where["outcome"]]),
+                               **{key: amount(row[where[key]]) if where[key] else 0 for key in ("trade_cost", "hold_cost")}}
+        group["rows"][name]["exit_cost"] = amount(row[where["exit_cost"]]) if where["exit_cost"] else group["rows"][name]["trade_cost"]
     # By name, so that nothing below depends on the order of the file.
     ordered = [{**groups[key], "rows": dict(sorted(groups[key]["rows"].items()))} for key in sorted(groups)]
     ordered = ordered[lookback(order):]
@@ -222,20 +234,23 @@ def periods(order, rows):
     return ordered
 
 
-def weights(rule, scores):
+def weights(rule, scores, *, exact=False):
     """{instrument: weight} of one period. Ties break by the name of the instrument."""
-    ranked = sorted((name for name, score in scores.items() if score is not None), key=lambda name: (-scores[name], name))
+    # Unary minus rounds a Decimal to the current context. An exact descending
+    # sort with a stable name order only breaks ties when the scores are equal.
+    ranked = sorted(sorted(name for name, score in scores.items() if score is not None), key=scores.get, reverse=True)
+    one = Fraction(1) if exact else 1
     if rule["kind"] == "sign":
-        return {name: math.copysign(1 / len(ranked), scores[name]) for name in ranked if scores[name]}
+        return {name: (one if scores[name] > 0 else -one) / len(ranked) for name in ranked if scores[name]}
     if rule["kind"] == "long_only":
-        return {name: 1 / rule["count"] for name in ranked[:rule["count"]]} if len(ranked) >= rule["count"] else {}
+        return {name: one / rule["count"] for name in ranked[:rule["count"]]} if len(ranked) >= rule["count"] else {}
     side = rule["per_side"]
-    return {**{name: 1 / side for name in ranked[:side]}, **{name: -1 / side for name in ranked[-side:]}} if len(ranked) >= 2 * side else {}
+    return {**{name: one / side for name in ranked[:side]}, **{name: -one / side for name in ranked[-side:]}} if len(ranked) >= 2 * side else {}
 
 
-def books(order, groups):
+def books(order, groups, *, exact=False):
     rule = analysis_method(order)["weighting"]
-    return [weights(rule, {name: row["score"] for name, row in group["rows"].items()}) for group in groups]
+    return [weights(rule, {name: row["score"] for name, row in group["rows"].items()}, exact=exact) for group in groups]
 
 
 def keeps(order):
@@ -243,12 +258,13 @@ def keeps(order):
     return (analysis_method(order) or {}).get("between_periods") == "held"
 
 
-def book_returns(groups, held, factor=1.0, *, kept=False):
+def book_returns(groups, held, factor=1, *, kept=False, exact=False):
     """[{"gross", "cost", "net", "by_instrument"}] per period, as fractions. The book starts and ends flat and both trades are charged.
 
     It is flat too on the days between an exit and a later entry, for which the rows have no return, unless it is ``kept``. Each instrument bears the benchmark by its share of
     the book, so that the parts of a period add up to its net return.
     """
+    total = sum if exact else math.fsum
     before, found = {}, []
     for number, (group, book) in enumerate(zip(groups, held)):
         rows, parts = group["rows"], {}
@@ -256,16 +272,16 @@ def book_returns(groups, held, factor=1.0, *, kept=False):
             before = {}
         last = number == len(groups) - 1 or not kept and datasets._later(groups[number + 1]["entry"], group["exit"])
         for name in book.keys() | before.keys():
-            weight, changed = book.get(name, 0.0), abs(book.get(name, 0.0) - before.get(name, 0.0))
+            weight, changed = book.get(name, 0), abs(book.get(name, 0) - before.get(name, 0))
             row = rows.get(name)
             if row is None:  # It left the panel, so it was sold at the end of the period before.
-                parts[name] = (0.0, factor * changed * groups[number - 1]["rows"][name]["exit_cost"])
+                parts[name] = (0, factor * changed * groups[number - 1]["rows"][name]["exit_cost"])
                 continue
-            closed = abs(weight) * row["exit_cost"] if last else 0.0
+            closed = abs(weight) * row["exit_cost"] if last else 0
             parts[name] = (weight * row["outcome"], factor * (changed * row["trade_cost"] + closed + abs(weight) * row["hold_cost"]))
-        gross, cost, size = math.fsum(part[0] for part in parts.values()), math.fsum(part[1] for part in parts.values()), math.fsum(map(abs, book.values()))
+        gross, cost, size = total(part[0] for part in parts.values()), total(part[1] for part in parts.values()), total(map(abs, book.values()))
         found.append({"gross": gross, "cost": cost, "net": gross - cost - group["benchmark"],
-                      "by_instrument": {name: gain - paid - (group["benchmark"] * abs(book.get(name, 0.0)) / size if size else 0.0) for name, (gain, paid) in parts.items()}})
+                      "by_instrument": {name: gain - paid - (group["benchmark"] * abs(book.get(name, 0)) / size if size else 0) for name, (gain, paid) in parts.items()}})
         before = book
     return found
 
@@ -277,18 +293,23 @@ def if_held(order, rows, result):
     is calculated as sold, which costs more. Only what changes with that is calculated again: the value of each period and the mean cost.
     """
     method = analysis_method(order) or {}
-    if study_type(order) != "portfolio" or not method.get("trade_cost_column") or "between_periods" in method:
+    # An execution receipt binds one estimate. A separate trading charge would
+    # invalidate it, so there is no alternate turnover bill to calculate.
+    if (study_type(order) != "portfolio" or not method.get("trade_cost_column") or "between_periods" in method
+            or period_execution.requested(order, rows)):
         return None
-    groups = periods(order, rows)
+    groups = periods(order, rows, exact=True)
     gaps = sum(datasets._later(after["entry"], before["exit"]) for before, after in zip(groups, groups[1:]))
     if not gaps:
         return None
-    parts = book_returns(groups, books(order, groups), kept=True)
-    values, cost = {group["key"]: 100 * part["net"] for group, part in zip(groups, parts)}, 100 * fmean(part["cost"] for part in parts)
     held = {**method, "between_periods": "held"}
-    return ({**order, "analysis_method": held, "approved": {**order["approved"], "analysis_method": held}},
-            {**{name: value for name, value in result.items() if name != "interval_95"}, "by_event": values, "mean_excess_change": fmean(values.values()), "cost_mean": cost},
-            {"gaps": gaps, "periods": len(groups), "mean": net_mean(order, result), "cost": _number(result["cost_mean"]), "mean_if_held": fmean(values.values()), "cost_if_held": cost})
+    alternative = {**order, "analysis_method": held, "approved": {**order["approved"], "analysis_method": held}}
+    parts = _portfolio_parts(alternative, groups, books(alternative, groups, exact=True))
+    values = {group["key"]: float(100 * part["net"]) for group, part in zip(groups, parts, strict=True)}
+    mean, cost = (float(portfolio_mean(parts, key)) for key in ("net", "cost"))
+    return (alternative,
+            {**{name: value for name, value in result.items() if name != "interval_95"}, "by_event": values, "mean_excess_change": mean, "cost_mean": cost},
+            {"gaps": gaps, "periods": len(groups), "mean": net_mean(order, result), "cost": _number(result["cost_mean"]), "mean_if_held": mean, "cost_if_held": cost})
 
 
 def ranks(values):
@@ -385,7 +406,7 @@ def _centred(groups, pooled):
     for group in groups:
         scores = {name: row["score"] for name, row in group["rows"].items() if row["score"] is not None}
         middle = whole if pooled or not scores else fmean(scores.values())
-        found.append({name: score - middle for name, score in scores.items()})
+        found.append({name: float(score) - middle for name, score in scores.items()})
     return found
 
 
@@ -403,13 +424,17 @@ def _absent(order, what):
     return (Unreadable if known else NotEnough)(f"The result has no {what}.")
 
 
-def _signed_values(order, rows, result):
+def _signed_values(order, rows, result, *, exact=False):
     """[(observation, value after costs)] in the unit of the study, in the order of the result."""
     values = result.get("by_event")
     if not isinstance(values, dict) or not values:
         raise _absent(order, "value for each observation")
-    cost = _event_cost(order) if deducts_no_cost(order) else 0.0
-    return [(name, _number(value) - cost) for name, value in values.items()]
+    if deducts_no_cost(order):
+        cost = _event_cost(order, exact=True)
+        gross = _paired_amounts(order, rows, values)
+        net = [(name, gross[name] - cost) for name in values]
+        return net if exact else [(name, float(value)) for name, value in net]
+    return [(name, _number(value)) for name, value in values.items()]
 
 
 def deducts_no_cost(order):
@@ -418,16 +443,106 @@ def deducts_no_cost(order):
     return method.get("module") == "paired_event_change" or (method.get("module") is None and method.get("id") == "paired-event-change")
 
 
-def _event_cost(order):
+def _event_cost(order, *, exact=False):
     stated = order["approved"].get("round_trip_cost")
-    return 0.0 if stated in (None, "") else _number(stated)
+    return (_period_amount if exact else _number)(0 if stated in (None, "") else stated)
 
 
-def net_mean(order, result):
-    """The mean after costs, in the unit of the study."""
+def _paired_amounts(order, rows, events):
+    """Gross contributions in execution order, recovering digits lost by the paired recipe."""
+    reported = {name: _period_amount(value) for name, value in events.items()}
+    if not rows:
+        return reported
+    method = analysis_method(order)
+    before, after = method.get("before"), method.get("after")
+    rule = method.get("benchmark") or {}
+    control = rule.get("column") if rule.get("kind") != "zero" else None
+    amounts = {}
+    with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+        for row in specification.used_rows(order, rows):
+            name = row["event_id"].strip()
+            if name not in reported or name in amounts:
+                raise Unreadable("The events of the result do not match its rows.")
+            amount = reported[name]
+            if before in row and after in row and (rule.get("kind") == "zero" or control in row):
+                # Restore digits only when the observed value agrees with
+                # the calculation the recipe actually performed.
+                a, b = _decimal(row[after]), _decimal(row[before])
+                benchmark = _decimal(row[control]) if control else Decimal(0)
+                if amount == a - b - benchmark:
+                    amount = _period_amount(a) - _period_amount(b) - _period_amount(benchmark)
+            amounts[name] = amount
+    if len(amounts) != len(reported):
+        raise Unreadable("The events of the result do not match its rows.")
+    return amounts
+
+
+def paired_gross(order, result, *, rows=None):
+    """Mean paired change before costs, retaining the precision of the observations."""
     if result.get("mean_excess_change") is None:
         raise _absent(order, "mean per observation")
-    return _number(result["mean_excess_change"]) - (_event_cost(order) if deducts_no_cost(order) else 0.0)
+    gross = _period_amount(result["mean_excess_change"])
+    events = result.get("by_event")
+    if isinstance(events, dict) and events:
+        # The paired recipe can round both the running sum and its quotient.
+        # Recognize either that result or the rounded exact quotient. A
+        # standalone comparison can explicitly supply a different mean.
+        amounts = _paired_amounts(order, rows, events)
+        actual = sum(amounts.values()) / len(amounts)
+        with localcontext(Context(prec=28, rounding=ROUND_HALF_EVEN)):
+            rounded = Decimal(actual.numerator) / actual.denominator
+            if gross != rounded:
+                # Stored dictionaries sort their keys. The running sum at
+                # execution used the eligible rows in their original order.
+                rounded = sum(_decimal(events[name]) for name in amounts) / len(amounts)
+            if gross == rounded:
+                gross = actual
+    return gross
+
+
+def _paired_net_mean(order, result, *, rows=None):
+    """Deduct one approved round trip from the unrounded mean of paired events."""
+    return paired_gross(order, result, rows=rows) - _event_cost(order, exact=True)
+
+
+def paired_limit(order):
+    """A paired criterion is gross. A net observation must exceed the corresponding net limit and zero."""
+    stated = (order["approved"].get("validation_criteria") or {}).get("mean_excess_above", 0)
+    return max(Fraction(0), _period_amount(stated) - _event_cost(order, exact=True))
+
+
+def net_mean(order, result, *, rows=None):
+    """The mean after costs, in the unit of the study."""
+    if deducts_no_cost(order):
+        return float(_paired_net_mean(order, result, rows=rows))
+    if result.get("mean_excess_change") is None:
+        raise _absent(order, "mean per observation")
+    return _number(result["mean_excess_change"])
+
+
+def cost_stress(order, result, factor, *, ledger=None, rows=None):
+    """Net, mean charge and stressed net. Compare the decimal amounts before converting for display."""
+    if ledger is not None:
+        costs, net = ledger
+        cost = sum(costs) / len(costs)
+    else:
+        if result.get("mean_excess_change") is None:
+            raise _absent(order, "mean per observation")
+        if study_type(order) == "event":
+            cost = _event_cost(order, exact=True)
+        else:
+            cost = _period_amount(result["cost_mean"])
+        net = _paired_net_mean(order, result, rows=rows) if deducts_no_cost(order) else _period_amount(result["mean_excess_change"])
+        if rows and study_type(order) == "portfolio":
+            # The public means have 28 significant digits. When they describe
+            # this book, stress the payments themselves, before either rounding.
+            # Standalone comparisons may explicitly supply a different mean.
+            from . import panels
+            book = portfolio_ledger(order, rows)
+            exact_net, exact_cost = (portfolio_mean(book, key) for key in ("net", "cost"))
+            if net == Fraction(panels.text(exact_net)) and cost == Fraction(panels.text(exact_cost)):
+                net, cost = exact_net, exact_cost
+    return net, cost, net - (_period_amount(factor) - 1) * cost
 
 
 # ---------------------------------------------------------------- time
@@ -536,8 +651,15 @@ def _future_data(order, rows, result, context):
     before it starts. Also a score that is read from the outcome or cost column, a rule that chooses rows by the outcome, a universe that is said to be picked by it, and a date that is blank
     or cannot be read. One row is enough.
     timing_not_shown: no availability column, one that has the day of the entry and no time, or no decision and no entry to compare it with.
+    A plan that says that revised values were used as if they had been known at the time gives future_data too: it blocks a claim to confirm, and an estimate stays exploratory.
     """
-    found = timing(order, rows)
+    found, (kept, told) = timing(order, rows), version(context.get("plan"))
+    if kept == "revised_later":
+        yield _finding("future_data", BLOCKER if context["plan"]["claim"] == "confirm" else WARNING, "The plan says that values were revised later and used as if they had been known at the time. So the study uses something that nobody knew when it decided"
+                       + ("." if context["plan"]["claim"] == "confirm" else ", and its result stays exploratory.") + f" The version of the data: {told}.",
+                       "Use the values as they were first known: register them as a new version and train again. Otherwise the study can only estimate, as an idea to look at again.", data_version=kept)
+    # Two doubts about the same thing, when something was known, are said in one finding.
+    also = f" The version of the data is {told} as well." if kept == "unknown" else ""
     where, method = found["where"], analysis_method(order) or {}
     score = method.get("score") if isinstance(method.get("score"), dict) else {}
     taken = {where[name] for name in ("outcome", "trade_cost", "exit_cost", "hold_cost", "exit")} - {None}
@@ -557,13 +679,13 @@ def _future_data(order, rows, result, context):
                        counts={what: len(numbers) for what, numbers in (*found["wrong"].items(), *found["unreadable"].items())}, score_reads=sorted(read), chosen_by=[list(pair) for pair in chosen], picked=picked,
                        compared="Two times are compared as moments, a plain date by its calendar day. The same day is not called later.", same_day_without_a_time=found["undecided"])
     if not where["available"]:
-        yield _finding("timing_not_shown", WARNING, "No column says when the information behind each decision became public, so its timing rests on trust.",
+        yield _finding("timing_not_shown", WARNING, "No column says when the information behind each decision became public, so its timing rests on trust." + also,
                        "Add a column available_at with the date or time at which each row's information could first be used.", columns=sorted(rows[0]))
     elif not where["decision"] and not where["entry"]:
-        yield _finding("timing_not_shown", WARNING, "No column says when a row was decided or entered, so its information could not be compared with that.",
+        yield _finding("timing_not_shown", WARNING, "No column says when a row was decided or entered, so its information could not be compared with that." + also,
                        "Add the columns decision_date and entry_date.", columns=sorted(rows[0]))
     elif found["undecided"]:
-        yield _finding("timing_not_shown", WARNING, f"In {found['undecided']} of {len(rows)} rows the information has the same day as the entry, and no time shows that it came first.",
+        yield _finding("timing_not_shown", WARNING, f"In {found['undecided']} of {len(rows)} rows the information has the same day as the entry, and no time shows that it came first." + also,
                        "Give both as times with their offset from UTC, or enter on the next day.", rows=found["undecided"])
 
 
@@ -598,9 +720,12 @@ def leak(order, rows):
     series, share, scores = _pairs(groups), persistence(order, groups), _centred(groups, pooled)
     fresh = [[]] + [[(score - share * before[name], group["rows"][name]["outcome"]) for name, score in now.items() if name in before]
                     for before, now, group in zip(scores, scores[1:], groups[1:])]
-    level = _estimate(association(order, groups), reach)
+    contributions = association(order, groups)
+    level = _estimate(contributions, reach)
     if level is None:
-        raise NotEnough(f"Fewer than {FEW_PERIODS} periods are too few to tell a leak from a forecast.")
+        usable = sum(value is not None for value in contributions)
+        raise NotEnough(f"Only {usable} of {len(groups)} periods contribute to the score and outcome correlation. "
+                        f"The check needs at least {FEW_PERIODS} usable periods.")
     measures = {"score": level, "new part of the score": _estimate(_together(fresh, pooled), reach)}
     own = _estimate(_together(past, pooled), reach)
     foretold = abs(own[0]) if own and abs(own[0]) > CERTAIN * own[1] else 0.0
@@ -875,6 +1000,23 @@ _MONEY = re.compile(r"\b(?:mak(?:es?|ing)|made|gain(?:s|ed)?|yield(?:s|ed)?) (?:
 _SAYS_NOTHING = re.compile(r"\bbefore (?:any |all |trading |transaction )?costs\b|\b(?:no|without (?:an?|any)?) ?(?:statement|claim|word|conclusion|promise)s? (?:about|on|of|that)\b|\bsays nothing (?:about|on)\b", re.I)
 
 
+# A side remark that opens a sentence or follows a comma, up to its own comma: "Although nothing is certain, the strategy makes money". Without that comma nobody can tell where it ends.
+_ASIDE = re.compile(r"(?:^|(?<=[,;]))\s*(?:even|when|while|although|though|because|despite)\b[^,;]*[,;]", re.I)
+# Costs that are not small deny no profit: "even when transaction costs are not negligible". Costs that are not charged or not modelled do.
+_COSTS_ARE_NOT = re.compile(r"\b(?:costs?|fees?|commissions?|slippage|spreads?)(?: of \w+)?(?: that| which)? (?:cannot be (?:ignored|neglected)|(?:(?:is|are|was|were|be) (?:not|no longer|far from)|(?:is|are|was|were)n't)(?: (?:so|too|very|that|exactly))? (?:negligible|trivial|minor|tiny|small|low|large|big|high|zero))\b", re.I)
+_LOSES = re.compile(r"\bunprofitabl[ey]\b|\b(?:los(?:es?|ing)|lost) money\b|\bstop(?:s|ped)? (?:being|earning|making)\b|\b(?:disappear|vanish)\w*|\bunknown\b|\bremains? to be\b|\bleft to\b", re.I)
+
+
+def _claimed(said):
+    """Whether a sentence about a ranking claims money, and does not deny it. "Not only profitable" claims. A denial in the main part covers its side remarks too."""
+    def claims(part):
+        return any(words.search(part) for words in (*_TRADES, _MONEY))
+    if not _NOT.search(said) or _DOUBLE.search(said):
+        return claims(said) and not _NO_TRADE.search(said)
+    main = _COSTS_ARE_NOT.sub(" ", _ASIDE.sub(" ", said))
+    return not _NOT.search(main) and not _LOSES.search(main) and any(claims(part) and not _NOT.search(part) for part in (main, *_ASIDE.findall(said)))
+
+
 def tradable(order):
     """The sentence of the hypothesis or question that speaks of money earned by trading, or None. A portfolio is always one.
     For a prediction study the deliverable is read too, and what a company earns is no claim."""
@@ -885,10 +1027,10 @@ def tradable(order):
         for sentence in sentences(text):
             said = _NAMED.sub(" event ", sentence)
             if ranks:
-                # "It is not claimed to be profitable" and "whether it earns money is not tested here" deny a claim. "Not only profitable" makes one.
-                said = "" if _SAYS_NOTHING.search(said) or _NOT.search(sentence) and not _DOUBLE.search(sentence) else _OF_A_COMPANY.sub(" figure ", said)
+                # "It is not claimed to be profitable" and "whether it earns money is not tested here" deny a claim.
+                said = "" if _SAYS_NOTHING.search(said) else _OF_A_COMPANY.sub(" figure ", said)
                 said = said if _SOMEBODY_TRADES.search(said) else _EARNS.sub("have", said)
-            if not _NO_TRADE.search(sentence) and any(words.search(said) for words in (*_TRADES, *([_MONEY] if ranks else []))):
+            if _claimed(said) if ranks else not _NO_TRADE.search(sentence) and any(words.search(said) for words in _TRADES):
                 return sentence
     return None
 
@@ -1025,6 +1167,514 @@ def _untrue_costs(order, context, charged, kind):
                     yield found[0]
 
 
+def _period_charges(order, rows, result, *, exact=False):
+    """Reconcile the reviewed method's period ledger in study units before counting any cost: (the cost of each period, the mean after costs).
+
+    A period costs nothing only when it has valid quotes, no position, no position before it and so no trade, and then no return either.
+    """
+    method = analysis_method(order)
+    contract = period_costs(method)
+    if (not contract or not method.get("implementation_sha256") or order["approved"].get("analysis_method") != method
+            or order["approved"].get("round_trip_cost") is not None):
+        raise Unreadable("The approved period cost settings or implementation cannot be verified.")
+    costs, mean = _reconcile(order, contract, rows, result)
+    return (costs, mean) if exact else (list(map(float, costs)), float(mean))
+
+
+def has_scheduled_costs(order):
+    """An optional commitment in the approved evidence plan. Old results keep their original meaning."""
+    plan = (order.get("approved") or {}).get("evidence_plan")
+    return isinstance(plan, dict) and "costs" in plan
+
+
+def _check_portfolio_rates(schedule, order, rows, result):
+    """Check the rate on every payment and the total paid, including exits. A correct average can conceal wrong groups."""
+    groups = periods(order, rows, exact=True)
+    held = books(order, groups, exact=True)
+    for role, entries in _trades(order, rows, panel=(groups, held)).items():
+        for _, instrument, side, _, paid, _ in entries:
+            schedule.compare(role, instrument, side, paid)
+    parts = _portfolio_parts(order, groups, held)
+    _check_portfolio_totals(order, result, groups, held, parts)
+
+
+def portfolio_ledger(order, rows):
+    """Exact contributions on the approved book, before reporting in percentage points."""
+    groups = periods(order, rows, exact=True)
+    parts = _portfolio_parts(order, groups, books(order, groups, exact=True))
+    return [dict(item, period=group["key"]) for group, item in zip(groups, parts, strict=True)]
+
+
+def portfolio_mean(book, field):
+    return sum((item[field] for item in book), Fraction()) * 100 / len(book)
+
+
+def _portfolio_parts(order, groups, held):
+    # The method reports percentage points. Calculate its costs, net series and means independently here.
+    def fraction(value):
+        if not value:
+            return Fraction(0)
+        if abs(value.adjusted()) > 40:
+            raise Unreadable("A payment or a return is outside the supported range.")
+        return Fraction(value)
+    for group in groups:
+        group["benchmark"] = fraction(group["benchmark"])
+        for entry in group["rows"].values():
+            for column in ("trade_cost", "hold_cost", "exit_cost", "outcome"):
+                entry[column] = fraction(entry[column])
+    return book_returns(groups, held, kept=keeps(order), exact=True)
+
+
+def _check_portfolio_totals(order, result, groups, held, parts):
+    totals = {"cost_mean": "cost", "mean_excess_change": "net", "gross_mean": "gross"}
+    criteria = order["approved"].get("validation_criteria") or {}
+    def matching(reported, value, *, decision=False):
+        # Rounding for presentation must never reverse a gain, loss or strict decision.
+        shown, actual = _decimal(reported), 100 * value
+        if any((shown > point) != (actual > point) or (shown < point) != (actual < point)
+               for point in ([0, _decimal(criteria["mean_excess_above"])] if decision and "mean_excess_above" in criteria else [0])):
+            return False
+        return math.isclose(float(shown), float(actual), rel_tol=1e-10, abs_tol=1e-12)
+    if "positions" in result:
+        wanted = [(group["key"], sorted(k for k, v in book.items() if v > 0), sorted(k for k, v in book.items() if v < 0))
+                  for group, book in zip(groups, held)]
+        if [(p["period"], p["long"], p["short"]) for p in result["positions"]] != wanted:
+            raise charges.Conflict("The instrument positions do not match the approved ranking.")
+    if (len(result["by_event"]) != len(parts) or result["n"] != len(parts)
+            or any(not matching(result["by_event"][group["key"]], part["net"]) for group, part in zip(groups, parts))
+            or any(not matching(result[name], sum((part[key] for part in parts), Fraction()) / len(parts), decision=key == "net")
+                   for name, key in totals.items())):
+        raise charges.Conflict("The portfolio's reported charges or returns differ from the payments on its positions.")
+
+
+def _check_period_rates(schedule, method, rows, result):
+    """A reviewed method can provide a different, checked period ledger. Its scales concern returns, not the rates in the rows."""
+    contract = method["period_costs"]
+    quotes = {(row[method["session_column"]], row[method["instrument_column"]].strip()): row for row in rows}
+    periods = result["periods"]
+    names = {contract["series"]: None}
+    for metric in result.get("metrics", ()):
+        series, field = _period_metric_key(metric["key"], contract["series"], periods)
+        if field in _PERIOD_MEANS:
+            names[series] = None
+    for series in names:
+        _check_series_rates(schedule, contract, quotes, periods[series])
+
+
+def _check_series_rates(schedule, contract, quotes, parts):
+    """Every displayed comparison has its own positions and payment events."""
+    previous = {}
+    for item in parts:
+        for instrument, given in item["weights"].items():
+            weight, old = _period_amount(given), previous.get(instrument, 0)
+            row = quotes[item["exit"], instrument]
+            side = "long" if (weight or old) > 0 else "short"
+            if weight != old:
+                trade = _decimal(row[contract["columns"]["turnover"]])
+                schedule.compare("trade_cost", instrument, side, trade)
+                if weight * old < 0:  # Closing the old position is charged at the same turnover rate.
+                    schedule.compare("trade_cost", instrument, "long" if old > 0 else "short", trade)
+            if weight:
+                schedule.compare("hold_cost", instrument, side, _decimal(row[contract["columns"]["holding"]]))
+                if item is parts[-1]:
+                    schedule.compare("trade_cost", instrument, side, _decimal(row[contract["columns"]["liquidation"]]))
+            previous[instrument] = weight
+
+
+def _require_scheduled_costs(order, rows, result):
+    """Compare an approved charge schedule with actual payments, also on holdout and confirmation rows."""
+    if not has_scheduled_costs(order):
+        return
+    try:
+        method, brief, kind = analysis_method(order), order["approved"], study_type(order)
+        if method != brief.get("analysis_method"):
+            raise charges.Conflict("The method that ran differs from the one approved with the charge schedule.")
+        if "unit" in brief and "unit" in order and brief["unit"] != order["unit"]:
+            raise charges.Conflict("The cost was approved in another study unit.")
+        schedule = charges.Schedule(brief["evidence_plan"]["costs"], kind, method, order.get("unit") or brief.get("unit"), brief.get("round_trip_cost"))
+        if kind == "portfolio":
+            _check_portfolio_rates(schedule, order, rows, result)
+        elif method.get("period_costs"):
+            _check_period_rates(schedule, method, rows, result)
+    except charges.Conflict:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
+        raise charges.Conflict("Jarvis cannot reconcile the approved charges to the rows and result.") from None
+
+
+def require_reconciled(order, rows, result, *, provenance=None, partition="training", inputs=None):
+    """Asked when a method has run. Period returns whose costs do not agree with the rows are no result, whatever their labels say."""
+    if period_execution.requested(order, rows):
+        # A new result needs the actual observation partition. The method cannot
+        # choose its own provenance, or fall back to the approved cutoff alone.
+        # Preserve any supplied copy so reader_status compares the encoded
+        # records, including the difference between a count and a boolean.
+        payload = {} if inputs is None else inputs
+        links = {"input_provenance": provenance}
+        if isinstance(payload, dict) and "exposure" in payload:
+            links["exposure"] = payload["exposure"]
+        if (partition != "training" or not provenance or not isinstance(result, dict) or not isinstance(payload, dict)
+                or digest(payload.get("input_provenance", provenance)) != digest(provenance)
+                or not period_execution.reader_status(order, rows, {**links, **result}, inputs={**links, **payload})):
+            raise coded("costs_unreconciled", "The period execution record does not reconcile to the approved training estimate. "
+                        "The result is withheld. Data already examined still counts as examined.")
+        return
+    if period_execution.has_pnl(result, inputs):
+        links = {"input_provenance": provenance} if provenance is not None else {}
+        if isinstance(inputs, dict) and "exposure" in inputs:
+            links["exposure"] = inputs["exposure"]
+        if (not isinstance(inputs, dict) or not isinstance(result, dict) or not isinstance(inputs.get("arguments", {}), dict)
+                or inputs.get("arguments", {}).get("partition", partition) != partition
+                or provenance is not None and provenance != result.get("input_provenance", provenance)
+                or period_execution.reader_status(order, rows, {**links, **result}, inputs=inputs) is False):
+            raise coded("costs_unreconciled", period_execution.WITHHELD)
+    _require_scheduled_costs(order, rows, result)
+    if not no_interval(analysis_method(order)):
+        return
+    try:
+        _period_charges(order, rows, result)
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as problem:
+        raise coded("costs_unreconciled", "The method ran, and its period costs do not agree with the rows, so there is no result, neither after costs nor otherwise. "
+                    f"{problem if isinstance(problem, Unreadable) else 'The result has no readable ledger.'} The data that this run read counts as looked at. "
+                    "Correct the method, review it and approve it again.") from None
+
+
+BY_METHOD_ALONE = "Not checked by Jarvis"
+
+
+def can_round_mean(value, rounded, limits):
+    """Keep full precision when rounding could hide the distance to a decision boundary."""
+    error = abs(value - rounded)
+    return not error or all(error < abs(value - limit) for limit in limits)
+
+
+def _period_decimal(number, limits=()):
+    if not number:
+        return "0.0"
+    with localcontext() as context:
+        # Distinct n/d and a/b differ by at least 1/(d*b). Two extra digits
+        # beyond the digits in n and b keep even two rounded means apart.
+        # The bit length also covers terminating decimals such as 1 / 2**100.
+        bound = max((len(str(limit.denominator)) for limit in limits), default=0)
+        context.prec = max(48, len(str(number.numerator)) + max(number.denominator.bit_length(), bound) + 2)
+        return str(Decimal(number.numerator) / Decimal(number.denominator))
+
+
+def display_mean(order, mean, *limits):
+    short = _show(float(mean))
+    boundaries = _decision_levels(order).union(limits)
+    return short if can_round_mean(mean, Fraction(short), boundaries) else _period_decimal(mean, boundaries)
+
+
+def evidence_number(value, *, operand=False, limits=()):
+    """Keep the inputs reproducible. Only the final result may round within tolerance."""
+    number = float(value)
+    rounded = Fraction(str(number))
+    if rounded == value or (not operand and rounded and abs(rounded - value) <= Fraction(1, 10**12)):
+        return number
+    return _period_decimal(value, limits)
+
+
+def period_result(order, rows, result):
+    """What a reader gets of a method with period costs. The approved mean after costs comes first, as its ledger and the rows give it and under a name that
+    Jarvis gives: a method can call any figure "profit after all costs". Unchecked diagnostics stay in a separate field.
+
+    It is no part of the record. Receipts and replays compare what the method wrote.
+    """
+    contract = stored_contract(analysis_method(order))
+    if not contract:
+        raise Unreadable("No period cost schedule can be recovered for this result.")
+    series = contract["series"]
+    checked = {}
+    _reconcile(order, contract, rows, result, checked=checked)
+    def projected(given, number):
+        # Retain legitimate old formatting. A rounded summary is never evidence
+        # for clearing a limit, including limits finer than a binary float.
+        shown = _period_amount(given)
+        levels = _decision_levels(order)
+        if abs(shown - number) <= Fraction(1, 10**12) and can_round_mean(number, shown, levels):
+            return str(given).strip()
+        return _period_decimal(number, levels)
+    stated = projected(result[series]["mean"], checked[series][0])
+    approved = {"key": f"{series_reference(contract)}_mean", "label": "Approved result, mean after costs", "value": stated, "unit": order.get("unit") or order["approved"].get("unit")}
+    others, names = [], {}
+    for metric in result.get("metrics", []):
+        name, field = _period_metric_key(metric["key"], series, result["periods"])
+        if name != series and field in _PERIOD_MEANS:
+            # _reported_means requires the complete second ledger before accepting this comparison.
+            basis = "before costs" if field == "mean_before_costs" else "after costs"
+            position = names.setdefault(name, len(names) + 1)
+            number = checked[name][1 if field == "mean_before_costs" else 0]
+            others.append({"key": f"comparison_{position}_{field}", "unit": approved["unit"],
+                           "value": projected(metric["value"], number),
+                           "label": f"Comparison only, series {position} mean {basis} (costs and mean reconciled)"})
+    notes = set_aside(result)
+    if names:
+        notes["not_checked"]["comparison_names"] = list(names)
+    return {"n": result["n"], "unit": approved["unit"], "mean_excess_change": approved["value"], "metrics": [approved, *others], **notes}
+
+
+def set_aside(result):
+    """A result of which only Jarvis's own notes stand. What the method says is kept apart from them."""
+    own = {name: result[name] for name in ("input_provenance", "training_run_id", "exposure") if name in result}
+    note = {"what": f"{BY_METHOD_ALONE}: this is what the method itself says."}
+    details = {name: value for name, value in result.items() if name not in own and name != "metrics"}
+    if "limitations" in result:
+        own["limitations"] = ([f"{BY_METHOD_ALONE}. Read the method's own caveats in not_checked.limitations before interpreting the result."]
+                              if result["limitations"] else [])
+    return {**own, "not_checked": {**note, **details, **note}}
+
+
+def legacy_ledger_problem(order, result):
+    """Check internal accounting even if an old method's charge contract was never saved.
+
+    Do not infer a charge from a label, guess missing quotes or assume every series has a ledger.
+    A book which charges for held periods but silently drops a charge for a continuing position
+    needs the original terms before its net return can be used. A consistent old ledger remains
+    readable. This check is weaker than reconciliation to an explicit schedule.
+    """
+    books = result.get("periods") if isinstance(result, dict) else None
+    if not isinstance(books, dict) or (analysis_method(order) or {}).get("period_costs") is not None:
+        return False
+    for name, ledger in books.items():
+        if not isinstance(ledger, list) or not any(isinstance(x, dict) and {"gross", "net", "weights"} <= x.keys() for x in ledger):
+            continue
+        try:
+            nets, paid, previous = [], set(), {}
+            for item in ledger:
+                gross, net = _number(item["gross"]), _number(item["net"])
+                current = {k: _number(v) for k, v in item["weights"].items()}
+                expense = gross - net
+                if (expense < 0 or ("cost" in item and not math.isclose(_number(item["cost"]), expense, rel_tol=1e-10, abs_tol=1e-14))):
+                    return True
+                if any(current.values()) or any(previous.values()):
+                    paid.add(expense > 0)
+                previous = current
+                nets.append(net)
+            if len(paid) > 1:
+                return True
+            mean = fmean(nets)
+            if name in result and not math.isclose(mean, _number(result[name]["mean"]), rel_tol=1e-10, abs_tol=1e-14):
+                return True
+            if len(books) == 1 and "mean_excess_change" in result and not math.isclose(
+                    mean, _number(result["mean_excess_change"]), rel_tol=1e-10, abs_tol=1e-14):
+                return True
+        except (ValueError, TypeError, AttributeError, ArithmeticError, KeyError):
+            return True
+    return False
+
+
+def stored_costs_agree(order, rows, result, *, inputs=None):
+    """Compare stored costs with the rows. Only the optional modeled execution receipt also requires the installed portfolio method."""
+    status = period_execution.reader_status(order, rows, result, inputs=inputs)
+    if status is not None:
+        return status
+    try:
+        _require_scheduled_costs(order, rows, result)
+    except charges.Conflict:
+        return False
+    method = analysis_method(order) or {}
+    if not no_interval(method):
+        if legacy_ledger_problem(order, result):
+            return False
+        return True if has_scheduled_costs(order) else None
+    contract = stored_contract(method)
+    if not contract:
+        return False
+    try:
+        _reconcile(order, contract, rows, result)
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+        return False
+    return True
+
+
+def _period_amount(value):
+    amount = _decimal(value)
+    if not amount:
+        return Fraction(0)
+    if abs(amount.adjusted()) > 300 or len(amount.as_tuple().digits) > 512:
+        raise Unreadable("A period amount is outside the supported decimal range.")
+    return Fraction(amount)
+
+
+def _decision_levels(order):
+    criteria = order["approved"].get("validation_criteria") or {}
+    return {0, _period_amount(above(order["approved"])), _period_amount(criteria.get("mean_excess_above", 0))}
+
+
+def _reconcile(order, contract, rows, result, *, checked=None):
+    method = analysis_method(order)
+    _require_scheduled_costs(order, rows, result)
+    if {"input_provenance", "training_run_id", "exposure"}.intersection(result["periods"]):
+        raise Unreadable("A period series cannot use the name of a journal link.")
+    # A unit that says how large one is fixes the scale. The points of a study have no such size.
+    if (whole := scale(order.get("unit") or order["approved"].get("unit") or "").get("fraction")) and whole != contract["scale"]:
+        raise Unreadable("The scale of the period costs does not fit the unit of the study.")
+    quotes = {}
+    for row in rows:
+        members = quotes.setdefault(row[method["session_column"]], {})
+        name = row[method["instrument_column"]].strip()
+        rates = {role: _period_amount(row[column]) for role, column in contract["columns"].items()}
+        if not name or name in members or any(not 0 < rate < 1 for rate in rates.values()):
+            raise Unreadable("Each instrument needs one set of positive fractional quotes per period.")
+        members[name] = rates
+    try:  # A date in another form is refused. As a text it would sort into another period.
+        exits = sorted(quotes, key=datasets.session_date)
+    except ValueError:
+        raise Unreadable("Each period of the cost ledger needs a date written as YYYY-MM-DD.") from None
+    series = contract["series"]
+    unit = order.get("unit") or order["approved"].get("unit")
+    costs, net_mean, gross_mean = _period_totals(result, series, exits, quotes, contract)
+    means = _reported_means(result, series, net_mean, gross_mean, unit, exits, quotes, contract, _decision_levels(order))
+    if checked is not None:
+        checked.update(means)
+    return costs, net_mean
+
+
+def _period_totals(result, series, exits, quotes, contract):
+    periods = result["periods"][series]
+    if not exits or type(result["n"]) is not int or len(exits) != result["n"] or [p["exit"] for p in periods] != exits:
+        raise Unreadable("The cost ledger must cover each observed period exactly once in order.")
+    costs, nets, grosses, previous = [], [], [], {}
+    for item in periods:
+        gross, cost, net = (_period_amount(item[key]) for key in ("gross", "cost", "net"))
+        members = quotes[item["exit"]]
+        weights = {name: _period_amount(value) for name, value in item["weights"].items()}
+        if weights.keys() != members.keys() or (previous and previous.keys() != weights.keys()):
+            raise Unreadable("The cost ledger needs one weight per instrument in a fixed universe.")
+        held = any(weights.values()) or any(previous.values())
+        expected = contract["scale"] * sum(
+            abs(weight - previous.get(name, 0)) * members[name]["turnover"] +
+            abs(weight) * (members[name]["holding"] + (members[name]["liquidation"] if item["exit"] == exits[-1] else 0))
+            for name, weight in weights.items())
+        actual = gross - expected
+        if (not (cost > 0 and math.isclose(expected, cost, rel_tol=1e-10) and math.isclose(gross - net, cost, rel_tol=1e-10)
+                 and (actual > 0) == (net > 0) and (actual < 0) == (net < 0)
+                 and math.isclose(actual, net, rel_tol=1e-10, abs_tol=1e-12))
+                if held else any((gross, cost, net))):
+            raise Unreadable("A period cost is missing or does not reconcile to the gross and net returns.")
+        previous = weights
+        costs.append(expected)
+        nets.append(actual)
+        grosses.append(gross)
+    return costs, sum(nets) / len(nets), sum(grosses) / len(grosses)
+
+
+def _reported_means(result, series, net_mean, gross_mean, unit, exits, quotes, contract, levels):
+    """Require a ledger for every displayed period mean. Never infer a net mean from a label."""
+    def require_mean(value, expected, field="net mean", *, summary=False):
+        stated = _period_amount(value)
+        if (not math.isclose(expected, stated, rel_tol=1e-10, abs_tol=1e-14)
+                or (not summary and any((expected > limit) != (stated > limit) or
+                                        (expected < limit) != (stated < limit) for limit in levels))):
+            raise Unreadable(f"The reported {field} does not reconcile to the period returns.")
+
+    def check_summary(name, net, gross):
+        summary = result[name]
+        require_mean(summary["mean"], net, summary=True)
+        for field in _PERIOD_MEANS.intersection(summary):
+            if field == "mean_before_costs":
+                require_mean(summary[field], gross, "gross mean")
+            elif field != "mean":
+                require_mean(summary[field], net)
+
+    if result.get("unit", unit) != unit:
+        raise Unreadable("The result does not use the approved unit of the study.")
+    check_summary(series, net_mean, gross_mean)
+    if result.get("mean_excess_change") is not None:
+        require_mean(result["mean_excess_change"], net_mean)
+    if "mean" in (result.get("criteria") or {}):
+        require_mean(result["criteria"]["mean"], net_mean)
+
+    # A second portfolio may be compared with the reviewed one, never silently replace it.
+    # Bind the key to exactly one series. Labels alone cannot decide what a number means.
+    means = {series: (net_mean, gross_mean)}
+    metrics = result.get("metrics", [])
+    labels, keys, reported = set(), set(), set()
+    for metric in metrics:
+        key, label = metric["key"], _metric_words(metric["label"])
+        if not label or label in labels or key in keys:
+            raise Unreadable("Each period metric needs a distinct key and displayed name.")
+        labels.add(label)
+        keys.add(key)
+        name, field = _period_metric_key(key, series, result["periods"])
+        if field not in _PERIOD_MEANS:
+            _other_statistic(metric, label, name, field, result, unit)
+            continue
+        if metric["unit"] != unit:
+            raise Unreadable("The reported mean does not use the approved unit of the study.")
+        gross = field == "mean_before_costs"
+        if gross:
+            if not re.search(r"\bbefore costs?\b", label) or re.search(r"\b(net|after|post)\b", label):
+                raise Unreadable("A gross mean must be labelled before costs.")
+        elif re.search(r"\b(gross|before|pre)\b", label):
+            raise Unreadable("A net mean cannot be labelled as a gross return.")
+        if name != series:
+            prefix, separator, description = metric["label"].partition(":")
+            if ((series, False) not in reported or not separator or not _metric_words(description)
+                    or _metric_words(prefix) != _metric_words(name) or _metric_words(name) == _metric_words(series)):
+                raise Unreadable("Show the approved net mean first. Prefix a comparison mean with its series name and a colon.")
+        if name not in means:
+            _, other_net, other_gross = _period_totals(result, name, exits, quotes, contract)
+            check_summary(name, other_net, other_gross)
+            means[name] = other_net, other_gross
+        expected = means[name][1 if gross else 0]
+        require_mean(metric["value"], expected, "gross mean" if gross else "net mean")
+        reported.add((name, gross))
+    if metrics and (series, False) not in reported:
+        raise Unreadable("The displayed metrics must include the approved series' net mean.")
+    return means
+
+
+_PERIOD_MEANS = {"mean", "net_mean", "mean_net", "mean_excess_change", "mean_before_costs"}
+
+
+def _metric_words(text):
+    return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def _period_metric_key(key, series, periods):
+    # A second portfolio named, for example, "net" must not shadow the approved net_mean.
+    choices = [(series, key)] if key in _PERIOD_MEANS else []
+    choices += [(name, key[len(name) + 1:]) for name in periods if key.startswith(name + "_")]
+    bound = {(name, field) for name, field in choices if field in _PERIOD_MEANS}
+    if len(bound) > 1:
+        raise Unreadable("A metric key identifies two different period means.")
+    return next(iter(bound)) if bound else max(choices, key=lambda item: len(item[0]), default=(None, key))
+
+
+def _other_statistic(metric, label, name, field, result, unit):
+    # Percent and % (or bp and basis points) cannot be used to bypass the return check.
+    # A separate statistic such as a drawdown must agree with its own numeric summary.
+    in_returns = metric["unit"] == unit or "fraction" in scale(metric["unit"]) or _metric_words(metric["unit"]) in ("pct", "bp", "bps")
+    if (re.search(r"\b(returns?|p l|pnl|after costs?|after fees?)\b", label)
+            or re.search(r"\b(net|gross)\b", label) and (in_returns or re.search(r"\b(mean|average|avg)\b", label))):
+        raise Unreadable("An explicit period return needs a mean key that identifies its series.")
+    if in_returns:
+        summary = result.get(name, {})
+        if field not in summary or not math.isclose(_number(summary[field]), _number(metric["value"]), rel_tol=1e-10, abs_tol=1e-14):
+            raise Unreadable("A return statistic must agree with its named series and summary field.")
+        if re.search(r"\b(mean|average|avg)\b", label):
+            raise Unreadable("A reported return mean needs a mean key that identifies its series.")
+
+
+def _execution_evidence(order, rows, result, context):
+    """The reconciled fingerprint, False on rejection, None for an ordinary study.
+
+    A stored reader can reject the run's inputs before checks see the output.
+    The supplied split and design can independently rule out the estimate.
+    """
+    if not period_execution.requested(order, rows):
+        return None
+    if context.get("execution_withheld"):
+        return False
+    try:
+        _require_scheduled_costs(order, rows, result)
+        return period_execution.reconcile(order, rows, result, context)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RecursionError):
+        return False
+
+
 def _costs(order, rows, result, context):
     """costs_missing: nothing is charged and the claim is about a strategy that trades. A portfolio always is, an event study is when its
     hypothesis or question speaks of buying, selling, earning or a result after costs. A prediction study never charges a cost, so it gets a
@@ -1036,7 +1686,26 @@ def _costs(order, rows, result, context):
     stated number and unit is not checked, and that is said.
     edge_dies_at_double_cost: the mean after costs is not above zero when every cost is charged twice.
     """
-    kind = study_type(order)
+    kind, original = study_type(order), order
+    if "costs" in (context.get("plan") or {}):
+        # Standalone checks can be given a plan separately. Never replace a schedule actually approved.
+        if has_scheduled_costs(order) and order["approved"]["evidence_plan"]["costs"] != context["plan"]["costs"]:
+            yield _finding("costs_wrong", BLOCKER, "The checked charge schedule differs from the approved one.", "Use the approved schedule.")
+            return
+        order = {**order, "approved": {**order["approved"], "evidence_plan": context["plan"]}}
+    bundled = _execution_evidence(original, rows, result, context)
+    scheduled = has_scheduled_costs(order)
+    if scheduled and not bundled:  # A verified receipt already checked the approved schedule.
+        try:
+            _require_scheduled_costs(order, rows, result)
+        except charges.Conflict as problem:
+            yield _finding(problem.code, BLOCKER, str(problem), "Correct the charge or approve a new schedule and train again.")
+            return
+    if bundled is False:
+        yield _finding("costs_wrong", BLOCKER,
+                       "The period execution evidence cannot be reconciled to this approved training estimate and its charges.",
+                       "Check the training cutoff, approved row digest, component amounts, source references, separate trading charges "
+                       "and reported amounts and units. This evidence cannot support confirmation or a later partition.")
     if kind == "prediction":
         yield from _untrue_costs(order, context, {}, kind)
         if claim := tradable(order):
@@ -1045,6 +1714,11 @@ def _costs(order, rows, result, context):
                            "If the sentence claims a profit, this study cannot show it: it only shows whether the score ranks the outcomes. If it says something else, nothing has to change. To show a profit, test a portfolio that is built from the score: it charges costs for trading and holding.", claim=claim)
         return
     event, charged, claim = kind == "event", charged_costs(order, rows), tradable(order)
+    variable = event and bool(no_interval(analysis_method(order)))
+    if variable:
+        ledger_amounts = _period_charges(order, rows, result, exact=True)
+        # What a text states is what a trade or a position costs, so the periods without either are not compared with it.
+        charged["trade_cost"] = [float(value) for value in ledger_amounts[0] if value]
     yield from _untrue_costs(order, context, charged, kind)
     paid = {key: values for key, values in charged.items() if any(values)}
     ledger = order["approved"].get("round_trip_cost") if event else None
@@ -1056,15 +1730,21 @@ def _costs(order, rows, result, context):
         yield _finding("costs_missing", BLOCKER, "No cost is charged, and the claim is about money earned by trading" + (f': "{claim}"' if event else "."),
                        "State what a trade costs and charge it, in " + ("round_trip_cost." if event else "the columns for trading and holding costs.") +
                        " If nothing is meant to be traded, say so in the hypothesis and claim only the measured change.", claim=claim, stated=ledger)
+    elif bundled:
+        yield _unchecked("execution_unverified",
+                         "The period charge includes modeled execution costs. The components add up, but their sources and fills remain unverified.",
+                         "Review the source rows, prices, timing and available size. Do not deduct the same costs again.",
+                         period_execution_v1=bundled, charged=sorted(paid))
     elif not event and not any(charged["trade_cost"]):
-        yield _finding("costs_missing", WARNING, "Holding is charged and trading is not, although the book changes.",
-                       "Charge each unit of changed weight, or say in the cost basis why trading is part of the holding cost.", charged=sorted(paid))
-    if paid and context.get("cost_basis") is None:
+        yield _finding("costs_missing", WARNING, "No separate trading cost is shown. A holding charge is present, but the available evidence "
+                       "does not establish which trading costs it includes.",
+                       "Reconcile trading costs to source rows. Charge only costs that the holding amount does not already include.", charged=sorted(paid))
+    if paid and not scheduled and context.get("cost_basis") is None:
         yield _not_given("cost_basis", ("costs_wrong",))
     sizes = scale(order.get("unit") or order["approved"].get("unit") or "") if event else {"fraction": 1.0, "bps": 1e-4, "percent": 1e-2}
     per_year = (analysis_method(order) or {}).get("periods_per_year") or 1
     trades, by_basis = None, set()  # The rows that really pay, read once, and the costs that the stated basis has an amount for.
-    for who, amounts in _statements(order, context):
+    for who, amounts in (() if scheduled else _statements(order, context)):
         if not amounts:
             yield _unchecked("costs_wrong", who + " of the costs has no number with a unit, so the charged costs were not compared with it.",
                              "State the cost as a number with its unit, such as 12 basis points for a round trip.")
@@ -1101,13 +1781,17 @@ def _costs(order, rows, result, context):
             yield from found
     if not event and keeps(order):
         yield from _out_of_sight(periods(order, rows))
-    if paid:
-        net = net_mean(order, result)
-        cost = _event_cost(order) if event else _number(result["cost_mean"])
-        if net - cost <= 0:
-            yield _finding("edge_dies_at_double_cost", WARNING, f"The mean after costs is {_show(net)}. " + (
-                f"With every cost charged twice it is {_show(net - cost)}, so nothing is left." if net > 0 else "It is not above zero even at the stated cost."),
-                "Check the cost with real quotes before relying on the result, or trade less often.", net_mean=net, cost=cost, net_mean_at_double_cost=net - cost)
+    if paid and bundled is not False:
+        net, cost, left = cost_stress(order, result, 2, rows=rows, ledger=ledger_amounts if variable else None)
+        if left <= 0:
+            shown = display_mean(order, net, cost)
+            stressed = display_mean(order, left)
+            levels = _decision_levels(order) | {net, cost}
+            yield _finding("edge_dies_at_double_cost", WARNING, f"The mean after costs is {shown}. " + (
+                f"With every cost charged twice it is {stressed}, so nothing is left." if net > 0 else "It is not above zero even at the stated cost."),
+                "Check the cost with real quotes before relying on the result, or trade less often.",
+                net_mean=evidence_number(net, operand=True, limits=levels), cost=evidence_number(cost, operand=True, limits=levels),
+                net_mean_at_double_cost=evidence_number(left))
 
 
 def _out_of_sight(groups):
@@ -1124,13 +1808,14 @@ def _out_of_sight(groups):
 _ONLY_SHORT = re.compile(r"\bshort(?:s|ed|ing)?\b(?![- ]term)", re.I)
 
 
-def _trades(order, rows):
+def _trades(order, rows, *, panel=None):
     """{"trade_cost": [...], "hold_cost": [...]}: (exit of the period, instrument, "long" or "short", weight, cost) of every trade and position, as ``book_returns`` charges them.
 
     A sale at the end that costs nothing is left out when the exits have a column of their own and the row charges a whole round trip at its start: see ``_wrong_rows``.
     """
-    groups = periods(order, rows)
-    held, kept, before, traded, held_rows = books(order, groups), keeps(order), {}, [], []
+    groups = periods(order, rows) if panel is None else panel[0]
+    held = books(order, groups) if panel is None else panel[1]
+    kept, before, traded, held_rows = keeps(order), {}, [], []
     separate = bool(analysis_method(order).get("exit_cost_column"))
     for number, (group, book) in enumerate(zip(groups, held)):
         if number and not kept and datasets._later(group["entry"], groups[number - 1]["exit"]):
@@ -1143,6 +1828,10 @@ def _trades(order, rows):
             if row is None:  # It left the panel.
                 traded.append((*where, changed, groups[number - 1]["rows"][name]["exit_cost"], None))
                 continue
+            if panel is not None and weight * old < 0:
+                # A sign reversal pays for closing one group and opening another.
+                traded.append((group["key"], name, "long" if old > 0 else "short", abs(old), row["trade_cost"], None))
+                changed = abs(weight)
             if changed > 1e-12:
                 traded.append((*where, changed, row["trade_cost"], None))
             if weight:
@@ -1350,10 +2039,11 @@ def _holdout(context):
 
 def _spread(order, rows, result):
     """{"mean", "sd", "n"} of the training part, after costs."""
-    values = [value for _, value in _signed_values(order, rows, result)]
+    values = [value for _, value in _signed_values(order, rows, result, exact=True)]
     if len(values) < 2:
         raise NotEnough("One observation has no variability.")
-    return {"mean": fmean(values), "sd": stdev(values), "n": len(values)}
+    # Summing rounded net payments can reverse the sign on the readiness screen.
+    return {"mean": float(_series_mean(values)), "sd": stdev(values), "n": len(values)}
 
 
 def tries(context):
@@ -1379,22 +2069,29 @@ def _too_little_data(order, rows, result, context):
     observations is the planned one, or that of the holdout if it is smaller: a plan cannot count on more than there is. One training observation has no
     variability. Then the plan's own counts, and that the check rests on it is said as well.
     """
-    if (plan := _plan(context)) is None:
+    # A result without an interval or an estimate restricted to training has no
+    # prospective power. Retain the independent check for overlapping windows.
+    if (plan := _plan(context)) is None or no_interval(analysis_method(order)) or period_execution.requested(order, rows):
         if dependent := _dependence(order, rows, result, context):
             yield dependent
         return
     holdout = _holdout(context)
+    planned_only = None
     try:
         training = _spread(order, rows, result)
     except NotEnough as problem:
-        training = None
-        yield _unchecked("too_little_data", f"too_little_data was checked with the planned variability only. {problem}", "Judge this by hand, and say so in the conclusion.")
+        training, planned_only = None, f"too_little_data was checked with the planned variability only. {problem}"
     found = power.assess(plan, training=training, holdout_n=None if holdout is None else max(1, min(holdout, plan["expected_observations"])),
-                         tries=tries(context), above=criterion(order))
+                         tries=tries(context), above=criterion(order),
+                         cost_basis=forecast_basis(plan, {**order["approved"], "analysis_method": analysis_method(order)}))
     short = None
     if found["verdict"] != "likely":
         short = _finding("too_little_data", BLOCKER if power.too_little(found) and plan["claim"] == "confirm" else WARNING, found["statement"],
                          " Or: ".join(found["options"]) or "Get more independent data, or claim only to estimate.", **{key: value for key, value in found.items() if key not in ("statement", "options")})
+    if planned_only and short:  # One cause, one finding.
+        short["statement"] += " " + planned_only
+    elif planned_only:
+        yield _unchecked("too_little_data", planned_only, "Judge this by hand, and say so in the conclusion.")
     try:
         dependent = _dependence(order, rows, result, context)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError):
@@ -1450,27 +2147,64 @@ def _carried(parts, total, count):
     """
     if len(parts) < 3 or total <= 0:
         return None
-    sums = {name: math.fsum(values) / count for name, values in parts.items()}
-    name = max(sums, key=sums.get)
+    exact = isinstance(total, Fraction)
+    sums = {name: (sum(values, Fraction()) if exact else math.fsum(values)) / count for name, values in parts.items()}
+    name = max(sums, key=lambda key: (sums[key], key))
     left = total - sums[name]
-    values = parts[name] + [0.0] * (count - len(parts[name]))
-    others = (math.fsum(sums.values()) - sums[name]) / (len(sums) - 1)
+    values = parts[name] + [0] * (count - len(parts[name]))
+    others = ((sum(sums.values()) if exact else math.fsum(sums.values())) - sums[name]) / (len(sums) - 1)
+    advantage = sums[name] - others
+    if exact:
+        if left > Fraction(str(CARRIED)) * total or advantage <= 0 or count < 2:
+            return None
+        # Only the display needs a square root. Test the strict threshold
+        # before dividing, including the constant positive contribution.
+        variance = sum((value - sums[name]) ** 2 for value in values) / (count * (count - 1))
+        if advantage ** 2 <= Fraction(str(OUTSTANDING)) ** 2 * variance:
+            return None
+        distance = math.sqrt(advantage ** 2 / variance) if variance else math.inf
+        return name, float(left), distance
     error = stdev(values) / math.sqrt(count)
-    distance = (sums[name] - others) / error if error else math.inf
+    distance = advantage / error if error else math.inf
     return (name, left, distance) if left <= CARRIED * total and distance > OUTSTANDING else None
 
 
+def _series_mean(values):
+    return sum(values) / len(values) if isinstance(values[0], Fraction) else fmean(values)
+
+
+def _extreme_distance(peak, rest, count):
+    """Compare a peak or a day's sum with the other observations, before display rounding."""
+    middle = median(rest)
+    excess = peak - count * middle
+    deviation = median(abs(value - middle) for value in rest)
+    if isinstance(peak, Fraction):
+        # Square the comparison so even the sample-SD fallback and the
+        # square root of the number of same-day events stay exact.
+        variance = (Fraction("1.4826") * deviation) ** 2
+        if not variance:
+            average = _series_mean(rest)
+            variance = sum((value - average) ** 2 for value in rest) / (len(rest) - 1)
+        if excess <= 0 or excess ** 2 <= Fraction(str(EXTREME)) ** 2 * count * variance:
+            return None
+        return math.sqrt(excess ** 2 / (count * variance)) if variance else math.inf
+    spread = (1.4826 * deviation or stdev(rest)) * math.sqrt(count)
+    distance = excess / spread if spread else math.inf
+    return distance if distance > EXTREME else None
+
+
 def _extreme(values):
-    """The one observation that makes the result: (position, mean without it, robust standard deviations), or None."""
-    if len(values) < FEW_PERIODS or (total := fmean(values)) <= 0:
+    """Set the largest observation to zero. Dropping and re-averaging is a separate objection."""
+    if len(values) < FEW_PERIODS or (total := _series_mean(values)) <= 0:
         return None
     position = max(range(len(values)), key=values.__getitem__)
     rest = values[:position] + values[position + 1:]
-    middle = median(rest)
-    spread = 1.4826 * median(abs(value - middle) for value in rest) or stdev(rest)
-    distance = (values[position] - middle) / spread if spread else math.inf
-    left = math.fsum(rest) / len(values)
-    return (position, left, distance) if left <= CARRIED * total and distance > EXTREME else None
+    exact = isinstance(total, Fraction)
+    left = (sum(rest) if exact else math.fsum(rest)) / len(values)
+    if left > (Fraction(str(CARRIED)) if exact else CARRIED) * total:
+        return None
+    distance = _extreme_distance(values[position], rest, 1)
+    return (position, float(left), distance) if distance is not None else None
 
 
 def _extreme_day(values, days):
@@ -1481,15 +2215,17 @@ def _extreme_day(values, days):
     groups = {}
     for value, day in zip(values, days):
         groups.setdefault(day, []).append(value)
-    if len(groups) < FEW_PERIODS or (total := fmean(values)) <= 0:
+    if len(groups) < FEW_PERIODS or (total := _series_mean(values)) <= 0:
         return None
-    day = max(sorted(groups), key=lambda name: math.fsum(groups[name]))
+    exact = isinstance(total, Fraction)
+    add = sum if exact else math.fsum
+    day = max(sorted(groups), key=lambda name: add(groups[name]))
     rest, count = [value for value, other in zip(values, days) if other != day], len(groups[day])
-    middle = median(rest)
-    spread = (1.4826 * median(abs(value - middle) for value in rest) or stdev(rest)) * math.sqrt(count)
-    distance = (math.fsum(groups[day]) - count * middle) / spread if spread else math.inf
-    left = math.fsum(rest) / len(values)
-    return (day, count, left, distance) if count > 1 and left <= CARRIED * total and distance > EXTREME else None
+    left = add(rest) / len(values)
+    if count <= 1 or left > (Fraction(str(CARRIED)) if exact else CARRIED) * total:
+        return None
+    distance = _extreme_distance(add(groups[day]), rest, count)
+    return (day, count, float(left), distance) if distance is not None else None
 
 
 def _stretch(values, days, dependence=1.0):
@@ -1505,10 +2241,13 @@ def _stretch(values, days, dependence=1.0):
     parts = {}
     for value, day in zip(values, days):
         parts.setdefault(day, []).append(value)
-    if len(parts) < FEW_PERIODS or (total := fmean(values)) <= 0:
+    if len(parts) < FEW_PERIODS or (total := _series_mean(values)) <= 0:
         return None
     listed = sorted(parts)
-    sums, counts = [math.fsum(parts[day]) for day in listed], [len(parts[day]) for day in listed]
+    exact = isinstance(total, Fraction)
+    carried = Fraction(str(CARRIED)) if exact else CARRIED
+    add = sum if exact else math.fsum
+    sums, counts = [add(parts[day]) for day in listed], [len(parts[day]) for day in listed]
     # How much of the spread the events of one day share, from 0 to 1.
     shared = math.fsum((part - count * total) ** 2 - math.fsum((value - total) ** 2 for value in parts[day]) for day, part, count in zip(listed, sums, counts))
     pairs, alone = sum(count * (count - 1) for count in counts), math.fsum((value - total) ** 2 for value in values) / len(values)
@@ -1522,7 +2261,7 @@ def _stretch(values, days, dependence=1.0):
     robust = spread
     clipped = [max(-RUN_CLIP * spread, min(RUN_CLIP * spread, unit)) for unit in units]
     spread = stdev(clipped)
-    added, number, squares, lagged = [0.0], [0], [0.0], [0.0]
+    added, number, squares, lagged = [0], [0], [0.0], [0.0]
     for unit, after in zip(clipped, clipped[1:]):
         lagged.append(lagged[-1] + unit * after)
     wide = 2 * RUN_CLIP * robust  # For the spread around a stretch, where a wild time has to show as wild as it is.
@@ -1538,7 +2277,7 @@ def _stretch(values, days, dependence=1.0):
         for first in range(len(listed) - length + 1):
             end = first + length
             inside, held = added[end] - added[first], number[end] - number[first]
-            if whole - inside > CARRIED * total * len(values):
+            if whole - inside > carried * total * len(values):
                 continue
             usual = max(0.0, (whole - inside) / (len(values) - held))
             limit = RUN_CLIP * spread
@@ -1552,7 +2291,7 @@ def _stretch(values, days, dependence=1.0):
             follows = min(0.5, max(0.0, together / outside)) if outside else 0.0
             score = excess / (max(spread, local) * math.sqrt(length * max(dependence, (1 + follows) / (1 - follows))))
             if score > best:
-                best, found = score, (listed[first], listed[end - 1], length, held, (whole - inside) / len(values), score)
+                best, found = score, (listed[first], listed[end - 1], length, held, float((whole - inside) / len(values)), score)
     return found
 
 
@@ -1562,14 +2301,15 @@ def clusters(values, days):
     The variance of the mean with the sum of each day as one part, against the variance if every event were its own. With fewer than 30 days
     that comparison is itself too uncertain, so each day counts once.
     """
-    mean, sums = fmean(values), {}
+    mean, sums = _series_mean(values), {}
+    add = sum if isinstance(mean, Fraction) else math.fsum
     for value, day in zip(values, days):
-        sums[day] = sums.get(day, 0.0) + value - mean
-    count, alone = len(sums), math.fsum((value - mean) ** 2 for value in values)
+        sums[day] = sums.get(day, 0) + value - mean
+    count, alone = len(sums), add((value - mean) ** 2 for value in values)
     if count < FEW_DAYS or not alone:
         return float(count), count
-    together = math.fsum(value ** 2 for value in sums.values()) * count / (count - 1)
-    return max(float(count), len(values) / max(1.0, together / alone)), count
+    together = add(value ** 2 for value in sums.values()) * count / (count - 1)
+    return max(count, len(values) / max(1, together / alone)), count
 
 
 def _counted_apart(plan, context, share, observations):
@@ -1584,7 +2324,11 @@ def _dependent(order, rows, result, context, independent, observations, words, f
 
     That is judged for this test alone, because attempts do not make observations dependent. What the attempts cost is judged once, by too_little_data."""
     plan, share, enough = _plan(context), independent / observations, True
-    if plan:
+    unranged = no_interval(analysis_method(order)) or period_execution.requested(order, rows)
+    if unranged:  # Without a chance to judge by, a claim to confirm is blocked whenever the plan counts dependent observations one by one.
+        enough = not plan or not _counted_apart(plan, context, share, observations)
+        fix = "Count the observations that depend on each other as one, for example by averaging them before the test."
+    if plan and not unranged:
         apart = _counted_apart(plan, context, share, observations)
         left = max(1, int(plan["expected_observations"] * (share if apart else 1)))
         judged = power.assess(plan, training={"n": observations, "sd": max(_spread(order, rows, result)["sd"], 1e-12)}, holdout_n=left, tries=tries(context), above=criterion(order))
@@ -1593,7 +2337,7 @@ def _dependent(order, rows, result, context, independent, observations, words, f
     blocks = plan is not None and plan["claim"] == "confirm" and not enough
     return _finding(code, BLOCKER if blocks else WARNING, f"{words} The {observations} observations hold about as much as {independent:.0f} independent observations."
                     + (f" With that share the plan has about {evidence['independent_expected_in_holdout']} in the holdout, and finds the planned effect with a chance of {evidence['chance_with_those']:.0%}"
-                    + (f", or {evidence['chance_for_this_test_alone']:.0%} without the further attempts" if judged["tries"] > 1 else "") + "." if plan else ""),
+                    + (f", or {evidence['chance_for_this_test_alone']:.0%} without the further attempts" if judged["tries"] > 1 else "") + "." if plan and not unranged else ""),
                     fix, observations=observations, independent_observations=round(independent, 1), **evidence)
 
 
@@ -1633,10 +2377,12 @@ def _one_bet(order, rows, result, context):
     or the events of one day move together so much that less than half as many are independent, and those are too few for the plan.
     Outcomes that overlap leave too few observations: ``_too_little_data`` says that.
     """
+    if _execution_evidence(order, rows, result, context) is False:
+        return
     plan = _plan(context)
     severity = BLOCKER if plan and plan["claim"] == "confirm" else WARNING
     kind, where, crisis = study_type(order), columns(order, rows), None
-    values = _signed_values(order, rows, result)
+    values = _signed_values(order, rows, result, exact=True)
     dependence = 1.0
     if kind == "event":
         used = specification.used_rows(order, rows)
@@ -1650,13 +2396,14 @@ def _one_bet(order, rows, result, context):
             crisis = _extreme_day(*dated)
             independent, days = clusters(*dated)
             if independent < 0.5 * len(chosen):
-                yield _dependent(order, rows, result, context, independent, len(chosen), f"The {len(chosen)} events fall on {days} days, and events of one day move together.",
+                yield _dependent(order, rows, result, context, float(independent), len(chosen), f"The {len(chosen)} events fall on {days} days, and events of one day move together.",
                                  "Count each day once, for example by averaging its events before the test, and plan with the number of days. Or collect events on more days.", code="one_bet", days=days)
     else:
-        groups = periods(order, rows)
+        groups = periods(order, rows, exact=kind == "portfolio")
         if kind == "portfolio":
-            net = book_returns(groups, books(order, groups), kept=keeps(order))
-            parts = {name: [100 * item["by_instrument"].get(name, 0.0) for item in net] for name in {name for item in net for name in item["by_instrument"]}}
+            net = _portfolio_parts(order, groups, books(order, groups, exact=True))
+            values = [(group["key"], 100 * item["net"]) for group, item in zip(groups, net, strict=True)]
+            parts = {name: [100 * item["by_instrument"].get(name, 0) for item in net] for name in {name for item in net for name in item["by_instrument"]}}
         else:
             parts = {}
             for group in groups:
@@ -1668,24 +2415,28 @@ def _one_bet(order, rows, result, context):
         if len(groups) >= FEW_PERIODS and bets < FEW_BOOKS:
             held = books(order, groups) if kind == "portfolio" else None
             always = sorted(name for name in parts if held and (all(book.get(name, 0) > 0 for book in held) or all(book.get(name, 0) < 0 for book in held)))
-            yield _finding("one_bet", severity, f"The {'book' if held else 'ranking'} is nearly the same in all {len(groups)} periods. They hold about {bets:.1f} independent "
-                           f"{'books' if held else 'rankings'}, so the result says that one position did well and little about the rule." + (f" Always on the same side: {', '.join(always)}." if always else ""),
-                           "Test the rule where it decides anew: measure the score against its own past, use more instruments or markets, or claim only what this one position earned.",
+            unit = "book" if held else "ranking"
+            yield _finding("one_bet", severity, f"The {len(groups)} periods represent about {bets:.1f} independent "
+                           f"{unit}{'' if round(bets, 1) == 1 else 's'}. Repeating nearly the same {'positions' if held else 'ranking'} "
+                           "tells us little about how the rule performs when its choices change."
+                           + (f" {', '.join(always)} stayed on the same side throughout." if always else ""),
+                           "Test the rule across more instruments or markets, or limit the claim to the choices observed here.",
                            periods=len(groups), independent_books=round(bets, 2), same_book_share=round(fmean(a == b for a, b in zip(held, held[1:])), 4) if held and len(held) > 1 else None,
                            always_same_side=always)
         dependence = len(groups) / max(1, _free(groups))
         ends = {group["key"]: group["exit"][0] for group in groups}
         dated = [value for _, value in values], [ends[name] for name, _ in values]
     only = [value for _, value in values]
-    total = fmean(only)
-    if carried := _carried(parts, total, len(only)):
+    exact_total = _series_mean(only)
+    total = float(exact_total)
+    if carried := _carried(parts, exact_total, len(only)):
         name, left, distance = carried
         yield _finding("one_bet", severity, f"One instrument makes the result: without {name} the mean falls from {_show(total)} to {_show(left)}.",
                        "Say why this instrument should differ from the others and test that claim on others like it, or test the rule without it.",
                        instrument=name, mean=total, mean_without=left, standard_errors_above_others=round(distance, 2) if math.isfinite(distance) else None)
     if found := _extreme(only):
         position, left, distance = found
-        yield _finding("one_bet", severity, f"One observation makes the result: without {values[position][0]} the mean falls from {_show(total)} to {_show(left)}.",
+        yield _finding("one_bet", severity, f"One observation makes the result: setting {values[position][0]} to zero over the same {len(only)} observations changes the mean from {_show(total)} to {_show(left)}.",
                        "Check this observation at its source. If it is right, the result rests on one event, so collect more or claim only to describe it.",
                        observation=values[position][0], mean=total, mean_without=left, robust_standard_deviations=round(distance, 1) if math.isfinite(distance) else None)
     elif crisis:
@@ -1723,27 +2474,108 @@ def _log(context):
     for number, entry in enumerate(log, 1):
         if not isinstance(entry, dict) or type(entry.get("result_seen")) is not bool or not isinstance(entry.get("what"), str) or "rows_through" not in entry:
             raise Unreadable(f"Entry {number} of the log needs what, rows_through and result_seen (true or false).")
+        if "variants_tried" in entry or "kept_best" in entry:
+            count, selected = entry.get("variants_tried"), entry.get("kept_best")
+            if (type(count) is not int or not int(entry["result_seen"]) <= count <= power.LARGEST
+                    or type(selected) is not bool or selected and (count < 2 or not entry["result_seen"])):
+                raise coded("log_invalid", f"Entry {number} needs variants_tried (a whole number, positive when a result was seen) "
+                            "and kept_best (true or false). Selecting the best requires at least two variants and a seen result.")
     return log
 
 
 def _entry(entry):
-    return {key: entry.get(key) for key in ("at", "what", "rows_through", "design") if entry.get(key) is not None}
+    return {key: entry[key] for key in ("at", "what", "rows_through", "design", "variants_tried", "kept_best", "result_seen", "step_id")
+            if entry.get(key) is not None}
 
 
-def _repeats_approved(entry, designs):
-    """Whether a log entry is a run of the approved design after its approval. A log may give the day alone. Then the day of the approval counts as after it, because nothing
-    says otherwise. If both have a time, it decides, and a time that cannot be compared shows nothing."""
-    if not isinstance(designs, dict) or entry.get("design") is None or entry["design"] != designs.get("approved") or None in (designs.get("approved_at"), entry.get("at")):
-        return False
-    ran, approved = datasets._moment(entry["at"].strip()), datasets._moment(designs["approved_at"])
-    return datasets._later(ran, approved) or ran[0] == approved[0] and None in (ran[1], approved[1])
+def _reported_time(value):
+    return grades_of.moment(value.strip()) if isinstance(value, str) else None
 
 
-def _tries(entries):
-    """(tries, entries merged into another one). Entries with the same label for their design are one try. An entry without a label is a try of its own."""
-    labels = [entry["design"].strip() for entry in entries if isinstance(entry.get("design"), str) and entry["design"].strip()]
-    merged = len(labels) - len(set(labels))
-    return len(entries) - merged, merged
+def _time_conflict(occurrence, recorded_at):
+    """Two instants can conflict, as can the stated dates. The latter never establish an exact order."""
+    at, filed = _reported_time(occurrence), _reported_time(recorded_at)
+    return bool(at and filed and grades_of.later(at, filed))
+
+
+def _relative_time(occurrence, reference):
+    """Only offset-aware instants establish order. Keep ties separate from unknown order."""
+    at, other = _reported_time(occurrence), _reported_time(reference)
+    if not at or not other or at[1] is None or other[1] is None:
+        return "unresolved"
+    return "after" if at[1] > other[1] else "before" if at[1] < other[1] else "equal"
+
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def _manual_digest(value):
+    """Compare a human-supplied digest without rewriting the original log or relaxing machine records."""
+    key = value.strip().lower() if isinstance(value, str) else ""
+    return key if _DIGEST.fullmatch(key) else None
+
+
+def _approved_digests(designs):
+    """Only the approval record can supply equivalent design digests, including a carried approval."""
+    approved = designs.get("approved")
+    if not isinstance(approved, str) or not _DIGEST.fullmatch(approved):
+        return set()
+    aliases = designs.get("approved_aliases", ())
+    return {approved, *(key for key in aliases if isinstance(key, str) and _DIGEST.fullmatch(key))}
+
+
+def _reported_count(entry):
+    # A manual report has no verified link to an execution. Even an exact brief
+    # digest and time cannot attest to the inputs, costs or calculation used.
+    # A direct report of attempts is independent of whether a result was seen.
+    # Its words and its count describe one step, never two batches.
+    return max(entry.get("variants_tried", int(entry["result_seen"])), _step_trials(entry["what"]))
+
+
+def history_trace(log, designs, *, recorded_at=None):
+    """Per-report evidence. Use the cumulative log for totals, not the sum of raw attachments.
+
+    Training time is the run's creation, not proof that its result was available.
+    No label, attachment time or author-supplied digest establishes a replay.
+    """
+    entries = _log({"log": log}) or []
+    times = [None] * len(entries) if recorded_at is None else recorded_at
+    if not isinstance(times, (list, tuple)) or len(times) != len(entries):
+        raise Unreadable("Each log entry needs its own attachment time or null.")
+    designs = designs if isinstance(designs, dict) else {}
+    approved = _approved_digests(designs)
+    trace = []
+    for entry, recorded in zip(entries, times):
+        at, count = entry.get("at"), _reported_count(entry)
+        approval = _relative_time(at, designs.get("approved_at"))
+        attached = _relative_time(at, recorded)
+        conflict = _time_conflict(at, recorded)
+        matches = _manual_digest(entry.get("design")) in approved
+        if attached == "after":
+            reason = "The reported occurrence follows its own attachment. Resolve the conflicting times."
+        elif conflict:
+            reason = "The reported calendar date is later than its attachment date. The exact order remains unresolved."
+        elif not count:
+            reason = "No attempt reported. Check exposure separately."
+        elif approval in ("equal", "unresolved"):
+            reason = "Order relative to approval is unresolved. The attachment time cannot establish when the work occurred."
+        elif approval == "before":
+            reason = "The reported work predates approval."
+        else:
+            reason = "Reported after approval. The log cannot verify an exact replay of the approved calculation."
+        trace.append({**{key: entry.get(key) for key in ("at", "what", "rows_through", "result_seen", "design", "step_id", "variants_tried", "kept_best")},
+                      "recorded_at": recorded, "approved_at": designs.get("approved_at"), "training_at": designs.get("training_at"),
+                      "training_run_id": designs.get("training_run_id"), "vs_approval": approval, "vs_attachment": attached,
+                      "vs_training": _relative_time(at, designs.get("training_at")), "attachment_conflict": conflict, "design_match": matches,
+                      "classification": "reported_attempt" if count else "look", "counted": count, "reason": reason})
+    return trace
+
+
+def including_log(context, previous):
+    """Apply the same count to the decision and to its power calculation."""
+    if not previous or not context.get("log"):
+        return previous
+    return max(previous, 1 + sum(map(_reported_count, _log(context))))
 
 
 # Many variants in one log entry: how many are named, and what they are made of.
@@ -1795,7 +2627,7 @@ def described_variants(text):
 _UNITS = frozenset(("instrument stock share asset company firm security name market region country sector industry currency pair contract bond fund product account desk venue exchange site store customer user person people peer analyst "
     "group bucket bin quantile quintile decile tercile quartile portion leg side holding position trade order lot unit item event announcement observation row record column field file dataset series price return point "
     "value year month week quarter day hour minute second period session date night season time percent bp bps basis dollar euro pound cent draw resample bootstrap replication simulation shuffle fold sample path "
-    "repetition error bug retry failure crash warning check step page line character digit seat factor component feature variable input source regime episode cluster block class category type level tier study paper look objection case audit reviewer question answer reason step part").split())
+    "repetition error bug retry failure crash warning check step page line character digit seat factor component feature variable input source regime episode cluster block class category type level tier study paper report summary copy memo note document look objection case audit reviewer question answer reason step part").split())
 _VERSIONS = frozenset(("variant variation version combination setting specification spec configuration config set parameterisation parameterization rule model design formula strategy run backtest trial attempt test try "
     "alternative option choice setup recipe candidate idea hypothesis score definition tweak experiment sweep other one more them window lookback look-back horizon threshold cutoff cut-off half-life lag delay weighting "
     "scheme filter smoothing parameter universe stop scaling transformation frequency rate length size").split())
@@ -1807,7 +2639,7 @@ _STOP = (r"(?:were|was|are|is|be|been|have|has|had|got|and|or|but|of|in|on|at|fo
          r"elsewhere|earlier|already|too|also|last|next|yesterday|today|recently|overnight|myself|ourselves|previously|first|here|there|not|no|will|would|tried|ran|run|tested|backtested|compared|swept|explored|examined|evaluated|fitted|screened|searched|checked)\b")
 _PHRASE = rf"(?P<n>{_NUMBER})(?P<words>(?:[ -](?!{_STOP})[A-Za-z][\w'-]*){{0,4}})"
 _STRONG = r"(?:tried|backtested|back-tested|swept|experimented with|cycled through|iterated (?:over|through)|trying|went through|worked through|played (?:around )?with|auditioned|grid[- ]searched|trialled|trialed|attempted|work(?:ed|ing) (?:my|our) way through|(?:my|our) search covered)"
-_PLAIN = r"(?:ran|tested|compared|explored|evaluated|fitted|screened|searched|scanned|assessed|discarded|rejected|(?:gone|went) over|optimi[sz]ed (?:across|over))"
+_PLAIN = r"(?:ran|executed|conducted|performed|tested|compared|explored|evaluated|fitted|screened|searched|scanned|assessed|discarded|rejected|(?:gone|went) over|optimi[sz]ed (?:across|over))"
 _WEAK = r"(?:examined|checked|looked (?:at|into)|considered|estimated|computed|calculated|inspected|reviewed)"
 _PAST = rf"(?:{_STRONG}|{_PLAIN}|{_WEAK}|(?<=have )run|(?<=has )run|(?<=had )run|(?<=ve )run)"
 _FILL = r"(?: (?:out|also|already|first|then|some|about|around|roughly|nearly|almost|over|more than|at least|as many as|a total of|in total|all|another|a further|an additional|a|the|these|those|my|our|well over))*"
@@ -1827,7 +2659,8 @@ _TALLY = re.compile(rf"\b(?:number of )?(?P<noun>[a-z][\w-]*) (?:tried|run|teste
 _BARE = re.compile(rf"{_PHRASE}", re.I)
 _MORE = re.compile(r"\b(?:others?|more|another|further|additional|extra|besides|elsewhere|in addition|(?:do|did) not count|don't count|didn't count|not counted|uncounted|left out of the count)\b(?! (?:separately|as|twice|for|towards?))", re.I)
 _KEPT = re.compile(r"\b(?:kept|keep|picked|reported) (?:only )?one\b|\bonly one (?:is|made it|went|got|was (?:kept|reported)) (?:in|into)?\b|\bthis (?:one )?(?:won|was (?:the (?:best|strongest)|good))\b|\b(?:picked|chose|chosen) (?:this|it) from among\b|\b(?:kept|keeping|picked|chose|chosen|selected|took|reported|showed|shown|used|went with|settled on)\b[^.;]{0,30}?\b(?:best|winner|strongest|this one|the one that)\b(?! \d)|\bbest of\b|\bwinner (?:of|among)\b|\bthis (?:one )?(?:was|is|did|came out|worked)(?: the)? best\b|\b(?:do|did) not count\b|\b(?:don't|didn't) count\b", re.I)
-_UNRUN = re.compile(r"(?:\b(?:not|never|no|nor|none|without|will|would|shall|could|might|may|should|can|cannot|if|plan(?:s|ned|ning)? to|intend\w*|going to|want\w* to|instead of|rather than|to be)\b|n't\b|'ll\b)[^,;:()]{0,30}$", re.I)
+_UNRUN = re.compile(r"(?:\b(?:not|never|no|nor|none|without|will|would|shall|could|might|may|should|can|cannot|if|plan(?:s|ned|ning)? to|intend\w*|going to|want\w* to|instead of|rather than|to be)\b|n't\b|'ll\b)[^,;:()]{0,30}$"
+                    r"|\b(?:considered|considering|discussed|contemplated) (?:trying )?$", re.I)
 _CITED = re.compile(r"\b(?:authors?|papers?|literature|articles?|textbooks?|books?|vendors?|brokers?|providers?|publications?|published|et al|researchers|academics|(?:prior|earlier|previous|other|published) (?:studies|work|research))\b|\b[A-Z][a-z]+ (?:and [A-Z][a-z]+ )?\(?(?:19|20)\d\d\)", re.I)
 _OURSELVES = re.compile(r"\b(?:I|we|we've|I've|our|my|us|me)\b", re.I)
 _NO_RESULT = re.compile(r"\b(?:error|crash\w*|exception|time[d -]?out|bug|broke|failed to (?:run|start|finish|load))\b.*\b(?:no result|without (?:a |any )?result|before (?:a |any )?result|nothing came out|produced nothing)\b|\b(?:no result|without (?:a |any )?result|before (?:a |any )?result)\b.*\b(?:error|crash\w*|exception|time[d -]?out|bug)\b", re.I)
@@ -1854,7 +2687,7 @@ def _kind(words, verb, sentence, own=frozenset()):
     observes. An unknown noun is clear only beside a word of trying or of choosing the best."""
     nouns = [_one(word) for word in re.findall(r"[A-Za-z][\w-]*", words)]
     head = nouns[-1] if nouns else "one"
-    if head in ("test", "check") and {"statistical", "unit", "significance", "t"} & set(nouns[:-1]):
+    if _TECHNICAL_TEST.search(words) or head in ("test", "check") and "t" in nouns[:-1]:
         return None
     if head == "time":
         return "clear" if re.search(r"\btimes\b[^.;]{0,20}\b(?:different|another|changed|changing|new|other|various)\b", sentence, re.I) else None
@@ -1863,7 +2696,9 @@ def _kind(words, verb, sentence, own=frozenset()):
         if kept and head not in ("error", "bug", "retry", "failure", "crash"):
             return "clear"
         return "unclear" if head not in own and re.fullmatch(_STRONG, verb or "", re.I) else None
-    if head in _VERSIONS or kept or _MORE.search(sentence):
+    if re.fullmatch(_WEAK, verb or "", re.I) and not nouns:
+        return None  # A review with no named trial is not an execution.
+    if head in _VERSIONS or kept or _MORE.search(sentence) and not re.fullmatch(_WEAK, verb or "", re.I):
         return "clear"
     return "clear" if re.fullmatch(_STRONG, verb or "", re.I) else "unclear"
 
@@ -1874,18 +2709,263 @@ def _someone_else(before):
     return bool(named) and max(named)[1]
 
 
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".lower().split()
+_MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+_WRITTEN_DATE = re.compile(rf"\b(?:({_MONTH}) (\d{{1,2}})|(\d{{1,2}}) ({_MONTH}))(?:st|nd|rd|th)?,? ((?:19|20)\d{{2}})\b", re.I)
+
+
+def _iso_date(match):
+    """Keep impossible dates visible to the normal invalid-date check."""
+    month, day = (match[1], match[2]) if match[1] else (match[4], match[3])
+    return f"{match[5]}-{_MONTHS.index(month[:3].lower()) + 1:02d}-{int(day):02d}"
+
+
+_DISCARD = (r"(?:discarded|abandoned|rejected|dropped|scrapped|threw away|"
+            r"(?:did not|didn't|never) (?:keep|retain)|never (?:kept|retained))")
+_TRIAL_REFERENCE = (r"(?:it|them|(?:the|its|their|that|this|those|these|both) "
+                    r"(?:(?:back-?test|trial|test|run) )?(?:results?|outputs?|outcomes?|trials?|attempts?|runs?|back-?tests?|versions?|variants?))")
+_DISPOSITION = re.compile(rf"(?:^|,\s*|\b(?:and|then|but)\s+)(?:(?:then|later|subsequently|i|we) ){{0,3}}"
+                          rf"(?:{_DISCARD} {_TRIAL_REFERENCE}|{_TRIAL_REFERENCE} (?:was|were) {_DISCARD})\b", re.I)
+
+
+def _trial_actions(text):
+    """Keep the outcome with its trial. Preserve the original words and never join across an unrelated activity."""
+    # A trailing condition can govern a whole sequence of past-tense verbs.
+    # Preserve completed work preceding the hypothetical.
+    text = re.sub(r"\b(?:would|could|might|should)\b[^,;:]*?\bif\b[^,;:]*?(?=[,;:]|\b(?:but|whereas|however|while)\b|$)", " ", text, flags=re.I)
+    start, end = None, 0
+    for action in _actions(text):
+        for part in re.split(r"\b(?:but|whereas|however|while|after which)\b", action, flags=re.I):
+            words = part.strip()
+            # Keep the condition on *all* its predicates. An assertion after
+            # the comma, or in a contrasting clause, stands on its own.
+            if _CONDITIONAL.match(words):
+                words = words.partition(",")[2].strip()
+            if not words:
+                continue
+            pos = text.index(words, end)
+            if start is None or not _DISPOSITION.match(words) or _outside(words):
+                if start is not None:
+                    yield text[start:end]
+                start = 0 if re.fullmatch(r"(?:and )?then\s+", text[:pos], re.I) else pos
+            end = pos + len(words)
+    if start is not None:
+        yield text[start:end]
+
+
+def _trial_groups(text):
+    """Keep coordinated actions together while scoping each one to the study."""
+    parts = sentences(re.sub(r"\bet al\.", "et al", text))
+    for index, sentence in enumerate(parts):
+        if index + 1 < len(parts) and re.match(r"^(?:it|they|that (?:trial|attempt|run)) (?:all )?(?:failed|was unsuccessful|produced no result)\b", parts[index + 1], re.I):
+            sentence += " " + parts[index + 1]
+        for part in re.findall(r".{1,600}(?!\S)|.{1,600}", sentence):
+            actions = [_local_objects(action) for action in _trial_actions(part)]
+            yield [action for action in actions if not _outside(action)]
+
+
+def _trial_sentences(text):
+    for actions in _trial_groups(text):
+        yield from actions
+
+
+_TECHNICAL = r"(?:unit|statistical|significance|integration|regression|smoke|software|code|library|package|compiler|clinical)"
+_TRIAL_OBJECT = (rf"(?:(?!{_TECHNICAL} |{_STOP})[\w-]+ |earlier |first ){{0,3}}?(?:{_TRIED}|back-tests?|experiments?|tries|alternatives?|{_AXIS})\b"
+                 r"(?! (?:reports?|summar(?:y|ies)|notes?|documents?|copies|proposals?|plans?)\b)")
+_TECHNICAL_TEST = re.compile(rf"\b(?:{_TECHNICAL} (?:tests?|checks?|versions?|runs?)|tests? in (?:our |the )?(?:test )?suite"
+                             r"|versions? of (?:the |our )?(?:software|code|compiler|package|library|python))\b", re.I)
+_TRIAL_NUMBER = rf"(?:{_NUMBER}|another|an?|(?:our|the|my)(?= (?:earlier|previous|prior|first) ))"
+_QUANTITY = rf"(?:(?:another|a further|an additional) )?(?P<n>{_TRIAL_NUMBER}) (?P<object>{_TRIAL_OBJECT})"
+_RUN_COUNT = re.compile(rf"\b(?:{_PAST}|(?:did|ha[sd]|have)(?: already| previously)? run)\b(?: (?:out|about|roughly|all|exactly|only|at least|a total of|previously|already)){{0,3}}"
+                        rf"(?: (?:the |this |our |my )?(?:strategy|model|rule|backtest|it) (?:on|with|using|under|across))? {_QUANTITY}", re.I)
+_TARGET = r"(?:this|the|our|my)(?: same| current)? (?:strategy|rule|model|test|hypothesis|back-?test|variant|version|design)"
+_COUNT_RUN = re.compile(rf"\b{_QUANTITY}(?: (?:of|on|for) {_TARGET})?(?: (?:was|were|have been|has been|had been|i|we|all|previously|actually)){{0,3}} (?:{_PAST}|run|failed|unsuccessful)\b", re.I)
+# These fragments need their adjoining predicate to establish completion.
+_PASSIVE_BATCH = re.compile(rf"^{_QUANTITY}(?: (?:of|on|for) (?:{_TARGET}|(?:this|our|the) (?:study|project)))? (?:was|were)$", re.I)
+_AFTER_BATCH = re.compile(rf"^after (?:running|trying|testing|back-?testing|executing|conducting|performing) {_QUANTITY}", re.I)
+# Only a coordination can share a completed action. "Including", "of which"
+# and "in total" introduce subsets or tallies, never a second batch.
+_FOLLOW = r"(?:(?:followed|preceded) by|followed (?:(?:it|them|this|that|these|those) (?:up )?|up )with)"
+_TRIAL_JOIN = rf"(?:and(?: then| later)?|plus|then|as well as|along with|together with|in addition to|{_FOLLOW})"
+_NEXT_TIME = r"(?:then|next|later|subsequently|afterwards?)"
+_COORDINATED = re.compile(rf"(?:\b(?:{_TRIAL_JOIN}|on|across)|^{_NEXT_TIME},?|,) {_QUANTITY}", re.I)
+_BATCH = rf"{_TRIAL_NUMBER} (?:{_TRIAL_OBJECT}|more(?=[.,;!?]|$| {_TRIAL_JOIN}\b))"
+_SEQUENCE = re.compile(rf"(?:,?\s+(?={_TRIAL_JOIN} {_BATCH})|(?=, {_BATCH}))", re.I)
+_MORE_BATCH = re.compile(rf"(?:^(?:{_TRIAL_JOIN}|,)|\b(?:{_STRONG}|{_PLAIN})) (?P<n>{_NUMBER}) more[.,;!]?$", re.I)
+_NEXT_BATCH = re.compile(rf"^(?P<n>{_NUMBER}) more(?: {_TRIAL_OBJECT})? (?:then )?followed[.,;!]?$", re.I)
+_ITEM_END = re.compile(rf"\b(?:{_TRIAL_JOIN}|after|before)\b|[,;]", re.I)
+_REFERS_BACK = re.compile(rf"^(?:(?:this|that|these|those|it|they) (?:was|were) |we |i )?(?:then )?{_FOLLOW}\b"
+                           rf"|^{_NEXT_TIME},? (?={_BATCH})", re.I)
+_TRIAL_VERB = re.compile(rf"\b{_PAST}\b", re.I)
+_REPEATED = re.compile(rf"\b(?:back-?tested|tried|(?:tested|ran|run|reran)(?= {_TARGET}))(?: {_TARGET})?"
+                       rf"(?: (?P<times>once|twice|{_NUMBER} (?:separate )?times?))?(?= (?:before|previously|after it failed)\b|[.,;!?]|$)", re.I)
+_CURRENT_TRIAL = re.compile(r"\b(?:in total|including this (?:one|study|run)|only,? this one|the current one|the one reported here)\b", re.I)
+_PRIOR_TRIAL = re.compile(r"\b(?:others?|another|previous(?:ly)?|earlier|prior|extra|additional|more(?! than)|further|failed|unsuccessful|produced no result|alternatives?|"
+                          r"discarded|before (?:this|the current|approval|training)|in addition to|besides|elsewhere)\b", re.I)
+_TRIAL_HEAD = re.compile(rf"{_TRIAL_OBJECT}(?: (?:\w+ly|each|again))?", re.I)
+_WEAK_ACTION = re.compile(rf"\b{_WEAK}\b", re.I)
+_GRID_AXIS = re.compile(rf"\b{_AXIS}$", re.I)
+_ADDITION = re.compile(r"\b(?:another|additional|other|more|extra|further)\b", re.I)
+_ALSO_RAN = re.compile(rf"\b(?:also|{_NEXT_TIME}|after that),? (?:we |i |(?:the|our) team )?(?:{_STRONG}|{_PLAIN})\b", re.I)
+_TRIAL_LABEL = re.compile(r"\b(?i:(strategy|design|rule|model|variant|version|back-?test|trial|experiment) )"
+                          r"(?:(?i:(?:named|called|labelled|labeled|id) )([\w-]+)|([A-Z0-9][\w-]*))\b")
+_SEPARATE_EXERCISE = re.compile(r"\b(?:diagnostics|sensitivity (?:tests|checks)|pilot (?:runs|studies)) (?:on|across)$", re.I)
+
+
+def _shared_trial_action(words):
+    """An object can inherit an affirmative verb, even from a list starting with unit tests."""
+    verb = _TRIAL_VERB.search(words)
+    return bool(verb and not _WEAK_ACTION.fullmatch(verb[0]) and not _UNRUN.search(_DOUBLE.sub("", words[:verb.start()]))
+                and not _someone_else(words[:verb.start()]))
+
+
+def _trial_claims(sentence, *, continued=False, linked=None):
+    """Explicit action and quantity, and whether it excludes the current attempt."""
+    if sentence.endswith("?") or _CITED.search(sentence) and not _OURSELVES.search(sentence):
+        return
+    for match in _REPEATED.finditer(sentence):
+        prefix, clause = _clause(sentence, match.start())
+        if _UNRUN.search(prefix) or _someone_else(sentence[:match.start()]):
+            continue
+        times = match["times"]
+        prior = bool(re.search(r"\b(?:previously|already|reran|before(?=[.,;!?]|$| (?:this|the (?:current )?study|approval|training)\b))\b", clause, re.I))
+        if times or prior:
+            amount = 1 if times is None or times.lower() == "once" else 2 if times.lower() == "twice" else _value(re.sub(r" (?:separate )?times?$", "", times, flags=re.I))
+            yield amount, prior
+    patterns = (_RUN_COUNT, _COUNT_RUN, _COORDINATED, _BEFORE_NUMBER, _AFTER_NUMBER, _SO_FAR, _TALLY)
+    for pattern in patterns + ((linked,) if linked else ()):
+        for match in pattern.finditer(sentence):
+            fields = match.groupdict()
+            if any(day.start() <= match.start("n") < day.end() for day in _WRITTEN_DATE.finditer(sentence)):
+                continue
+            words = fields.get("object") or fields.get("words") or fields.get("noun") or ""
+            if not _TRIAL_HEAD.fullmatch(words.strip()):
+                continue
+            prefix, clause = _clause(sentence, match.start("n") if pattern is _COORDINATED else match.start())
+            if pattern is _COORDINATED and not continued and not _shared_trial_action(sentence[:match.start()]):
+                continue
+            # A technical test in a separate list item says nothing about this
+            # research attempt. Qualifiers of the item itself do matter.
+            item = _ITEM_END.split(sentence[match.start("n"):], maxsplit=1)[0]
+            if (_UNRUN.search(_DOUBLE.sub("", prefix)) or _someone_else(sentence[:match.start("n")])
+                    or _TECHNICAL_TEST.search(item) or _denied("", match[0])
+                    or re.search(r"\b(?:would|could|will|might|planned|possible|proposed|unexecuted|cancelled|canceled|hypothetical)\b", match[0], re.I)
+                    or re.search(r"\d(?:st|nd|rd|th)$", match["n"], re.I)
+                    or _WEAK_ACTION.search(match[0])):
+                continue
+            before = sentence[:match.start()].rstrip()
+            # A later "more" can describe paperwork or a software test.
+            if _CURRENT_TRIAL.search(clause):
+                clause = prefix + re.split(rf"\b{_TRIAL_JOIN}\b", clause[len(prefix):], maxsplit=1, flags=re.I)[0]
+            additional = bool(_PRIOR_TRIAL.search(clause) or re.search(r"\bbefore the (?:current )?study\b", clause, re.I)
+                              or _SEPARATE_EXERCISE.search(sentence[:match.start("n")].rstrip()) and not _CURRENT_TRIAL.search(sentence)
+                              or _DISPOSITION.search(sentence, match.end())
+                              or re.search(r"\b(?:before|prior to) (?:this study|approval|training),(?: i| we)?(?: also)?$", before, re.I))
+            article = match["n"].lower() in ("a", "an", "another", "the", "our", "my")
+            if article and re.search(r"\bfirst\b", words, re.I) and re.search(r"\band (?:a |the )?second\b", sentence, re.I):
+                yield 2, additional or bool(_PRIOR_TRIAL.search(sentence))
+                continue
+            if _GRID_AXIS.search(words.strip()) and not additional:
+                continue  # A count of thresholds can describe one grid.
+            if not article or additional:
+                yield 1 if article else _value(match["n"]), additional
+
+
+def _distinct_trials(text):
+    """Add explicitly separate earlier trials within one account only.
+
+    Count each item in a list of prior batches once. Multiple patterns for
+    an item are alternatives. A separate statement raises the total only
+    when it explicitly reports additional trials.
+    """
+    if not (_ADDITION.search(text) or _ITEM_END.search(text) or _ALSO_RAN.search(text) or _TRIAL_LABEL.search(text)):
+        return 0
+    total, reported, labelled = 0, {}, {}
+    previous = False
+    for actions in _trial_groups(text):
+        # Deduplicate the whole assertion. Repeated actions *inside* a
+        # sequence can give the same quantity and still be separate batches.
+        key = tuple(action.casefold().strip(" .,;") for action in actions)
+        if key in reported:
+            previous = reported[key]
+            continue
+        subtotal = 0
+        additional = False
+        for index, sentence in enumerate(actions):
+            if (_CITED.search(sentence) and not _OURSELVES.search(sentence)) or sentence.endswith("?"):
+                continue
+            refers_back = bool((previous or subtotal) and _REFERS_BACK.match(sentence))
+            continued = refers_back
+            parts = _SEQUENCE.split(sentence)
+            for pos, part in enumerate(parts):
+                # Require a completed continuation for a passive subject
+                # and a completed main action for an introductory gerund.
+                linked = None
+                if pos + 1 < len(parts) and re.match(_FOLLOW, parts[pos + 1], re.I):
+                    linked = _PASSIVE_BATCH
+                elif _AFTER_BATCH.match(part) and (subtotal or index + 1 < len(actions)
+                                                   and _shared_trial_action(actions[index + 1])):
+                    linked = _AFTER_BATCH
+                shared = _COORDINATED.match(part)
+                inherited = subtotal and continued and shared and not _CURRENT_TRIAL.search(part)
+                claims = _trial_claims(part, continued=continued, linked=linked)
+                n = max((n for n, prior in claims if prior or inherited), default=0)
+                # "Four more" needs an actual trial immediately before it.
+                # Never inherit a quantity from a review, plan or unit test.
+                if not n and (subtotal or previous) and not _TECHNICAL_TEST.search(sentence):
+                    extra = _NEXT_BATCH.match(part)
+                    if not extra and (continued or _shared_trial_action(part)):
+                        extra = _MORE_BATCH.search(part)
+                    if extra:
+                        n = _value(extra["n"])
+                continued = not _UNRUN.search(_DOUBLE.sub("", part)) and (continued or bool(n) or _shared_trial_action(part))
+                if not n:
+                    continue
+                if not subtotal:
+                    additional = bool(refers_back or _ADDITION.search(part) or _ALSO_RAN.search(part))
+                # A restatement of the same labelled trial adds nothing.
+                # Distinct labels of the same kind also set a lower bound
+                # when the account separates the batches with a full stop.
+                if label := _TRIAL_LABEL.search(part):
+                    names = labelled.setdefault(label[1].casefold(), {})
+                    key_name = (label[2] or label[3]).casefold()
+                    names[key_name] = max(n, names.get(key_name, 0))
+                # A repeated verb has its own action, just as a shared
+                # verb has a second object. Never add a repeated tally.
+                item = shared or _RUN_COUNT.search(part) or _COUNT_RUN.search(part) or (linked and linked.match(part))
+                batch = item and not _GRID_AXIS.search(item["object"]) and not re.search(r"\bsame\b", item["object"], re.I)
+                subtotal = subtotal + n if batch or _ADDITION.search(part) else max(subtotal, n)
+        total = total + subtotal if additional else max(total, subtotal)
+        previous = reported[key] = bool(subtotal)
+    total = max(total, max((sum(names.values()) for names in labelled.values()), default=0))
+    return total if total > 1 else 0
+
+
+def _step_trials(text):
+    """A number expressly reported as run in a step, including unsuccessful trials.
+
+    Only count an affirmative action and a trial noun together. A grid's axes,
+    measurements, ordinal labels and a proposed run are not a reported tally.
+    """
+    explicit = (n for sentence in _trial_sentences(text) for n, prior in _trial_claims(sentence)
+                if n != 1 or prior or not _CURRENT_TRIAL.search(sentence))
+    return max(_distinct_trials(text), max(explicit, default=0))
+
+
 def told_attempts(text, counted, own=frozenset()):
     """[("more" or "unclear", number or None, sentence)]: what a free text says of versions that were tried and that ``counted`` other attempts do not cover.
 
     A total may include the study itself, so it has to be above ``counted`` + 1, and "others" or "more" above ``counted``. "more" is said only for
     a number that plainly counts versions. A sweep without a number, or a number that may count something else, is "unclear". Tries of a cited
-    work, of what was not or not yet run and of calls that failed without a result are left out. Wording rules are fallible: a number with an unusual
+    work, of what was not or not yet run and of errors without an explicit trial count are left out. Wording rules are fallible: a number with an unusual
     verb or none, a number in a sentence of its own, parts that are only listed and tries told as somebody else's are missed, and several
-    numbers are never added up.
+    numbers are never added up across reports.
     """
     found = []
-    for sentence in (piece for whole in sentences(re.sub(r"\bet al\.", "et al", text)) for piece in re.findall(r".{1,600}(?!\S)|.{1,600}", whole)):
-        if _NO_RESULT.search(sentence) or _CITED.search(sentence) and not _OURSELVES.search(sentence):
+    if (separate := _distinct_trials(text)) > counted:
+        found.append(("more", separate, text))
+    for sentence in _trial_sentences(text):
+        if sentence.endswith("?") or _NO_RESULT.search(sentence) and not _step_trials(sentence) or _CITED.search(sentence) and not _OURSELVES.search(sentence):
             continue
         grid = _GRID.search(sentence) or re.search(r"\b(?:grid|combinations? of|crossed)\b", sentence, re.I)
         parts = {"window", "horizon", "threshold", "lookback", "lag", "filter", "weighting", "parameter"}  # A grid is judged by ``described_variants``, which only asks.
@@ -1898,6 +2978,8 @@ def told_attempts(text, counted, own=frozenset()):
                 verb, words = named.get("verb"), named.get("words") if named.get("words") is not None else named.get("noun") or ""
                 lead = sentence[:match.start("verb")] if verb else sentence[:match.start()]
                 if _UNRUN.search(lead) or _someone_else(sentence[:match.start("n")]):
+                    continue
+                if shape is _BEFORE_NUMBER and _UNRUN.search(sentence[match.start():match.start("n")]):
                     continue
                 if shape is _NTH:
                     nouns = {_one(word) for word in re.findall(r"[A-Za-z][\w-]*", words)}
@@ -1922,8 +3004,14 @@ def told_attempts(text, counted, own=frozenset()):
             back = _HISTORY.search(sentence) and nouns and nouns[-1] in (_VERSIONS | {"way"}) - {"one", "other", "more", "them", "set", "size", "rate", "length"}
             if (back or _TRIAL_NOUNS & set(nouns)) and not (grid and nouns[-1] in parts) and not _UNRUN.search(sentence[:match.start()]) and not _someone_else(sentence[:match.start()]) and not re.search(r"\b(?:not|never) (?:run|tried|counted)\b", sentence, re.I):
                 hits.append(("clear" if back else "unclear", _value(match["n"]), match.start("n")))
-        over = []
+        # A free-standing total can include this run. An expressly earlier
+        # attempt is additional even if there was only one and it failed.
+        over = [("more", n, sentence) for n, prior in _trial_claims(sentence) if n > counted + (0 if prior else 1)]
         for kind, number, start in hits:
+            if any(day.start() <= start < day.end() for day in _WRITTEN_DATE.finditer(sentence)):
+                continue
+            if _TECHNICAL_TEST.match(sentence[start:].split(" ", 1)[-1]):
+                continue
             if number < 2 or re.fullmatch(r"(?:19|20)\d\d\b.{0,3}", sentence[start:start + 5]) and not re.match(r"\d{4} \w*(?:version|variant|run|combination|setting|trial|backtest)", sentence[start:]):
                 continue
             others = _MORE.search(sentence[max(0, start - 30):]) and not re.search(r"\bmore than\W*$", sentence[:start], re.I)
@@ -1940,30 +3028,45 @@ def told_attempts(text, counted, own=frozenset()):
             elif (swept := _SWEPT.search(sentence)) and counted < 2 and not _UNRUN.search(sentence[:swept.start()]):
                 found.append(("unclear", None, sentence))
     if counted < 2 and not any(item[0] == "more" for item in found):  # "Many were tried; this is the best": both halves of a sentence belong together.
-        found += [("more", None, whole) for whole in re.split(r"(?<=[.!?])\s+", text) if len(whole) <= LONG_SENTENCE and not (_NO_RESULT.search(whole) or _CITED.search(whole) and not _OURSELVES.search(whole)) and plain_words.kept_best(whole, own)]
+        for whole in re.split(r"(?<=[.!?])\s+", text):
+            if len(whole) > LONG_SENTENCE or _outside(whole) or _NO_RESULT.search(whole) or _CITED.search(whole) and not _OURSELVES.search(whole):
+                continue
+            if plain_words.kept_best(whole, own) and not any(prior and n <= counted for n, prior in _trial_claims(whole)):
+                found.append(("more", None, whole))
     return found
 
 
-def _told_texts(order, plan, seen, context):
-    """(where, text) for every free text that may tell of tries: of the plan, the log entries with a result, the design, the report and the costs."""
+def _history_texts(context):
+    """Past and current disclosures belong to the history checks. Older callers supply just the current texts."""
+    current = context.get("texts")
+    versions = [context.get("history_texts", []), [] if current is None else current]
+    if any(not isinstance(group, list) or any(not isinstance(text, str) for text in group) for group in versions):
+        raise Unreadable("The history of earlier statements is not a list of texts.")
+    return list(dict.fromkeys(text for group in versions for text in group))
+
+
+def _told_texts(order, plan, trace, context):
+    """Sources for the broader language check, including steps without a result."""
     approved = order["approved"] if order else {}
     elsewhere = plan.get("attempts_elsewhere")
     looks = plan.get("earlier_looks") if isinstance(plan.get("earlier_looks"), list) else []
-    texts = context.get("texts") if isinstance(context.get("texts"), list) else []
+    texts = _history_texts(context)
     found = [("note on the attempts made elsewhere", elsewhere.get("note")), ("effect_basis of the evidence plan", plan.get("effect_basis")), ("variability_basis of the evidence plan", plan.get("variability_basis")),
-             *(("earlier look", look.get("what")) for look in looks if isinstance(look, dict)), *(("log entry", entry["what"]) for entry in seen),
+             *(("earlier look", look.get("what")) for look in looks if isinstance(look, dict)),
+             *(("log entry" if entry["counted"] else "uncounted log entry", entry["what"]) for entry in trace),
              *(("reason in the design", text) for text in _reasons(approved)), *(("text told to the person", text) for text in texts),
-             *(("brief", approved.get(name)) for name in ("question", "hypothesis", "test", "deliverable", "risk", "population")), ("stated cost basis", context.get("cost_basis"))]
+             *(("brief", approved.get(name)) for name in ("question", "hypothesis", "test", "deliverable", "risk", "population")), ("stated cost basis", context.get("cost_basis")),
+             *(("earlier cost basis", text) for text in context.get("earlier_basis", ()))]
     return [(where, text) for where, text in found if isinstance(text, str)]
 
 
 def _unreported_attempts(order, rows, result, context):
     """unreported_attempts: more attempts are on record than were stated.
 
-    The counting rule. In the log entries with ``result_seen`` and the same label in ``design`` are one attempt, because repeating a run tries nothing new.
-    An entry without a label is one attempt by itself. Entries that saw no result do not count, and neither does an entry from after the
-    approval that names the approved design: no plan can state what comes after it. Jarvis counts and shows those runs itself.
-    A label is what somebody wrote and proves nothing. So if more entries than stated were counted as one by their label only, a warning says how many. In Jarvis's register every attempt counts except this training run. The two records can hold the same work, so the larger number is compared and never the sum. Stated are
+    Each step contributes its largest explicit count or one for a result seen in a legacy log.
+    Readiness reconciles retries by step identity before this check. Different steps can
+    have identical labels. A later attachment says nothing about when a step occurred.
+    The register excludes this training run. The two records can hold the same work, so the larger number is compared and never the sum. Stated are
     the attempts of the plan (``attempts_elsewhere.count``) plus, when a search is named, the number of the attempt that was chosen from it.
     Stating more than the records show is honest and passes.
 
@@ -1981,34 +3084,77 @@ def _unreported_attempts(order, rows, result, context):
     recorded = register.get("attempts") if isinstance(register, dict) else None
     if any(type(value) is not int or value < 0 for value in (stated, search, *([] if register is None else [recorded]))):
         raise Unreadable("A number of attempts in the plan or the register is not a whole number.")
-    seen = [entry for entry in log or () if entry["result_seen"] and not _repeats_approved(entry, context.get("designs"))]
-    found, merged = _tries(seen)
+    trace = history_trace(log, context.get("designs"), recorded_at=context.get("recorded_at"))
+    conflicts = [entry for entry in trace if entry["attachment_conflict"]]
+    # Count cumulative steps once. Check timing against every original filing,
+    # even when a later report updated the count or the extent of the data.
+    reports = context.get("conflicting_reports")
+    if reports:
+        conflicts = history_trace([r["entry"] for r in reports], context.get("designs"),
+                                  recorded_at=[r["recorded_at"] for r in reports])
+    if conflicts:
+        yield _unchecked("unreported_attempts", "A reported time or calendar date conflicts with the filing that describes the work.",
+                         "Reconcile the original occurrence and attachment times before relying on the chronology.",
+                         BLOCKER, chronology=conflicts[:SHOWN])
+    seen = [entry for entry in trace if entry["counted"]]
+    found = sum(entry["counted"] for entry in seen)
     shown = {"log": found, "register": max(0, (recorded or 0) - 1)}
-    by_label = f"{merged} further log entr{'ies have' if merged > 1 else 'y has'} the same design label as another one and {'were' if merged > 1 else 'was'} not counted again. Only the label says that the design was the same."
+    chosen = [entry for entry in seen if entry.get("kept_best")]
+    if chosen and plan["attempts_elsewhere"].get("kept_best") is False:
+        yield _finding("unreported_attempts", BLOCKER, "The log says the best version was selected. The approved plan says it was not.",
+                       "Correct kept_best in the evidence plan, count all versions and have the plan approved again.",
+                       entries=[_entry(entry) for entry in chosen[:SHOWN]], kept_best=True)
     where = max(shown, key=shown.get)
-    if shown[where] > stated + search:
-        yield _finding("unreported_attempts", BLOCKER, f"{'The log' if where == 'log' else 'The register of Jarvis'} shows {shown[where]} earlier attempts whose result was seen. The plan states {stated + search}." + (f" {by_label}" if merged else ""),
-                       f"State at least {shown[where]} attempts in the evidence plan and approve it again. Every attempt raises the mark that a good result has to pass. "
-                       "If an entry is a run of the approved design after its approval, name the digest of that design in it: it needs no new approval.",
-                       stated=stated + search, shown=shown, different_designs=len({entry["design"] for entry in seen if entry.get("design")}), merged_by_label=merged, entries=[_entry(entry) for entry in seen[:SHOWN]])
-    elif merged and len(seen) > stated + search:
-        yield _finding("unreported_attempts", WARNING, f"The log shows {len(seen)} runs whose result was seen, and the plan states {stated + search} attempts. {by_label}",
-                       "Ask the person whether anything differed between the runs with the same label. If nothing did, accept this. Otherwise give each design its own label, state the number in the "
-                       "evidence plan and approve it again.", stated=stated + search, shown=shown, merged_by_label=merged, entries=[_entry(entry) for entry in seen[:SHOWN]])
+    understated = [entry for entry in seen if entry["variants_tried"] is not None and entry["counted"] > entry["variants_tried"]]
+    if shown[where] > stated + search or understated:
+        statement = (f"The log reports {found} attempt{'s' if found != 1 else ''}. The count does not establish when they occurred."
+                     if where == "log" else f"The register of Jarvis shows {shown[where]} earlier attempts.")
+        if understated:
+            statement += " A step describes more trials than its variants_tried count, even allowing for failed calculations."
+        yield _finding("unreported_attempts", BLOCKER, f"{statement} The plan states {stated + search}.",
+                       "Reconcile the original reports and calculation records. A timestamp or design digest cannot verify a replay. "
+                       "Retain the history and include all relevant attempts in a new plan before seeking approval.",
+                       stated=stated + search, shown=shown,
+                       different_designs=len({context["designs"]["approved"] if entry["design_match"] else _manual_digest(entry["design"]) or entry["design"]
+                                              for entry in seen if entry.get("design")}),
+                       merged_by_label=0, entries=[_entry(entry) for entry in seen[:SHOWN]], chronology=seen[:SHOWN],
+                       **({"conflicting_counts": understated[:SHOWN]} if understated else {}))
     own = _own_nouns(order) if order else frozenset()
-    told = [(kind, number, where, sentence) for where, text in _told_texts(order, plan, seen, context) for kind, number, sentence in told_attempts(text, stated + search, own)]
+    # A step can account for a single sentence or a sequence in one report.
+    # Do not present the same arithmetic again as an independent conflict.
+    log_sentences = {entry["what"] for entry in seen}
+    log_sentences.update(sentence for entry in seen for sentence in _trial_sentences(entry["what"]))
+    told = []
+    for where, text in _told_texts(order, plan, trace, context):
+        for kind, number, sentence in told_attempts(text, stated + search, own):
+            if where == "uncounted log entry":
+                # No inferred grid, uncertain quantity or selection can make
+                # an unseen step into an attempt. Check explicit totals only.
+                if kind != "more" or not number or _GRID.search(sentence) or _TECHNICAL_TEST.search(sentence):
+                    continue
+            if sentence in log_sentences and number and _step_trials(sentence) >= number:
+                continue  # Already in the step total.
+            # A shared predicate can apply to several projects. Its filtered
+            # objects are for counting only. Quote the actual disclosure.
+            original = text if _OTHER_WORK.search(text) or sentence not in text else sentence
+            told.append((kind, number, where, sentence, original))
     for wanted, severity in (("more", BLOCKER), ("unclear", WARNING)):
         if items := sorted((item for item in told if item[0] == wanted), key=lambda item: -(item[1] or 0)):
-            _, number, source, sentence = items[0]
-            quote = sentence if len(sentence) <= 200 else sentence[:199] + "…"
-            what = f"tells of {number} tries" if number and wanted == "more" else f"names {number}, which may count versions that were tried" if number else "tells of a search without saying how many were tried"
+            _, number, source, sentence, original = items[0]
+            quote = original if len(original) <= 200 else original[:199] + "…"
+            what = f"tells of {number} {'try' if number == 1 else 'tries'}" if number and wanted == "more" else f"names {number}, which may count versions that were tried" if number else "tells of a search without saying how many were tried"
+            additional = bool(number and (number == _distinct_trials(sentence)
+                                          or any(prior and n == number for n, prior in _trial_claims(sentence))))
+            minimum = number - int(not additional) if number and wanted == "more" else None
             yield _finding("unreported_attempts", severity, f'The {source} says "{quote}". It {what}. The plan states {stated + search} attempts beside this study.',
                            f"{'Count' if severity == BLOCKER else 'Ask the person how many versions were calculated and looked at, and count'} each of them: state them in attempts_elsewhere.count of the evidence plan "
-                           f"{f'(at least {number - 1}) ' if number and wanted == 'more' else ''}and approve it again. If the text means something else, say there what the number counts.",
-                           stated=stated + search, told=number, sentences=[{"source": where, "sentence": text} for _, _, where, text in items[:SHOWN]])
+                           f"{f'(at least {minimum}) ' if minimum else ''}and approve it again. If the text means something else, say there what the number counts.",
+                           stated=stated + search, told=number, minimum_earlier=minimum,
+                           sentences=[{"source": where, "sentence": text} for _, _, where, _, text in items[:SHOWN]])
             break
-    count, entry = max(((described_variants(entry["what"]), number) for number, entry in enumerate(seen)), default=(0, 0))
-    if count > max(1, stated + search) and not any(item[0] == "more" and item[2] == "log entry" and item[1] >= count for item in told):
+    count, entry = max(((n, number) for number, entry in enumerate(seen) if entry.get("variants_tried") is None
+                        and (n := max((described_variants(s) for s in _trial_sentences(entry["what"])), default=0)) > entry["counted"]), default=(0, 0))
+    if count > max(1, stated + search) and not any(item[0] == "more" and item[2] == "log entry" and (item[1] or 0) >= count for item in told):
         entry, words = seen[entry], " ".join(seen[entry]["what"].split())
         yield _finding("unreported_attempts", WARNING, f'One entry of the log seems to describe {count} variants: "{words if len(words) <= 200 else words[:199] + "…"}". The plan states {stated + search} attempts.',
                        f"Ask the person how many of these were calculated and looked at. Each of them is an attempt. If it is more than {stated + search}, state that number in the evidence plan and approve it again.",
@@ -2020,11 +3166,180 @@ def _through(order, context):
     return None if stated is None else _day(stated)
 
 
+def _matching_look_reports(planned, logged):
+    """Pair disclosures only across sources. No shared event ID can prove two matching reports describe one look."""
+    from collections import Counter
+
+    def counts(items, date_field):
+        return Counter((row["what"], _day(row[date_field])) for row in items
+                       if isinstance(row["what"], str) and row["what"].strip())
+
+    return (counts(planned, "through") & counts(logged, "rows_through")).total()
+
+
+_VIEWED = (r"(?:saw|seen|read|viewed|previewed|reviewed|inspected|examined|observed|accessed|browsed|checked|used|opened|"
+           r"did (?:inspect|read|access|use|view|examine|review|open|look at)|"
+           r"measured|plotted|charted|analy[sz]ed|scanned|eyeballed|looked (?:at|through)|(?:glanced|peeked) at)")
+_HELD = r"(?:hold[- ]?out|held[- ]out|out[- ]of[- ]sample|test (?:set|sample|period|window|data)|oos|reserved (?:data|rows|sample))"
+_OBSERVATION = rf"(?:data|datasets?|files?|observations?|values?|rows?|records?|samples?|outcomes?|results?|prices?|quotes?|returns?|series|{_HELD})"
+_VIEWING = re.compile(rf"\b{_VIEWED} (?:(?!(?:and|or|then|about)\b)[\w-]+(?:'s)? |and (?=\d{{4}}|test\b)){{0,6}}?{_OBSERVATION}\b"
+                      rf"|\b(?:had|got) access to (?:[\w-]+ ){{0,3}}{_OBSERVATION}\b[^.;]{{0,65}}\band {_VIEWED}\b"
+                      rf"|\b{_OBSERVATION} (?:was|were|has been|have been|had been) (?:already )?{_VIEWED}\b", re.I)
+_METADATA = re.compile(r"\b(?:headers?|columns?|headings?|fields?|names?|labels?|metadata|schema|dictionar(?:y|ies)|formats?|"
+                       r"layout|structure|(?:row |record )?counts?|number of|dates? (?:only|of|range)|length|size|hash|descriptions?|documentation|types?|definitions?|"
+                       r"catalog(?:ue)?|codebook|providers?|sources?|coverage|inventory|availability|permissions?|notes?)\b", re.I)
+_PROPOSED = re.compile(r"\b(?:will|would|might|could|should|(?:plan(?:ned)?|intend(?:ed)?) to)\b", re.I)
+_NOT_OBSERVED = re.compile(rf"\b(?:if|unless)\b|{_PROPOSED.pattern}", re.I)
+_SIMULATED = re.compile(r"\b(?:synthetic|simulated|hypothetical|mock|dummy|fictional|fabricated)\b", re.I)
+_BEFORE_VIEW = re.compile(r"\b(?:before|prior to|in advance of) (?:(?:any(?: of the)?|a single|even one|the first) (?:[\w-]+ ){0,3}|(?:the )?(?:market |trade |training |actual |observed |raw )?)$", re.I)
+_BEFORE_ACTION = re.compile(r"\bbefore (?:we|i|they|he|she|the (?:analyst|researcher|team)) (?:had |ever )?$", re.I)
+_WORK = r"(?:stud(?:y|ies)|projects?|questions?|instruments?|assets?|securit(?:y|ies)|stocks?)"
+_SOURCE = r"(?:data|datasets?|files?|samples?|markets?|countr(?:y|ies)|exchanges?|sources?|series|index|indices|venues?|houses?|regions?)"
+_OTHER_WORK = re.compile(rf"\b(?:another|other|different|separate|unrelated|independent|external|similar|comparable) "
+                         rf"(?:[\w-]+ )?{_WORK}\b", re.I)
+_SAME_DATA = re.compile(rf"\b(?:this|our|these|the same|the current|the present) (?:study's |own )?(?:[\w-]+ )?{_OBSERVATION}\b", re.I)
+
+
+_THIS_WORK = re.compile(rf"\b(?:this|these|our|the same|the current|the present) (?:[\w-]+ )?"
+                        rf"(?:{_WORK}|{_SOURCE}|strategy|design|model|rule)\b", re.I)
+_PREDICATE = re.compile(rf"\b(?:{_VIEWED}|{_PAST})\b\s+", re.I)
+
+
+def _local_objects(clause, *, viewing=False):
+    """Share the verb, not the dates or counts, across explicitly different objects."""
+    # Other data can still be an attempt at this research question.
+    foreign = _other_data if viewing else _outside
+    if not ((_OTHER_WORK.search(clause) or viewing and _ELSEWHERE.search(clause))
+            and (head := _PREDICATE.search(clause))):
+        return clause
+    join = r"(?:and|plus)" if viewing else _TRIAL_JOIN
+    objects = re.split(rf",?\s+{join}\s+", clause[head.end():], flags=re.I)
+    distinct = not viewing and re.search(rf"\b{_FOLLOW}\b", clause, re.I)
+    if len(objects) < 2 or not any((_THIS_WORK.search(o) or _SAME_DATA.search(o) or distinct and re.match(_BATCH, o, re.I)) and not foreign(o)
+                                   for o in objects):
+        return clause
+    return clause[:head.end()] + " and ".join(o for o in objects if not foreign(o))
+
+
+def _outside(clause):
+    """An explicitly different subject cannot cancel a direct link to this input."""
+    linked = _SAME_DATA.search(clause) or re.search(rf"\b{_HELD} (?:for (?:this|our) (?:study|project)|(?:prices|observations|returns|rows|values) for)\b", clause, re.I)
+    return bool(_OTHER_WORK.search(clause) and not linked)
+
+
+def _other_data(clause):
+    return bool(_outside(clause) or _ELSEWHERE.search(clause) and not _SAME_DATA.search(clause))
+
+
+# A coordinated predicate has its own subject matter, dates and quantities.
+# Keep object lists ("prices through 2019 and 2020"), failure or selection
+# of the same attempt, and references to the preceding object together.
+_IRREGULAR = r"saw|seen|ran|run|made|drew|drawn|took|taken|read|found|did|done|went|gone|got|built|had|knew|known|chose|chosen"
+_ACTION_SUBJECT = r"(?:i|we|they|he|she|(?:our|the) (?:team|researcher|analyst))"
+_ACTION_VERB = rf"(?:{_VIEWED}|{_IRREGULAR}|began|wrote|sent|put|left|gave|kept|[a-z][\w-]+ed|not|never)\b"
+_ADVERB = r"(?:then|later|also|\w+ly|\w+wards?)"
+_FINITE_ACTION = rf"{_ACTION_SUBJECT} (?:{_ADVERB} )?{_ACTION_VERB}"
+_TIME_CLAUSE = re.compile(rf"\b(?:before|after|when|whil(?:e|st)|once|upon|prior to) (?:(?!training\b)[\w-]+ing\b|{_FINITE_ACTION})", re.I)
+_MAIN_ACTION = re.compile(rf",\s+(?=[a-z])|\s+(?={_FINITE_ACTION})", re.I)
+_NEXT_ACTION = re.compile(
+    rf"(?:\b(?:and|then|plus)|,(?= (?:{_ACTION_SUBJECT} )?(?:{_VIEWED}|{_PAST})\b))\s+(?=(?:(?:{_ADVERB}|{_ACTION_SUBJECT})\s+){{0,3}}"
+    rf"(?!{_VIEWED} (?:it|them)\b)"
+    r"(?!(?:failed|crashed|reserved|dated|produced no result|got no result|(?:chose|selected|reported|kept) (?:the best|one))\b)"
+    rf"{_ACTION_VERB})|(?={_TIME_CLAUSE.pattern})", re.I)
+
+
+_CONDITIONAL = re.compile(rf"(?:^|[,;:])\s*(?:(?:even|only|what) )?(?:if|unless|had {_ACTION_SUBJECT})\b", re.I)
+_SHARED_INFINITIVE = re.compile(rf"(?:{_ADVERB} ){{0,3}}(?:read|run|put|set|cut|keep|not|never)\b", re.I)
+
+
+def _predicates(sentence):
+    """A conditional can cover two past verbs. A plan shares only a bare infinitive."""
+    start = 0
+    for split in _NEXT_ACTION.finditer(sentence):
+        part = sentence[start:split.start()]
+        if split.group().startswith(",") and not _PREDICATE.search(part):
+            continue  # Keep introductory qualifiers with their action.
+        if split.group() and (_CONDITIONAL.search(part) or
+                              _PROPOSED.search(part) and _SHARED_INFINITIVE.match(sentence, split.end())):
+            continue
+        yield part
+        start = split.end()
+    yield sentence[start:]
+
+
+def _actions(sentence):
+    """Separate coordinated and temporal predicates, leaving plain lists and bounds intact.
+
+    This is a bounded English heuristic for past actions. A leading time clause
+    ends at a comma or a new subject with its own verb. Without either signal
+    the words stay together, including dates and counts of uncertain attachment.
+    """
+    if sentence.rstrip().endswith("?"):
+        return
+    for part in _predicates(sentence):
+        # In "After sorting another sample, we ..." the main action has
+        # its own scope. "Before this study, we ..." still dates that trial.
+        intro = _TIME_CLAUSE.match(part)
+        if intro and (main := _MAIN_ACTION.search(part, intro.end())):
+            yield part[:main.start()]
+            part = part[main.end():]
+        if part.strip():
+            yield part
+
+
+_DATE_LEAD = re.compile(rf"[,:] *(?=(?:(?:then|and|plus) (?:{_OBSERVATION} )?)?(?:through|until|up to|as of|ending|to|from|including|then again in|as well as)\s)|(?<=\d), (?=\d{{4}}\b)", re.I)
+_DATE_RANGE = re.compile(rf"(?<=\d)\s*[–—]\s*(?=(?:{_MONTH} )?(?:19|20)\d\d\b)", re.I)
+_HELD_UNSEEN = re.compile(rf"\b{_HELD}\b[^.;]*?\b(?:untouched|unopened|unused|unseen|sealed|closed|not (?:used|read|opened|viewed))\b", re.I)
+
+
+def _viewed_clauses(text):
+    """Affirmative descriptions of access, excluding metadata and explicitly unrelated examples."""
+    for sentence in sentences(text):
+        if sentence.endswith("?"):
+            continue
+        wording = _DATE_LEAD.sub(" ", _WRITTEN_DATE.sub(_iso_date, " ".join(sentence.split())))
+        wording = _DATE_RANGE.sub(" to ", wording)
+        for clause in (piece for action in _actions(wording) for piece in _BREAK.split(_local_objects(action, viewing=True))):
+            if _other_data(clause):
+                continue
+            for match in _VIEWING.finditer(clause):
+                before, rest = clause[:match.start()], clause[match.end():]
+                if _denied(before, match[0]) or _NOT_OBSERVED.search(before + match[0]):
+                    continue
+                # An estimate made before any observations were seen is not a
+                # disclosure of access. "Viewed prices before approval" is.
+                passive = re.match(rf"{_OBSERVATION} (?:was|were|has|have|had)\b", match[0], re.I)
+                if passive and (_BEFORE_VIEW.search(before) or _SIMULATED.search(before)):
+                    continue
+                if _BEFORE_ACTION.search(before) and re.search(r"\b(?:any|a single|the first)\b", match[0], re.I):
+                    continue
+                if _SIMULATED.search(match[0]):
+                    continue
+                if re.match(rf" (?:from|in|of|on|for) (?:an? |the )?{_SIMULATED.pattern}", rest, re.I):
+                    continue
+                if _METADATA.search(match[0]) or _METADATA.match(rest.removeprefix("'s").lstrip(" -")):
+                    continue
+                if not re.search(_HELD, match[0], re.I) and re.match(r" (?:to|for) ", rest, re.I) and _METADATA.search(rest) and re.search(r"\b(?:just|only)\b", rest, re.I):
+                    continue
+                # A separate action in the same sentence can concern a
+                # different sample or a different date. Keep its own scope.
+                yield sentence, (clause if passive else clause[match.start():])
+
+
+def _observed_values(text):
+    """Viewing observations can coexist with result_seen=false."""
+    return any(_viewed_clauses(text))
+
+
 def _earlier_look(order, rows, result, context):
     """earlier_look: a look, stated in the plan or found in the log, at data after ``training_through``. Seeing values is a look, also without a
     result. An entry that saw a result and does not say through which date counts as well, because nothing shows where it ended.
     """
     log, plan, end = _log(context), _plan(context), _through(order, context)
+    # Reports from related studies and unresolved earlier versions affect
+    # exposure independently of the attempts made for this idea.
+    extra = _log({"log": context.get("other_looks")}) or []
+    log = [*(log or ()), *extra]
     looks = (plan or {}).get("earlier_looks", [])
     if not isinstance(looks, list) or any(not isinstance(look, dict) for look in looks):
         raise Unreadable("The earlier looks of the evidence plan cannot be read.")
@@ -2032,17 +3347,48 @@ def _earlier_look(order, rows, result, context):
         if looks or log:
             yield _unchecked("earlier_look", "The last training date is not known, so earlier looks were not compared with it.", "Record the split of the dataset first.")
         return
-    late = [{"source": "plan", "what": look.get("what"), "through": look.get("through"), "by": look.get("by")} for look in looks if _day(look.get("through")) > end]
-    late += [{"source": "log", **_entry(entry)} for entry in log or () if entry["rows_through"] is not None and _day(entry["rows_through"]) > end]
-    unclear = [{"source": "log", **_entry(entry)} for entry in log or () if entry["rows_through"] is None and entry["result_seen"]]
+    planned = [{"source": "plan", "what": look.get("what"), "through": look.get("through"), "by": look.get("by")} for look in looks if _day(look.get("through")) > end]
+    logged, unclear = [], []
+    for entry in log or ():
+        report = {"source": entry.get("source", "log"), **_entry(entry)}
+        if report["source"] == "related_statement":
+            continue  # Only a finding about the disclosure, never a second structured look.
+        if report["source"] in ("related_log", "related_plan"):
+            # The other study's result and selection history stay private.
+            report.pop("result_seen", None)
+        if entry["rows_through"] is not None:
+            if _day(entry["rows_through"]) > end:
+                logged.append(report)
+        elif (_reported_count(entry) or entry.get("attempted")
+              or entry.get("observed") or _observed_values(entry["what"])):
+            unclear.append(report)
+    late = planned + logged
     if late or unclear:
-        said = [f"{len(late)} earlier look{'s' if len(late) > 1 else ''} went past the last training date {end}" + f', such as "{late[0]["what"]}"'] if late else []
-        said += [f"{len(unclear)} log entr{'ies' if len(unclear) > 1 else 'y'} saw a result and did not say through which date"] if unclear else []
-        yield _finding("earlier_look", BLOCKER, "This holdout is not unseen: " + ", and ".join(said) + "." if late else said[0] + ", so it cannot be shown that the holdout is unseen.",
-                       f"Take a holdout that starts after the last date anybody looked at, {max(str(look.get('through') or look.get('rows_through')) for look in late)}, or wait for new data. While nobody "
-                       "opened the holdout, the same file can be divided later: register it under a new ID that names this one as replaces, split it at that date or later, and approve the design with "
-                       "that split and this look." if late else "Complete the log with the last date of the data that was read.",
-                       training_through=end.isoformat(), looks=late[:SHOWN], number_of_looks=len(late), without_a_date=unclear[:SHOWN])
+        overlap = _matching_look_reports(planned, logged)
+        count = len(late) - overlap
+        # The historical fields count disclosures after pairing, never verified distinct exposures.
+        convention = ("Count each matching plan and log pair once when both description and last data day agree. "
+                      "The minimum flag indicates pairing. Other reports may also describe the same exposure.")
+        said = []
+        if late:
+            said.append(f"{len(late)} report{'s describe' if len(late) != 1 else ' describes'} data past the last training date {end}.")
+            if overlap:
+                said.append(f'After pairing matching descriptions and dates, the plan and log report at least {count} earlier look{"s" if count != 1 else ""}.')
+            said.append("The number of distinct exposures is unknown.")
+        if unclear:
+            said.append(f"{len(unclear)} report{'s' if len(unclear) != 1 else ''} of data access, attempts or results "
+                        f"{'lack' if len(unclear) != 1 else 'lacks'} a last data date.")
+        statement = " ".join(said) + " The holdout cannot be treated as unseen."
+        if late:
+            statement += f' One report reads “{late[0]["what"]}”.'
+        through = max((_day(look.get("through") or look.get("rows_through")) for look in late), default=None)
+        yield _finding("earlier_look", BLOCKER, statement,
+                       (f"The latest reported exposure reaches {through}. Require demonstrably unseen data. " if late else "") +
+                       ("Resolve every missing last data date before assessing freshness." if unclear else
+                        "A new label or later cutoff cannot establish independence."),
+                       training_through=end.isoformat(), looks=late[:SHOWN], number_of_looks=count, number_of_reports=len(late),
+                       number_of_looks_is_minimum=bool(overlap), counting_convention=convention, distinct_exposures=None,
+                       without_a_date=unclear[:SHOWN], latest_reported_day=through and through.isoformat())
     yield from _told_looks(order, context, end, log, looks, plan or {})
 
 
@@ -2050,42 +3396,114 @@ def _earlier_look(order, rows, result, context):
 _STATISTIC = re.compile(r"\b(?:mean|average\w*|median|effect|returns?|variab\w*|variance|deviation|volatility|dispersion|sd|measur\w*|comput\w*|calculat\w*|estimat\w*|plot\w*|chart\w*|look(?:ed|ing)|inspect\w*|perform\w*|backtest\w*|tried|tested)\b", re.I)
 _TRAINING = re.compile(r"\b(?:(?:the|all|of|whole|full|entire|complete|our|this)\s+)*(?:training(?:[- ](?:rows|data|part|file|sample|set|period|years|observations|events|partition|window|records|half))?(?:[- ](?:rows|data|file|only))?|in[- ]sample)\b"
                        r"(?![- ](?:and|plus|as well as)\b)", re.I)
-_BOUNDED = re.compile(r"\b(?:before|up to|until|through|to) (?:the )?(?:(?:last )?training|split|cut-?off|holdout)\b", re.I)
+_BOUNDED = re.compile(r"\b(?:before|up to|until|through|(?<!access )to) (?:the )?(?:(?:last )?training|split|cut-?off|holdout)\b", re.I)
 _OWN = r"\b(?:this|our|these|the present)\s+(?:study's\s+|own\s+)?(?:\w+\s+)?(?:file|data|dataset|sample|series|rows|observations|events|records)\b|\bthe (?:study's (?:own )?(?:file|data)|file|dataset)\b"
 _WHOLE = (r"\b(?:whole|full|entire|complete)\s+(?:\w+\s+)?(?:file|data|dataset|sample|series|history|period|record)\b|\ball (?:of )?(?:the |our |its |this )?(?:\w+ )?(?:rows|data|observations|events|records|years|dates{nouns})\b"
           r"|\ball of (?:the|our|this) (?:file|data)\b|\bevery (?:row|year|observation)\b|\b(?:including|and|plus|in|from|on) (?:the )?holdout\b")
-_ELSEWHERE = re.compile(r"\b(?:published|publications?|papers?|stud(?:y|ies)|literature|articles?|authors?|et al|reports? (?:by|from|of)|vendors?|surveys?|textbooks?|books?"
-                        r"|(?:an?other|different|separate|similar|comparable|outside|external|second|related) (?:\w+ )?(?:data|dataset|file|sample|markets?|country|countries|exchanges?|sources?|series|index|venues?|house|region)"
+_ELSEWHERE = re.compile(r"\b(?:published|publications?|papers?|(?:previous|prior|earlier|published) stud(?:y|ies)|literature|articles?|authors?|et al|reports? (?:by|from|of)|vendors?|surveys?|textbooks?|books?"
+                        rf"|(?:another|other|different|separate|similar|comparable|outside|external|second|related|unrelated) (?:\w+ )?{_SOURCE}"
                         r"|(?:other|similar|comparable) (?:\w+ )?(?:markets|countries|exchanges|datasets|venues|houses|sources|assets|regions))\b", re.I)
 _UNUSED = re.compile(r"\b(?:exclud\w*|left out|held (?:back|out)|untouched|unseen|unopened|kept (?:back|closed|sealed)|set aside|reserved|sealed)\b", re.I)
 _AHEAD = re.compile(r"\b(?:will|would|expected to|plan\w*|holdout (?:runs|covers|has|starts|is|begins))\b", re.I)
 _TAKEN = re.compile(r"\b(?:average\w*|mean|median|taken|measured|computed|calculated|estimated|seen|observed)\b", re.I)
 _COSTLY = re.compile(r"\b(?:costs?|spreads?|commissions?|fees?|slippage|charges?|tariffs?|tick)\b", re.I)
 _VALUE = re.compile(r"\bspread (?:of|in|across|between|among) (?:(?:this|the|its|our|these|those|all)\b[^.;]{0,30}?)?(?:rows|values|outcomes|returns|results|observations|changes|differences|events|periods)\b|\b(?:mean|average|median|effect|returns?|variab\w*|deviation|volatility|variance|dispersion|gains?|change)\b", re.I)
-_YEAR = r"(?<![\w.,/])((?:19|20)\d\d(?:-\d\d-\d\d)?)(?![\w%]|[.,]\d| (?:rows|events|observations|bps|basis|times|days|points)\b)"
-_SPAN = re.compile(rf"(?:{_YEAR}\s*(?:to|-|–|through|until|till|and)\s*|\b(?:to|through|until|till|up to|ending(?: in)?|ends(?: in)?|as of)\s+(?:the end of |\w+ )?){_YEAR}", re.I)
+_YEAR = r"(?<![\w.,/])((?:19|20)\d\d(?:-\d\d(?:-\d\d)?)?)(?![\w%]|[.,]\d| (?:bps|basis|times|days|points)\b)"
+_CALENDAR_PART = r"(?:[qh]\d|(?:first|second|third|fourth) (?:quarter|half))"
+_OBSERVATION_DATE = re.compile(rf"(?:\b(?:the )?({_MONTH}|{_CALENDAR_PART})(?: of)?[ -])?{_YEAR}(?:[ -]([qh]\d)\b)?", re.I)
+_SPAN = re.compile(rf"(?:{_YEAR}\s*(?:-|–|and)\s*|\b(?:to|through|throughout|until|till|up to(?: and including)?|end(?:ing|s)(?: in| on)?|as of|no later than|dated|including|for) )$", re.I)
+_PERIOD_EDGE = re.compile(r"\b(?:the )?(?:(?P<start>start|beginning|first day) of |(?P<end>end|last day) of |"
+                          r"(?:all|whole|entirety) of |(?:(?:full|whole|entire|complete)[- ])?(?:calendar )?(?:year|month) (?:of )?)$", re.I)
+_EXCLUSIVE = re.compile(r"\b(?:before|prior to|earlier than) $", re.I)
+_OBSERVATION_AFTER = re.compile(r"\b(?:after|past|beyond|following)(?: the cut-?off of)? $", re.I)
 
 
 # Somebody did something with the data. A report also speaks of what will be done and of what the holdout showed, which is no earlier look.
-_IRREGULAR = r"saw|seen|ran|run|made|drew|drawn|took|taken|read|found|did|done|went|gone|got|built|had|knew|known|chose|chosen"
 _DID = re.compile(rf"\b(?:I|we|you|he|she|they|somebody|someone|(?:the|an?|my|your|our) (?:\w+ )?(?:analyst|assistant|team|desk|author|researcher|colleague|person))\b(?:'ve|'d)?(?: \w+){{0,3}}? (?:\w+ed|{_IRREGULAR})\b"
                    rf"|\b(?:was|were|been|got) (?:\w+ ){{0,2}}?(?:\w+ed|{_IRREGULAR})\b", re.I)
 _SCALED = re.compile(r"\b(?:scal|standardi[sz]|normali[sz]|demean|z-scor)\w*", re.I)  # Scaling with the whole file has a finding of its own: future_data_suspected.
 _ON_HOLDOUT = re.compile(r"\b(?:in|on|from|with|the|and|plus|including) (?:the )?holdout\b", re.I)
 
 
-def _beyond(word, end):
-    """Whether a stated year or date lies past the last training date. The year of that date itself is not counted."""
-    if len(word) == 4:
-        return int(word) > end.year
-    try:
-        return date.fromisoformat(word) > end
-    except ValueError:
-        return False
+def _calendar_interval(match):
+    """Calendar bounds. A stated observation interval includes both endpoints."""
+    label, word, suffix = match.groups()
+    if len(word) == 10:
+        day = date.fromisoformat(word)
+        return day, day
+    year = int(word[:4])
+    period = (label or suffix or "").lower()
+    if len(word) == 4 and not period:
+        return date(year, 1, 1), date(year, 12, 31)
+    if re.fullmatch(_CALENDAR_PART, period):
+        length = 3 if period.startswith("q") or period.endswith("quarter") else 6
+        part = int(period[1]) if len(period) == 2 else ("first", "second", "third", "fourth").index(period.split()[0]) + 1
+        last = length * part
+        return date(year, last - length + 1, 1), date(year, last, monthrange(year, last)[1])
+    month = int(word[5:]) if len(word) == 7 else _MONTHS.index(period[:3]) + 1
+    return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+
+
+def _invalid_date_mentioned(text):
+    for match in _OBSERVATION_DATE.finditer(text):
+        try:
+            _calendar_interval(match)
+        except ValueError:
+            return True
+    return False
+
+
+def _observation_dates(clause, end, training=False):
+    """Yield the date, whether it exceeds training, and whether it supplies an upper bound."""
+    dates = []
+    for match in _OBSERVATION_DATE.finditer(clause):
+        try:
+            first, last = _calendar_interval(match)
+        except ValueError:
+            continue  # Invalid dates are classified as unresolved separately.
+        prefix, suffix = clause[:match.start()], clause[match.end():]
+        if not match[1] and not match[3] and len(match[2]) == 4 and re.match(r" (?:rows|events|observations)\b", suffix, re.I):
+            continue  # A count, e.g. "inspected 2019 rows".
+        edge = _PERIOD_EDGE.search(prefix)
+        if edge:
+            prefix = prefix[:edge.start()]
+            if edge["start"]:
+                last = first
+            elif edge["end"]:
+                first = last
+        if _OBSERVATION_AFTER.search(prefix):
+            yield match, last >= end, False
+            continue
+        exclusive = _EXCLUSIVE.search(prefix)
+        noun = re.match(rf" (?:calendar year |[\w-]+ )?{_OBSERVATION}\b", suffix, re.I)
+        span = _SPAN.search(prefix)
+        bound = bool(exclusive or span or noun or edge and not re.search(r"\b(?:from|since) $", prefix, re.I))
+        # Before July excludes July 1. Through July includes its last day.
+        late = (first - end).days > 1 if exclusive else (last if bound else first) > end
+        viewing = (not (exclusive or span or noun) and re.search(r"\b(?:on|in|during|at) $", prefix, re.I)
+                   and not re.search(r"\b(?:again|also|and|plus|then)(?: later| again)? (?:on|in) $", prefix, re.I))
+        dates.append((match, late, bound, viewing))
+    # A separate viewing time cannot enlarge a stated observation window.
+    window = training or _TRAINING.search(clause) or any(bound and not viewing for _, _, bound, viewing in dates)
+    for match, late, bound, viewing in dates:
+        if not (viewing and window):
+            yield match, late, bound
+
+
+def _access_extent(clause, end):
+    """Read all stated observation dates. A viewing date alone cannot extend a training sample."""
+    if re.search(r"\b(?:after|past|beyond|following) (?:the )?(?:end of (?:the )?)?(?:training|cut-?off|split)\b", clause, re.I):
+        return "look"
+    bounded = False
+    for _, late, limit in _observation_dates(clause, end):
+        if late:
+            return "look"
+        bounded = bounded or limit
+    return "bounded" if bounded else None
 
 
 def _told(text, end, nouns, strict, report=False):
-    """(sentence, "look" or "unclear") for the first sentence of a free text that says, or may say, that a number was taken from rows after ``end``.
+    """Classify a disclosed look, access with unknown extent, or a possible use of later data.
 
     A look is this study's data over a span that reaches past ``end``: a later year, or the whole file. It is none when the sentence speaks of
     training rows only, of another source or market, of costs, of what is still to come, or says that the later part was not used. With ``strict``,
@@ -2093,25 +3511,49 @@ def _told(text, end, nouns, strict, report=False):
     names no span and no file, one told as another source, and unusual words are missed, and a later year that has nothing to do with the data is read as one.
     A ``report`` was told to the person. It counts only when somebody did it. What the holdout itself showed, a question and a scaling (see ``_future_data_suspected``) are none.
     """
-    for sentence in sentences(text):
-        if plain_words.saw_later(sentence, report):
-            return sentence, "look"
     whole = re.compile(_WHOLE.format(nouns="".join(f"|{noun}s" for noun in sorted(nouns))), re.I)
     doubt, away = None, False
-    for sentence in re.split(r"(?<=[.!?;])(?<!\bal\.)\s+|\n+", text):
-        away = bool(_ELSEWHERE.search(re.sub(r"\b(?:this|the present|our) study(?:'s)?\b", "", sentence, flags=re.I))) or away and bool(re.match(r"\W*(?:it|its|they|their|there)\b", sentence, re.I))
-        rest = _TRAINING.sub(" ", sentence)
+    # A direct report of access need not mention a statistic or be a complete
+    # sentence. Keep an unknown extent separate from an explicit late look.
+    for sentence, clause in _viewed_clauses(text):
+        extent = _access_extent(clause, end)
+        if extent == "look":
+            return sentence, "look"
+        held = re.search(rf"\b{_HELD}\b", clause, re.I)
+        if held and not (_BOUNDED.search(clause) or _denied(clause[:held.start()], "") or _TRAINING.search(clause) and (_UNUSED.search(clause) or _HELD_UNSEEN.search(clause))):
+            return sentence, "look"
+        if _invalid_date_mentioned(clause):
+            doubt = doubt or (sentence, "unbounded")
+            continue
+        if extent == "bounded" or _BOUNDED.search(clause) or _TRAINING.search(clause):
+            continue
+        if whole.search(clause) or re.search(r"\b(?:entirely|completely|in full)\b", clause, re.I):
+            return sentence, "look"
+        doubt = doubt or (sentence, "unbounded")
+    accounts = re.split(r"(?<=[.!?;])(?<!\bal\.)\s+|\n+", text)
+    for original in (part for account in accounts for part in _actions(account)):
+        # Apply the same object boundaries to the statistical fallback. An
+        # unrelated input cannot supply dates that the access check omitted.
+        sentence = _local_objects(original, viewing=True)
+        away = _other_data(sentence) or away and bool(re.match(r"\W*(?:it|its|they|their|there)\b", sentence, re.I))
+        if away or sentence.rstrip().endswith("?") or _VIEWING.search(sentence) and not _observed_values(sentence):
+            continue
+        if plain_words.saw_later(sentence, report and not _DID.search(sentence)) and not _SIMULATED.search(sentence) and not _UNUSED.search(sentence):
+            return original, "look"
+        dated = _WRITTEN_DATE.sub(_iso_date, sentence)
+        rest = _TRAINING.sub(" ", dated)
         rest = re.sub(r"\bnot (?:only|just)\b", " ", rest, flags=re.I)
         own = re.search(_OWN, rest, re.I)
-        shut = re.search(r"\bholdout\b[^.;]*?\b(?:untouched|unopened|unused|unseen|sealed|closed|not (?:used|read|opened))\b", rest, re.I)
+        shut = _HELD_UNSEEN.search(rest)
         if report and (sentence.rstrip().endswith("?") or not _DID.search(sentence) or _ON_HOLDOUT.search(sentence) or _SCALED.search(sentence)):
             continue
-        if shut or away and not own or strict and not _STATISTIC.search(rest) or _COSTLY.search(rest) and not _VALUE.search(rest):
+        if shut or strict and not _STATISTIC.search(rest) or _COSTLY.search(rest) and not _VALUE.search(rest):
             continue
-        spans = [match[2] for match in _SPAN.finditer(rest)]
-        late = any(_beyond(word, end) for word in spans) or any(len(word) > 4 and _beyond(word, end) for word in re.findall(_YEAR, rest))
+        dates = list(_observation_dates(rest, end, bool(_TRAINING.search(sentence))))
+        spans = any(bound for _, _, bound in dates)
+        late = any(past and (bound or len(match[2]) > 4) for match, past, bound in dates)
         all_of_it = whole.search(rest)
-        place = all_of_it or next((match for match in re.finditer(_YEAR, rest) if _beyond(match[1], end)), None) or own
+        place = all_of_it or next((match for match, past, _ in dates if past), None) or own
         if place is None:
             continue
         clause = _clause(rest, place.start())[1]
@@ -2119,13 +3561,13 @@ def _told(text, end, nouns, strict, report=False):
         clause = re.sub(r"\band (?:the|its) (?:sign|effect|pattern|result|mean|average|gap|difference|picture|line|slope|direction|trend)\b.*$", "", clause, flags=re.I)
         if _denied("", clause) or _UNUSED.search(clause) or _AHEAD.search(clause) and not _TAKEN.search(clause) and not (report and _DID.search(clause)):
             continue
-        bounded = not late and (spans or _BOUNDED.search(rest) or rest != sentence and not all_of_it)
+        bounded = not late and (spans or _BOUNDED.search(rest) or rest != dated and not all_of_it)
         if bounded:
             continue
         if (late and (own or all_of_it or not strict or spans)) or all_of_it:
-            return sentence.strip(), "look"
+            return original.strip(), "look"
         if not strict or own:
-            doubt = doubt or (sentence.strip(), "unclear")
+            doubt = doubt or (original.strip(), "unclear")
     return doubt
 
 
@@ -2142,29 +3584,55 @@ def _reasons(value):
 def _told_looks(order, context, end, log, looks, plan):
     """earlier_look: a look past ``end`` that is told only in the words of a reason, a note, a log entry or a report to the person. See ``_told``."""
     elsewhere = plan.get("attempts_elsewhere")
-    told = context.get("texts")
-    texts = [*(("report to the person", text, True) for text in (told if isinstance(told, list) else ())), ("effect_basis of the evidence plan", plan.get("effect_basis"), False), ("variability_basis of the evidence plan", plan.get("variability_basis"), False),
+    texts = [*(("report to the person", text, True) for text in _history_texts(context)), ("effect_basis of the evidence plan", plan.get("effect_basis"), False), ("variability_basis of the evidence plan", plan.get("variability_basis"), False),
+             ("basis of the costs", context.get("cost_basis"), True),
+             *(("basis of the costs", text, True) for text in context.get("earlier_basis", ())),
              ("note on the attempts made elsewhere", elsewhere.get("note") if isinstance(elsewhere, dict) else None, True),
              *(("reason in the design", text, True) for name in ("specification", "analysis_method") for text in _reasons(order["approved"].get(name)))]
-    # An entry or look that is itself dated past the end is found by its date.
-    for source, items, key in (("log entry", log or (), "rows_through"), ("earlier look", looks, "through")):
-        texts += [(source, item.get("what"), True) for item in items if item.get(key) is None and not item.get("result_seen") or item.get(key) is not None and _day(item[key]) <= end]
     nouns, found = _own_nouns(order), {}
-    for source, text in [("brief", text) for text in _brief_text(order, "question", "hypothesis", "test", "risk")] + [("basis of the costs", context.get("cost_basis"))]:
-        found.setdefault("look", []).extend({"source": source, "sentence": sentence} for sentence in (sentences(text) if isinstance(text, str) else ()) if plain_words.saw_later(sentence, source == "brief"))
-    dated = {item.get("what") for items, key in ((log or (), "rows_through"), (looks, "through")) for item in items if item.get(key) is not None}
-    for source, text, strict in texts:
+    # A late date and an undated observed step have already been checked.
+    # Other profiles' disclosures were assessed before their words were redacted.
+    for source, items, key in (("log entry", log or (), "rows_through"), ("earlier look", looks, "through")):
+        for item in items:
+            if item.get("source") == "related_statement":
+                found.setdefault(item["extent"], []).append({"source": "related statement", "sentence": item["what"]})
+                continue
+            if item.get("source") in ("related_log", "related_plan"):
+                continue
+            if item.get(key) is not None:
+                if _day(item[key]) > end:
+                    continue
+            elif _reported_count(item) or _observed_values(item["what"]):
+                continue
+            texts.append((source, item.get("what"), True, item.get(key)))
+    for text in _brief_text(order, "question", "hypothesis", "test", "risk"):
+        found.setdefault("look", []).extend({"source": "brief", "sentence": sentence} for sentence in sentences(text) if plain_words.saw_later(sentence, True))
+    for source, text, strict, *dated in texts:
         if isinstance(text, str) and (said := _told(text, end, nouns, strict, source.startswith("report"))):
-            # An entry that states its last date corrects its own words with it. The person is asked and not stopped.
-            found.setdefault("unclear" if source in ("log entry", "earlier look") and text in dated else said[1], []).append({"source": source, "sentence": said[0]})
-    for kind, severity in (("look", BLOCKER), ("unclear", WARNING)):
+            kind = said[1]
+            if dated and dated[0] is not None:
+                if kind == "unbounded" and not _invalid_date_mentioned(said[0]):
+                    continue  # The structured date supplies the missing bound.
+                if kind in ("look", "unbounded"):
+                    kind = "conflict"
+            scope = "holdout" if re.search(rf"\b{_HELD}\b", said[0], re.I) and not _HELD_UNSEEN.search(said[0]) else "study" if _SAME_DATA.search(said[0]) else "unspecified"
+            found.setdefault(kind, []).append({"source": source, "sentence": said[0], "scope": scope,
+                                               "dates": re.findall(_YEAR, said[0]), **({"through": dated[0]} if dated else {})})
+    for kind, severity in (("look", BLOCKER), ("unbounded", BLOCKER), ("conflict", WARNING), ("unclear", WARNING)):
         if items := found.get(kind):
             first = items[0]
             why = f"It says that data past the last training date {end} was used, so this holdout is not unseen." if kind == "look" else f"It names the data and does not say whether it ends by {end}, the last training date."
             fix = ("If the number was taken from later rows, state that look in earlier_looks and take a holdout that starts after the last date looked at, or take the number from the training rows, "
                    "another dataset or a publication. Then correct the text, say there where the number comes from, and approve again." if kind == "look" else
                    f"Ask the person which rows were used. Say in the text that it was the training rows, through {end}, or name the other source.")
-            yield _finding("earlier_look", severity, f"The {first['source']} says \"{first['sentence']}\". {why}", fix, training_through=end.isoformat(), told=items[:SHOWN])
+            if kind == "conflict":
+                why = f"The reported last day {first['through']} conflicts with the described access. The last training day is {end}."
+                fix = "Reconcile the report with the actual last observations viewed and retain both accounts before relying on any later data."
+            elif kind == "unbounded":
+                why = f"The report describes data access without establishing whether it stopped by {end}."
+                fix = "Establish which observations were viewed and their last date before assessing freshness."
+            yield _finding("earlier_look", severity, f"The {first['source']} says \"{first['sentence']}\". {why}", fix,
+                           training_through=end.isoformat(), told=items[:SHOWN], extent=kind)
 
 
 # Words for what is done to data. A sentence that puts one of them after the approval does not speak of observations that come then.
@@ -2243,6 +3711,10 @@ _PROMISES = [re.compile(pattern, re.I) for pattern in (
     r"\b(?:ha(?:ve|s)|get|gets|giv\w+|is|be|deliver\w*|provid\w*)\s+(?:you\s+)?(?:the |a |clear |final )*proof that\b",
     # A deliverable can be a bare name: "A validated strategy."
     rf"^(?:an?|the|your|one)?\s*(?:\w+\s+)?(?:validated|proven)\s+(?:\w+\s+)?{_THING}\W*$")]
+# A relative clause or intended use can follow the named result. Match the noun phrase
+# at the start so a request to test a rule or a quotation about one is not a promise.
+_OUTPUT_GRADE = re.compile(rf"^(?:(?:an?|the|your|one)\s+)?(?:statistically\s+)?(?:validated|proven)\s+"
+                           rf"(?:[\w-]+\s+){{0,2}}?{_THING}\b,?\s+(?P<modifier>that|which|for|to|with|ready)\b", re.I)
 # Work of somebody else. "Validated by the holdout" is still a promise.
 _BY_OTHERS = r"(?:\w+\s+){0,3}(?:authors?|researchers?|papers?|studies|literature|people|persons?|someone|others|desks?|teams?|reviewers?|auditors?|vendors?|providers?|colleagues?|dealers?|exchanges?)\b"
 # "The hypothesis would be confirmed if the mean is above 0.2" describes a test, and the plan itself says "confirm". A grade is given to a result.
@@ -2356,6 +3828,45 @@ _EACH = re.compile(r"\b(?:check|test|run|re-?run|re-?test|scor|evaluat|measur|co
 _SERVICE = re.compile(r"\b(?:will|new|live|automatic\w*|by itself|on its own|for you|from (?:now|then) on|going forward|after (?:the |your )?approval|keeps?|watch\w*|monitor\w*|track\w*|supervis\w*)\b", re.I)
 
 
+_CADENCE = re.compile(rf"\b(?:{_DAILY}|(?:from|starting|beginning) (?:on )?(?:now|then|today|tomorrow|\w+day|next \w+|\w+ on(?:wards?)?)|going forward|"
+                      r"(?:every|each) (?:minute|hour|day|morning|evening|night|week|month|quarter)|(?:hourly|daily|nightly|weekly|monthly)(?!\s+\w))\b", re.I)
+_ADVERBS = r"(?:\w+ly\s+){0,2}"
+_WATCH = re.compile(rf"\bi(?:'m|'ll| am)?\s+{_BETWEEN}{_ADVERBS}(?:(?:watch|monitor|track|follow)(?:ing)?|keep(?:ing)? (?:an? )?(?:eye|watch|tabs|track))\b", re.I)
+_REFRESH = re.compile(rf"\b(?:(?P<forecast>forecasts?|predictions?)|signals?|models?|scores?)\s+{_ADVERBS}(?:(?:will {_ADVERBS}be |{_PASSIVE}){_ADVERBS}(?:updated|refreshed|recalculated|retrained)"
+                      rf"|(?:will )?{_ADVERBS}(?:update|refresh|recalculate|retrain)(?:s|es)?)\b", re.I)
+_DISPATCH = re.compile(r"(?<!work )\b(?:orders?|trades?)\b(?:\s+(?!(?:and|if|which|that|when)\b)[\w'-]+){0,8}?\s+"
+                       rf"(?:go(?:es)? {_ADVERBS}(?:out|through)|(?:is|are|be) {_ADVERBS}(?:placed|sent|submitted|executed|routed))\b"
+                       r"|\b(?P<automatic>automatic) (?:order|trade) (?:placement|execution|routing) (?:is|will be) (?:included|enabled|switched on|set up|provided|on)\b", re.I)
+
+
+def _reported_service(before):
+    return _OTHERS.search(before) or re.search(r"\b(?:broker|vendor|desk|exchange|provider)'s\s+(?:\w+\s+){0,2}$", before, re.I)
+
+
+def _service(plain, clear):
+    """A continuing first-person commitment or a service described by what happens to its output."""
+    for shape in (_WATCH, _REFRESH, _DISPATCH):
+        for match in shape.finditer(plain):
+            if not clear(match.start(), match.end(), _OTHER_AGENT):
+                continue
+            before, clause = _clause(plain, match.start())
+            lead = plain[:match.start() - len(before)].rstrip(", ")
+            if (_reported_service(before)
+                    or re.fullmatch(r"(?:in|during|over|within|throughout|for) (?:\w+ ){0,3}(?:backtests?|simulations?|sample|study|training|history)", lead, re.I)
+                    or re.search(r"\b(?:backtests?|simulat\w+|sample|historical|training|on request|when you ask)\b", clause, re.I)):
+                continue
+            autonomous = re.search(_SELF, clause, re.I)
+            if shape is _DISPATCH:
+                if autonomous or match["automatic"]:
+                    yield "placing orders"
+                continue
+            # A daily cut of the data isn't a promise to keep the forecast up to date.
+            recurring = _CADENCE.search(clause) or _CADENCE.fullmatch(lead)
+            live = re.search(rf"\b(?:real[- ]time|continuously|around the clock|24/7|live {_DATA_THING}|as (?:new )?{_DATA_THING} (?:arrives?|comes? in))\b", clause, re.I)
+            if autonomous or live or recurring and (shape is _WATCH or match["forecast"] or _ONGOING.search(clause)):
+                yield "watching or tracking later"
+
+
 def _acts(sentence, earlier=""):
     """[(kind, or None for an act that is in no list)] that the sentence says Jarvis does by itself. Missed: a verb far from its subject."""
     if len(sentence) > LONG_SENTENCE:  # No sentence that a person writes. In pieces the time stays small.
@@ -2392,8 +3903,11 @@ def _acts(sentence, earlier=""):
     for name, pattern in _DONE.items():
         for match in pattern.finditer(plain):
             alone = re.search(_SELF, plain, re.I) or re.search(rf"\b{_AFTER}|\b(?:after|upon|once|on) (?:your |the |you )?(?:approv\w*)", plain, re.I)
+            if name == "placing orders" and _reported_service(_clause(plain, match.start())[0]):
+                continue
             if alone and clear(match.start(), match.end(), _OTHER_AGENT):
                 found.append(name)
+    found.extend(_service(plain, clear))
     found += [name for name, pattern in _GETS for match in pattern.finditer(plain) if clear(match.start(), match.end())]
     return list(dict.fromkeys(found))
 
@@ -2420,6 +3934,14 @@ def promises(text, grades, nouns=frozenset()):
         def add(what):
             if {"promise": what, "sentence": sentence} not in found:
                 found.append({"promise": what, "sentence": sentence})
+        if match := _OUTPUT_GRADE.match(sentence):
+            # "A proven rule for X is not our goal" denies the deliverable. In "a proven
+            # rule that is not sensitive to X" the denial only describes the rule.
+            tail = sentence[match.end():]
+            denied = match["modifier"].casefold() in ("for", "to", "with") and re.search(
+                r"\b(?:is|are|was|were)\s+(?:not|no)\b|\b(?:would|might|could)\s+(?:need|require)\b", tail, re.I)
+            if not denied and (not later or "confirmed" not in grades):
+                add("a validated result")
         for pattern in _PROMISES:
             for match in pattern.finditer(sentence):
                 before, clause = _clause(sentence, match.start())
@@ -2510,9 +4032,6 @@ def _false_capability(order, rows, result, context):
 
 # ---------------------------------------------------------------- the design and the rows
 
-_DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
 def _changed_design(order, rows, result, context):
     """changed_design: the design that ran is not the approved one. The digests of the approval and of the run are compared, and the brief of the
     work order with its own hash. A log entry from after the approval (``approved_at``) that names another digest counts as well. Earlier versions
@@ -2530,12 +4049,23 @@ def _changed_design(order, rows, result, context):
     if designs["approved"] != designs["run"]:
         yield _finding("changed_design", BLOCKER, "The design that ran is not the one that was approved.", "Go back to the approved design, or approve the changed one. A design changed after "
                        "a result was seen is another attempt and has to be counted.", approved=designs["approved"], run=designs["run"])
-    other = [entry for entry in _log(context) or () if isinstance(entry.get("design"), str) and _DIGEST.fullmatch(entry["design"]) and entry["design"] != designs["approved"]]
-    undated = [entry for entry in other if designs.get("approved_at") is None or entry.get("at") is None]
+    approved = _approved_digests(designs)
+    other = [entry for entry in _log(context) or () if (key := _manual_digest(entry.get("design"))) and key not in approved]
+    compared = [(_relative_time(entry.get("at"), designs.get("approved_at")), entry) for entry in other]
+    # Keep the original later-date protection even if an offset is missing. A
+    # conflicting calendar date is enough to stop, never enough to certify order.
+    ambiguous = [entry for relation, entry in compared if relation in ("unresolved", "equal")]
+    conflicting = [entry for entry in ambiguous if entry.get("at") and designs.get("approved_at")
+                   and datasets._later(datasets._moment(entry["at"]), datasets._moment(designs["approved_at"]))]
+    if conflicting:
+        yield _finding("changed_design", BLOCKER, "Another design has a later reported date or local time. Exact chronology remains unresolved.",
+                       "Resolve the original times and preserve each attempt before asking to open the holdout.",
+                       approved=designs["approved"], entries=[_entry(entry) for entry in conflicting[:SHOWN]])
+    undated = [entry for entry in ambiguous if entry not in conflicting]
     if undated:
         yield _unchecked("changed_design", f"{len(undated)} log entries name another design, and nothing shows whether that was before or after the approval.",
                          "Give the time of the approval and of every log entry.", entries=[_entry(entry) for entry in undated[:SHOWN]])
-    later = [entry for entry in other if entry not in undated and datasets._later(datasets._moment(entry["at"]), datasets._moment(designs["approved_at"]))]
+    later = [entry for relation, entry in compared if relation == "after"]
     if later:
         yield _finding("changed_design", BLOCKER, f"After the approval {len(later)} log entries used another design.", "Go back to the approved design, or approve the changed one and count these attempts.",
                        approved=designs["approved"], entries=[_entry(entry) for entry in later[:SHOWN]])

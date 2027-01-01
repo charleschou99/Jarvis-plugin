@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 import uuid
 
-from . import authority
+from . import authority, methods
 from .authority import Decision, Denied, Request, SignedDecision, Subject
 from .store import digest, encode, loads, now
 
@@ -40,8 +40,9 @@ WORKSPACE_ENV, CLASS_ENV = "JARVIS_WORKSPACE", "JARVIS_WORKSPACE_DATA_CLASS"
 DESTINATION_ENV, EXPORT_DESTINATION_ENV = "JARVIS_DESTINATION", "JARVIS_EXPORT_DESTINATION"
 # Only the environment Jarvis was started with may set these. An .env file is a file the model could write.
 HOST_NAMES = (authority.POLICY_ENV, authority.SIGNERS_ENV, *IDENTITY.values(), WORKSPACE_ENV, CLASS_ENV, DESTINATION_ENV,
-              EXPORT_DESTINATION_ENV, DECISIONS_ENV, EXPORT_ENV, "JARVIS_DATASETS_FILE", "JARVIS_EXPOSURE_FILE",
-              "JARVIS_IMPORT_DIR", "JARVIS_STATE_DIR", "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR", "PATH")
+              EXPORT_DESTINATION_ENV, DECISIONS_ENV, EXPORT_ENV, "JARVIS_DATASETS_FILE", "JARVIS_EXPOSURE_FILE", "JARVIS_EXPOSURE_AUTHORITY",
+              "JARVIS_HISTORY_ANCHOR", "JARVIS_PORTABLE_LATEST", "JARVIS_IMPORT_DIR", "JARVIS_STATE_DIR", "JARVIS_APPROVED_BUILD",
+              "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR", *methods.SETTINGS, "PATH")
 
 # Said by every answer that leaves things out, also when nothing was left out. So it reveals nothing.
 COVERAGE = "This answer covers only what this request may use. Other records may exist."
@@ -259,12 +260,14 @@ def _outward(action):
 
 @contextmanager
 def host_settings():
-    """Keep a file that is loaded into the environment from answering for the host."""
+    """Keep a file that is loaded into the environment from answering for the host. It never names code that would run, with or without a policy."""
     before = {name: os.environ.get(name) for name in HOST_NAMES}
     try:
         yield
     finally:
-        for name, value in before.items() if current() else ():
+        for name, value in before.items():
+            if not current() and name not in methods.SETTINGS and name not in ("JARVIS_PORTABLE_LATEST", "JARVIS_HISTORY_ANCHOR"):
+                continue
             if value is None:
                 os.environ.pop(name, None)
             else:
@@ -884,6 +887,12 @@ def _register(action):
     if not path or not os.path.isabs(path) or not os.path.isfile(path):
         problem = refusal("register_missing", action)
         raise current().ended(problem) if current() else problem
+
+
+def require_freeze_register():
+    """Check the selected register without requesting rows or spending a decision."""
+    if current():
+        _register("boundary:release_holdout_rows")
 
 
 def release_holdout():

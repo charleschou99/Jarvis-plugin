@@ -11,7 +11,7 @@ import sqlite3
 import tempfile
 import uuid
 
-from . import calculations, design as designs, plan, protocol, scope as finance, specification
+from . import calculations, design as designs, methods, plan, protocol, scope as finance, specification
 from .store import MALFORMED, cause, coded, digest, encode, read
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -516,11 +516,9 @@ def implementation(method, *, include_calculation=False):
     module = method.get("module") if isinstance(method, dict) else None
     if not isinstance(module, str) or not module.isidentifier():
         return None
-    path = ROOT / "recipes" / f"{module}.py"
-    if not path.is_file():
+    source = methods.installed(module, ROOT)
+    if source is None:
         return None
-    # Git checkouts and archives deliver the same module with either line ending.
-    source = path.read_bytes().replace(b"\r\n", b"\n")
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -560,7 +558,7 @@ def execution_readiness(research):
     method = research.get("analysis_method")
     installed = implementation(method)
     if not installed:
-        return NEEDS_IMPLEMENTATION
+        return methods.why_not(method.get("module") if isinstance(method, dict) else None, ROOT) or NEEDS_IMPLEMENTATION
     if any(method.get(key) != value for key, value in installed.items()):
         return IMPLEMENTATION_CHANGED
     try:
@@ -598,6 +596,8 @@ def readiness_code(words):
         return "method_changed"
     if words == NEEDS_IMPLEMENTATION:
         return "method_missing"
+    if words.startswith(methods.NOT_LOADED):
+        return "method_not_loaded"
     if words.startswith(specification.CONFLICT):
         return "specification_conflict"
     return "brief_conflict" if words.startswith((protocol.CONFLICT, plan.CONFLICT)) else "method_settings_invalid"
@@ -642,6 +642,9 @@ def frame(profile, *, legacy=False):
     brief.pop("desk_sha256")
     # Omit absent optional fields so existing profile and approval hashes remain valid.
     brief.update({key: spec[key] for key in EVIDENCE_FIELDS if not blank(spec.get(key))})
+    if "costs" in (brief.get("evidence_plan") or {}):
+        # A rate compared with a charge in study units needs the scale in the actual decision.
+        brief["unit"] = spec["unit"]
     # The brief names its profile revision by hash. The run input keeps the full snapshot.
     brief.update(original_question=profile["original_question"], hypothesis=spec["hypothesis"],
                  topic_id=profile["topic_id"], profile_id=profile["profile_id"], revision=profile["revision"],

@@ -28,7 +28,7 @@ def workspace(state, registry):
     """Studies that disagree, a withdrawn one, a holdout, ideas without a study, and a research job. Returns the run IDs."""
     os.environ.update({"JARVIS_STATE_DIR": str(state), "JARVIS_PRINCIPAL": "ana", "JARVIS_WORKSPACE": "synthetic-lab", "JARVIS_CLIENT": "claude", "JARVIS_MODEL": "scripted-model",
                        "JARVIS_MODEL_CUTOFF": "2026-01-31"})
-    from tests.outcome_fixtures import packet_opened, packet_registry, packet_studies
+    from tests.outcome_fixtures import PLAN, packet_opened, packet_registry, packet_studies
     os.environ["JARVIS_DATASETS_FILE"] = str(packet_registry(registry)[0])
     from mcp import Client
     from kit import standing
@@ -38,16 +38,15 @@ def workspace(state, registry):
 
     async def studies():
         async with Client(server.mcp) as session:
-            opened = []
-
-            async def open_first(report):
-                opened.append(await packet_opened(session, report["run_id"]))
-
-            found = [report["run_id"] for report in await packet_studies(session, after_first=open_first)]
+            # Two earlier attempts were external. The three local training
+            # studies and the final study have their own journal entries.
+            plan = {**PLAN, "attempts_elsewhere": {"count": 2, "note": "Two pilot runs before this workspace was created."}}
+            found = [report["run_id"] for report in await packet_studies(session, plan=plan)]
+            opened = await packet_opened(session, found[0])
             shown = await call(session, "jarvis_get_run", {"run_id": found[0]})
             await call(session, "jarvis_record_conclusion", {"operation_id": "c-1", "run_id": found[0], "evidence_sha256": shown["evidence_sha256"], "conclusion": "inconclusive",
                                                              "rationale": "Three pairs are too few.", "revisit": "When more events are in the data."})
-            found.append((await call(session, "jarvis_run_study", {"order_id": opened[0]["order_id"], "dataset_id": "packet-v1", "partition": "holdout"}))["run_id"])
+            found.append((await call(session, "jarvis_run_study", {"order_id": opened["order_id"], "dataset_id": "packet-v1", "partition": "holdout"}))["run_id"])
             gaps = {"question": "Do opening gaps of large companies close on the same day?", "hypothesis": "Gaps after no news close more often.", "market": ["equities"]}
             await call(session, "jarvis_create_profile", {"topic": "equity-events", "request": gaps, "operation_id": "p-1"})
             carry = {"question": "Does selling index volatility pay after a calm month?", "hypothesis": "Calm months are followed by overpaid options.", "market": ["listed-options"]}

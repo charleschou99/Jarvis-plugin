@@ -3,42 +3,48 @@ name: research-framing
 description: Turn a research question or selected discovery candidate into a brief for explicit human approval.
 ---
 
-A brief says what will be tested and how it will be judged. Its approval is the first of only two decisions, so ask everything that is still open at once, before you show it. Preserve the subject, observation window, measure, comparison, deliverable and distinguishing test. Fill in `market` only from the conversation. Never invent a choice: record it in `open_questions` and leave the field empty. Phrase an unverified premise as a hypothesis. A publication date or packet cutoff is no observation window.
+Brief approval is the first of two decisions. Ask all open questions together. Preserve the subject, observation window, measure, comparison, deliverable and distinguishing test. Infer `market` only from conversation. Leave undecided fields empty and list `open_questions`. Treat unverified premises as hypotheses. Publication dates and cutoffs cannot define observation windows.
 
-Copy a structured benchmark only if it agrees with the question and the clarifications. Topic defaults are context, not choices. Frame a saved profile by its ID and revision, and change settings with `jarvis_revise_profile`, never in the brief alone. A method that does not exist yet goes into `analysis_method` as a name and description without a `module`, with the work in `implementation_requirements`. `analysis-recipe` has the installed methods.
+Check the structured benchmark against the question and clarifications. Never assume topic defaults. Use the saved profile ID and revision. Change settings via `jarvis_revise_profile`. For unimplemented methods put a name and description in `analysis_method`, omit `module` and specify `implementation_requirements`. See `analysis-recipe` for installed methods.
 
-A study that can run needs in its `request`: `question`, `hypothesis`, `universe`, `population`, `event_definition`, `window`, `metric`, `unit`, `benchmark` (the same as in the method), `test`, `risk`, `deliverable`, `analysis_method`, `evidence_plan`, `specification`, and `validation_criteria` with the whole number `min_sample_size` and the decimal text `mean_excess_above`. An event study that is about a trade also needs `round_trip_cost`.
+A study that can run needs in its `request` `question`, `hypothesis`, `universe`, `population`, `event_definition`, `window`, `metric`, `unit`, `benchmark` (the same as in the method), `test`, `risk`, `deliverable`, `analysis_method`, `evidence_plan`, `specification`, and `validation_criteria` with the whole number `min_sample_size` and the decimal text `mean_excess_above`. For event trades include `round_trip_cost`.
 
-Call `jarvis_frame_brief` with the `request`. `readiness: review` only says that nothing is left open. If `execution_readiness` is not `ready`, the study cannot run: correct what it names in a new revision before the person sees the brief, unless the method still has to be written. Then show the brief, exactly: profile ID, revision and hash, `test_markdown` in the Test section, `specification_markdown`, `protocol_markdown`, `evidence_plan_markdown` with its chance, the draft ID and `brief_sha256`. Say which grade the result can reach at most (see the end). Call `jarvis_approve_brief(draft_id, brief_sha256, reviewer)` only when the person explicitly agrees to this brief. A request to draft or to go on is no approval. Record requested changes with `jarvis_request_changes`, and give `prior_draft_id` with the revised draft. A changed brief needs its own approval. 
+Call `jarvis_frame_brief` with `request`. If `execution_readiness` is not `ready`, revise first unless implementation is pending. Then show the brief with profile ID, revision and hash, `test_markdown` under Test, `specification_markdown`, `protocol_markdown`, `evidence_plan_markdown` including chance, draft ID and `brief_sha256`. Call `jarvis_approve_brief(draft_id, brief_sha256, reviewer)` only when the person explicitly agrees to this exact brief. Drafting or continuing grants no approval. Record changes with `jarvis_request_changes`. Include `prior_draft_id` and seek fresh approval.
 
 ## The evidence plan
 
-`evidence_plan` says what the study can show, before there is a result. Without one a study can be trained, but its holdout stays shut. Every field is stated.
+`evidence_plan` says beforehand what the study can show. Without one the holdout stays shut. Fill it from the conversation and records. Show the person the rates, sources and all variants on the existing two decisions.
 
 | Field | Form |
 | --- | --- |
 | `study_type` | `event`, `portfolio` or `prediction`, as the method |
 | `claim` | `confirm` or `estimate`. Only `confirm` can ever lead to a validated result. It needs an agreeing independent calculation before the holdout opens |
-| `expected_effect` | The mean per observation that is honestly expected after costs, in the study's unit, as decimal text above 0. After a search take the mean of the later periods, not the research mean |
+| `expected_effect` | The mean per observation honestly expected after costs, in the study's unit, as decimal text above 0. After a search take the mean of the later periods, not the research mean |
 | `effect_basis` | Its source |
 | `variability`, `variability_basis` | The standard deviation per observation in the same unit, above 0, and where it comes from |
 | `expected_observations` | Independent observations in the holdout: events, or periods. Never rows |
-| `earlier_looks` | `[{"what", "through", "by"}]`: every look at this data by anybody, with the last date seen. `[]` if none |
-| `attempts_elsewhere` | `{"count", "note"}`: every try whose result was seen and that `search` does not count. After a search that is at least `tries` of the report minus the number of the chosen attempt, plus everything in other tools and jobs. Too few keeps the holdout shut. Each raises the mark to pass |
+| `earlier_looks` | `[{"what", "through", "by"}]`: every look at this data by anybody, with the last date seen, or `[]` |
+| `attempts_elsewhere` | Set `count` to all tries outside `search`, including discarded variants, and explain it in `note`. Add `kept_best` (true or false) when known. Include later tries of the search and all variants from other tools and jobs. Too few keeps the holdout shut |
+| `dataset` | When the observation file declares what trades, copy exactly `dataset_id`, `asset_class` and `sha256` from `jarvis_list_datasets`. The registered asset class decides the market. Never infer one from an unrelated file |
+| `costs` | Copy known rates from their sources. Each object has decimal text `amount`, `unit` (bps, percent, fraction or study_unit), `basis` (one_side or round_trip for trading, per_period or per_year for holding), `group` (all, long, short or a list of exact instrument IDs) and `source`. State one total rate per group and role. Omit for ranking. Never invent a charge |
 | `search` | `null`, or `{"job_id", "attempt"}` from `for_brief` of the research report |
+| `result_type` | `ranking` (prediction), `event_effect` or `return_before_costs` (event), `return_after_costs` (portfolio, or event with a stated cost). A prediction study never shows a profit: test a portfolio with its costs |
+| `data_version` | `{"state", "note"}`: `as_first_known`, `never_revised` (trade prices), `revised_later` (corrected values used as if known then: confirms nothing) or `unknown` (stops nothing). The note says how that is known. Never guess |
 
 ```json
-{"study_type": "portfolio", "claim": "confirm", "expected_effect": "0.40", "effect_basis": "Mean of the later periods of the search", "variability": "2.5",
- "variability_basis": "Training periods", "expected_observations": 200, "earlier_looks": [{"what": "Search on the training part", "through": "2015-12-31", "by": "assistant"}],
- "attempts_elsewhere": {"count": 3, "note": "Three later tries of the same job."},
- "search": {"job_id": "0123456789abcdef0123456789abcdef", "attempt": 5}}
+{"study_type": "portfolio", "claim": "confirm", "expected_effect": "0.40", "effect_basis": "Later periods", "variability": "2.5",
+ "variability_basis": "Training periods", "expected_observations": 200, "earlier_looks": [{"what": "Search", "through": "2015-12-31", "by": "assistant"}],
+ "attempts_elsewhere": {"count": 3, "note": "Later tries.", "kept_best": false},
+ "costs": [{"amount":"5", "unit":"bps", "basis":"one_side", "group":"all", "source":"Illustrative spread"}],
+ "search": {"job_id": "0123456789abcdef0123456789abcdef", "attempt": 5},
+ "result_type": "return_after_costs", "data_version": {"state": "never_revised", "note": "Closing prices."}}
 ```
 
-Show the chance and how to improve it. The mean after costs has to lie above `mean_excess_above`, and far enough above 0 to be clear. An effect not above that criterion has at most 50%. If it is `unlikely`, say so before the approval: more independent observations, or `claim: estimate`. Never raise the expected effect for a better chance.
+Show the chance and how to improve it. The net mean must exceed `mean_excess_above` and clearly exceed zero. Otherwise chance is at most 50%. Flag `unlikely` before approval. Suggest more independent observations or `claim: estimate`. Never inflate expected effects.
 
 ## The specification
 
-`specification` states the idea as typed clauses that Jarvis compares with what the method does. Without one there is no independent calculation, review or validation. Every clause is an object with a `kind`. All are required, no others, and numbers and dates are text. A clause can also be `not_applicable` or `judgement` with a `reason`, but not those marked *. A conflict blocks the work order and names both values. Change the clause only if the person changes their mind.
+`specification` enables independent calculation, review and validation against the method. Give exactly these clauses as objects with `kind`, using text for numbers and dates. Except for * fields, allow `not_applicable` or `judgement` with a `reason`. Conflicts block the order and name both values. Only change an agreed clause on instruction.
 
 Common to all study types:
 
@@ -70,9 +76,9 @@ A rule is `{column, op, value, reason}`, or `value_column` in place of `value`. 
 | costs* | not_applied: reason |
 | stopping | fixed_sample |
 
-The installed event method deducts no cost itself. State the cost as `round_trip_cost` in the study's unit: the mean has to be above it. Every method looks for a mean above 0. If a fall is expected, swap the `before` and `after` columns and turn the sign of the control in the data.
+The installed event method compares the mean to `round_trip_cost` in study units without deducting it. Every method requires a positive mean. If a fall is expected, swap the `before` and `after` columns and turn the sign of the control.
 
-**Portfolio** and **prediction** studies have `"study_type": "portfolio"` or `"prediction"` beside the clauses. An observation is one period:
+**Portfolio** and **prediction** studies have `"study_type": "portfolio"` or `"prediction"` beside the clauses. One observation is one period:
 
 | Clause | Portfolio | Prediction |
 | --- | --- | --- |
@@ -92,7 +98,7 @@ Give `available_by` if a column says when the information was public. A trading 
 
 ## A protocol, when there was a search
 
-A result picked from a search can only be recorded as validated under a locked `protocol`. Propose one whenever a research job or several versions came first. Ask for each value and never suggest a limit as if it were a default. `null` means undecided and leads to HOLD.
+A result picked from a search can only be recorded as validated under a locked `protocol`. Propose one when a research job or several versions came first. Ask for each value, never suggest a limit. `null` means undecided and leads to HOLD.
 
 | Field | Form |
 | --- | --- |
@@ -108,7 +114,7 @@ A result picked from a search can only be recorded as validated under a locked `
 | returns, optional | minimum_observations, minimum_lags, blocks, sensitivity_blocks, metric. Needed for deflated_sharpe and probability_of_overfitting |
 | model_cutoff, optional | earliest, latest, evidence |
 
-Lock deflated_sharpe or probability_of_overfitting only where the study gives a return series. A protocol that changes after a result was seen starts a new exploration.
+Lock deflated_sharpe or probability_of_overfitting only where the study gives a return series. A protocol changed after a result starts a new exploration.
 
 ## What the result can reach
 
@@ -116,4 +122,4 @@ Lock deflated_sharpe or probability_of_overfitting only where the study gives a 
 - `historical_holdout`: a fresh holdout from before the approval, the most that existing data can give.
 - `confirmed`: the claim is `confirm` and every observation starts after the approval of the design. Only this can be recorded as `validated`.
 
-Say this before the approval. Never promise that a past holdout is protected or will be validated, nor profit, monitoring or trading: Jarvis does none.
+Say the highest possible one before the approval. Never promise that a past holdout is protected or will be validated, nor profit, monitoring or trading: Jarvis does none.

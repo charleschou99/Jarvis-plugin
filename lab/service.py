@@ -10,16 +10,19 @@ Except for ``import-notes``, each prints one JSON answer, also when it refuses. 
 same operation ID if its answer got lost. The Hermes panel uses these commands. ``import-notes`` is for the person at the host,
 see ``kit/identity.py``. Models use the MCP tools in ``server.py``, which call the same functions.
 """
+import os
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if __name__ == "__main__":
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
+from kit import runtime
+
 import argparse
 from functools import cache
 import json
-import os
 from pathlib import Path
 import sqlite3
-import sys
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kit import identity
 from kit.store import loads

@@ -5,7 +5,7 @@ import hashlib
 import types
 from decimal import Decimal, InvalidOperation
 
-from . import exposure, specification
+from . import exposure, methods, specification
 from .research import require_compatible_recipe
 from .store import coded, coding, digest
 from .profiles import IMPLEMENTATION_CHANGED, ROOT, analysis_method
@@ -22,6 +22,13 @@ def number(value):
 
 
 def pnl_report(ledger, marks, currency):
+    """Format the reconciled account for a newly calculated study."""
+    equity, drawdown, details = pnl_account(ledger, marks, currency)
+    return {"currency": currency.upper(), "net": str(equity), "maximum_drawdown": str(drawdown), **details}
+
+
+def pnl_account(ledger, marks, currency):
+    """Calculate balances and attribution without applying a report's headline formatting."""
     if not isinstance(currency, str) or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
         raise coded("settings_invalid", "Specify the three-letter P&L reporting currency in the research profile.")
     components = ("price_pnl", "fees", "carry_cost", "dividends")
@@ -88,25 +95,41 @@ def pnl_report(ledger, marks, currency):
             period[key] = {k: str(v) for k, v in period[key].items()}
     trade_totals = {trade: sum(stages.values()) for trade, stages in trades.items()}
     worst_trade = min(trade_totals, key=trade_totals.get) if trades else None
-    return {"currency": currency.upper(), "net": str(equity), "maximum_drawdown": str(worst_dd), "phases": phases,
-            "trades": {trade: {"net": str(trade_totals[trade]), "lifecycle": {s: str(v) for s,v in stages.items()}}
-                       for trade, stages in trades.items()},
-            "lowest_trade_contribution": {"trade": worst_trade, "net": str(trade_totals[worst_trade])} if trades else None,
-            "reconciliation": "Dated trade contributions reconcile to independent daily marks. Unallocated net denotes costs embedded in a net mark."}
+    details = {"phases": phases,
+               "trades": {trade: {"net": str(trade_totals[trade]), "lifecycle": {s: str(v) for s, v in stages.items()}}
+                          for trade, stages in trades.items()},
+               "lowest_trade_contribution": {"trade": worst_trade, "net": str(trade_totals[worst_trade])} if trades else None,
+               "reconciliation": "Dated trade contributions reconcile to independent daily marks. Unallocated net denotes costs embedded in a net mark."}
+    return equity, worst_dd, details
+
+
+def require_installed(method):
+    """Refuse a bound method whose installed code is another one, or cannot be loaded. Nothing of it runs."""
+    expected = (method or {}).get("implementation_sha256")
+    if not expected:
+        return
+    try:
+        source = methods.source(method.get("module"), ROOT)
+    except FileNotFoundError:
+        raise coded("method_changed", IMPLEMENTATION_CHANGED) from None
+    if hashlib.sha256(source).hexdigest() != expected:
+        raise coded("method_changed", IMPLEMENTATION_CHANGED)
 
 
 def _load_recipe(method, module_name):
     """Run the bound source bytes so a long-lived process cannot reuse a stale module or pyc."""
     expected = method.get("implementation_sha256")
-    path = ROOT / "recipes" / f"{module_name}.py"
-    if expected and not path.is_file():
-        raise coded("method_changed", IMPLEMENTATION_CHANGED)
-    # Legacy unbound methods must also see new source on each call.
-    source = path.read_bytes().replace(b"\r\n", b"\n")
+    try:
+        # Legacy unbound methods must also see new source on each call.
+        source = methods.source(module_name, ROOT)
+    except FileNotFoundError:
+        if expected:
+            raise coded("method_changed", IMPLEMENTATION_CHANGED) from None
+        raise
     if expected and hashlib.sha256(source).hexdigest() != expected:
         raise coded("method_changed", IMPLEMENTATION_CHANGED)
     loaded = types.ModuleType("recipes." + module_name)
-    loaded.__file__ = str(path)
+    loaded.__file__ = str(ROOT / "recipes" / f"{module_name}.py")
     loaded.__package__ = "recipes"
     exec(compile(source, loaded.__file__, "exec"), loaded.__dict__)
     return loaded

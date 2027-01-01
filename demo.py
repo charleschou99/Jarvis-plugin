@@ -26,7 +26,8 @@ def demo(profile, state, trace=False, env_file=None, *, research_only=False):
         from dotenv import load_dotenv
         if env_file and not Path(env_file).is_file():
             raise ValueError("Environment file unavailable.")
-        load_dotenv(env_file or ROOT / ".env", override=False, interpolate=False)
+        with gate.host_settings():
+            load_dotenv(env_file or ROOT / ".env", override=False, interpolate=False)
 
     def call(action, **options):
         result = operate(state, action, profile=str(config), trace="on" if trace else "off",

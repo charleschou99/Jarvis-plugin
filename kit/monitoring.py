@@ -18,8 +18,8 @@ from pathlib import Path
 import sqlite3
 from tempfile import NamedTemporaryFile
 
-from . import archive, authority, configuration, datasets, exposure, gate, profiles, standing
-from .store import MALFORMED, Journal, Unreadable, coded, encode, loads, read
+from . import archive, authority, configuration, datasets, exposure, gate, methods, profiles, standing
+from .store import MALFORMED, Journal, Unreadable, coded, encode, loads, read, told
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_ENV, LIMITS_ENV, ALERTS_ENV = "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR"
@@ -51,6 +51,8 @@ def build_digest(root=ROOT, state=None):
     Left out are the folders in NOT_RUN, compiled copies, notes and settings directly in the root (``*.md`` and names without an
     ending, such as ``.env``), and the records in ``state``. Code in a state folder counts. A module that was loaded before its
     file changed counts as it was loaded, so replacing files under a running server does not change what it is.
+
+    Private methods run too, so where the computer names a folder of them its pin counts. Without them this is the digest of the plugin alone.
     """
     root, entries = Path(root), []
     state = Path(state).resolve() if state else None
@@ -68,6 +70,9 @@ def build_digest(root=ROOT, state=None):
         for path in (folder / name for name in names):
             if not (folder == root and path.suffix in ("", ".md") or records and path.suffix not in CODE):
                 entries.append((path.relative_to(root).as_posix(), sha256(archive._LOADED.get(path) or archive._normal(path.read_bytes())).hexdigest()))
+    own = methods.private()
+    if own.configured:
+        entries.append(("<private methods>", own.pin))
     return sha256(json.dumps(sorted(entries), separators=(",", ":")).encode()).hexdigest()
 
 
@@ -141,6 +146,22 @@ def _source(catalog, names):
     return _check("ok", "Every source file has its registered hash.")
 
 
+def _source_check(catalog, names, partition):
+    """For protected data even hashing the file must wait for eligibility."""
+    if partition == "training":
+        return _source(catalog, names)
+    for name in names:
+        if name not in catalog:
+            return _check("failed", f"Unknown dataset ID: {name}.")
+    return _check("not checked", "Source hashing waits for the opening and the history checks.")
+
+
+def require_source(catalog, names):
+    checked = _source(catalog, names)
+    if checked["status"] == "failed":
+        raise coded("preflight_failed", "This study was not started. " + checked["reason"])
+
+
 def _model(db, order_id):
     """The model configuration behind the idea of an order, when a model proposed it."""
     row = db.db.execute("""WITH RECURSIVE up(id, parent) AS (SELECT id, parent FROM runs WHERE id=? UNION SELECT r.id, r.parent FROM runs r JOIN up ON r.id=up.parent)
@@ -165,15 +186,21 @@ def _holdout(db, order_id, names, partition):
     if partition not in ("holdout", "confirmation"):
         return _check("ok", "This is a training run. It does not open the holdout.")
     # The data of a confirmation is never frozen itself. It confirms the design that was frozen for this order.
-    if not datasets.frozen_orders(db, order_id) if partition == "confirmation" else any(datasets.frozen_training(db, name) is None for name in names):
+    try:
+        missing = not datasets.frozen_orders(db, order_id) if partition == "confirmation" else any(datasets.frozen_training(db, name) is None for name in names)
+    except MALFORMED + (ValueError, sqlite3.Error):
+        return _check("failed", "The training freeze cannot be verified.")
+    if missing:
         return _check("failed", "The training choices are not frozen, so the holdout stays closed.")
-    # A register that cannot be read has its own check, and the study stops when it opens the register.
-    with suppress(exposure.Unavailable):
+    # A writable file need not be readable as a valid history. Fail before
+    # checking any source, with both the consequence and the recovery advice.
+    try:
         used, _ = exposure.used(db, names)
         if not exposure._location(db)[0].is_file():
             return _check("ok", "No earlier look at this holdout is on record.")
         return _check("ok", f"This holdout was used {used} time(s) before, so the result will be exploratory." if used else "No earlier look at this holdout is on record by its data. The study compares its events too.")
-    return _check("not checked", "Earlier looks at this holdout are unknown, because the exposure register cannot be read.")
+    except exposure.Unavailable as problem:
+        return _check("failed", "Earlier looks at this holdout are unknown. " + told(problem))
 
 
 def _standing(found, items, good):
@@ -203,16 +230,16 @@ def study_checks(state, db, order_id, names, partition, *, bundled_only=False, w
             "approved_build": build_check(found),
             "method_and_order": _standing(found, [*found.of(order_id), *found.method(profiles.analysis_method(db.get(order_id)["output"] or {}))] if found.items else [], "Nothing this work order rests on is withdrawn."),
             "data": _standing(found, found.data(names, hashes) if found.items else [], _data(found, db, names)),
-            "source_file": _source(catalog, names), "model": _model(db, order_id), "holdout": _holdout(db, order_id, names, partition)}
+            "source_file": _source_check(catalog, names, partition), "model": _model(db, order_id), "holdout": _holdout(db, order_id, names, partition)}
     checks["journal"] = _check("ok", "The journal took the entry of this run.") if writing else _writable(Path(state) / "journal.sqlite3", "The journal")
     try:
         register = _writable(exposure._location(db)[0], "The exposure register")
     except exposure.Unavailable as exc:
         register = _check("failed", str(exc))
-    if register["status"] == "failed" and partition != "training" and "No holdout is opened without" not in register["reason"]:
+    if register["status"] == "failed" and "No holdout is opened without" not in register["reason"]:
         register["reason"] += " No holdout is opened without it."
     if register["status"] == "failed" and partition == "training":
-        register = _check("not checked", register["reason"] + " Training goes on, and its look is added when the register is back.")
+        register["reason"] = exposure.for_training(register["reason"])
     checks["exposure_register"] = register
     checks["decision_history"] = _writable(Path(state) / gate.HISTORY, "The decision history") if who else _check("not checked", "Without an access policy there is no decision history.")
     return checks
@@ -231,6 +258,50 @@ def before_study(args, db, run_id):
             standing.append(db, "build", {"build": build_digest(state=args.state)}, run_id)
 
 
+def _would_refuse(state, db, order, order_id, partition, checks, names):
+    """What the study itself would refuse beside the checks above: a method or rules that are not those of the work order, and a holdout without its opening."""
+    from . import readiness
+    try:
+        stops = [item["statement"] for item in readiness.cannot_run(state, db, order_id, order["output"])]
+    except MALFORMED:
+        stops = ["The records behind this work order cannot be read, so nothing shows that the study would run."]
+    if stops and checks["method_and_order"]["status"] != "failed":
+        checks["method_and_order"] = _check("failed", stops[0])
+    if partition != "training" and checks["holdout"]["status"] != "failed":
+        try:
+            frozen = datasets.frozen_orders(db, order_id)
+            if partition == "holdout" and names:
+                frozen = readiness._training_freeze(frozen, frozen[names[0]]["training_run_id"])
+            if not frozen or (partition == "holdout" and (set(frozen) != set(names) or len(names) != len(frozen))):
+                checks["holdout"] = _check("failed", "This design was not frozen for these inputs.")
+                return
+            # require_opened verifies every copy of the receipt as one freeze.
+            readiness.require_opened(db, next(iter(frozen.values())))
+            if any(item["status"] == "failed" for item in checks.values()):
+                return
+            catalog = datasets.registry(ROOT)
+            if partition == "holdout":
+                for name in names:
+                    if datasets.metadata(name, catalog[name]) != datasets.split_record(db, name)["source"]:
+                        checks["holdout"] = _check("failed", "The registration no longer matches the split of a frozen dataset.")
+                        return
+            else:
+                if len(names) != 1:
+                    checks["holdout"] = _check("failed", "A confirmation takes one dataset with observations.")
+                    return
+                proposed = readiness._confirmation(state, db, order_id, names[0], catalog, {}, metadata_only=True)
+                if proposed["blockers"]:
+                    checks["holdout"] = _check("failed", " ".join(item["statement"] for item in proposed["blockers"]))
+                    return
+            checks["source_file"] = _source(catalog, names)
+        except authority.Denied:
+            raise
+        except ValueError as problem:
+            checks["holdout"] = _check("failed", told(problem))
+        except MALFORMED + (sqlite3.Error,):
+            checks["holdout"] = _check("failed", "The opening or its supporting records cannot be verified.")
+
+
 def preflight(state, order_id, names, partition="training"):
     """The same question for a person who wants the answer first. Changes nothing."""
     gate.record(order_id)
@@ -244,6 +315,7 @@ def preflight(state, order_id, names, partition="training"):
         if order["action"] != "order" or order["status"] != "ok":
             raise coded("request_invalid", "Give the run ID of a work order.")
         checks = study_checks(state, db, order_id, names, partition)
+        _would_refuse(state, db, order, order_id, partition, checks, names)
     finally:
         db.db.close()
     try:

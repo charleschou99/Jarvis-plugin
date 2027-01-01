@@ -199,6 +199,32 @@ class Requests(SearchCase):
 
 
 class Counting(SearchCase):
+    def test_retried_start_reuses_its_reserved_rows_after_an_interruption(self):
+        from lab import engine
+        self.register("made-up", panel())
+        lab = engine.Lab(self.state)
+        study = {"dataset_id": "made-up", "method": PORTFOLIO}
+        def start(objective="Find a score."):
+            return lab.start("same-start", objective, 3, study=study)
+        def interrupt(ledger, *a, **kw):
+            ledger.path.parent.mkdir(parents=True, exist_ok=True)
+            ledger.path.write_bytes(b'{"seq":')
+            raise InterruptedError()
+        with mock.patch.object(engine.Ledger, "append", interrupt), self.assertRaises(InterruptedError):
+            start()
+        folder, _, reserved = next(lab.folders())
+        with self.assertRaises(engine.LabError) as conflict:
+            start("A different question.")
+        self.assertEqual(conflict.exception.code, "operation_conflict")
+        job, _, replay = start()
+        self.assertEqual((job.id, replay), (reserved, False))
+        self.assertTrue(start()[2])
+        self.assertEqual([p for p, _, _ in lab.folders()], [folder])
+        self.assertFalse(list(lab.folder.glob(".start.*")))
+        from contextlib import closing
+        with closing(sqlite3.connect(self.state / "exposure.sqlite3")) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM looks").fetchone()[0], 1)
+
     def test_refused_failed_and_repeated_proposals(self):
         self.register("made-up", panel())
         job = self.start(attempts=3)

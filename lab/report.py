@@ -53,6 +53,7 @@ from statistics import NormalDist
 
 from kit import attempts
 from kit.datasets import frozen_training
+from kit.plan import ranks
 from kit.store import Journal
 from lab import panel, service
 from lab.engine import JOB, Lab, LabError, UNSEEN, YEARS, encode, unfinished
@@ -71,7 +72,7 @@ NOT_TESTED = ["Real prices. The data is invented, so no result says anything abo
 EARLIER = ("An earlier version calculated at least one of these results. It used plain t-statistics, compared each formula only with the coins it had a value for, "
            "and sold the last positions on 1 and 2 January 2024.")
 STUDY_NOT_TESTED = ["The holdout of the dataset. Nothing in it was read or shown.",
-                    "Other settings of the method, other costs, price impact, or whether the trades could be made.",
+                    "Other settings of the method, other costs than those charged, price impact, or whether the trades could be made.",
                     "Whether the score only repeats exposure to a market or another known effect."]
 STUDY_RULE = ("the lower of the plain and the careful t at least max(3, 1.25 x z), z corrected for all tries at 5%, and at least the pass mark of a study with as many tries and as few independent periods; mean above 0, also in at least 3 of 4 parts of at least 60 "
               "research periods; then, for the best one only, mean above 0 in at least 20 later periods that the search never saw")
@@ -231,6 +232,19 @@ def study_conclude(experiments, tries, finished, damaged, later):
             "also_passed": [one["evidence_id"] for one in chosen[1:]], "decided_by": "a fixed rule, not a model", "rule": STUDY_RULE}
 
 
+def _weak_periods(candidate):
+    """Show the limits of a passing screen without changing the predeclared rule."""
+    last = str(YEARS[1])
+    value = (candidate.get("yearly") or {}).get(last)
+    if value is not None and value < 0:
+        yield f"In {last}, the last year tested, net excess averaged {value:.4g} percentage points per day."
+    drawdown = pair(candidate.get("max_drawdown"))
+    own, benchmark = drawdown["strategy"], drawdown["benchmark"]
+    if own is not None and benchmark is not None and own < benchmark:
+        yield (f"The strategy had a deeper maximum drawdown ({own:.2%}) "
+               f"than the benchmark ({benchmark:.2%}).")
+
+
 def conclude(experiments, tries, finished=True, damaged=0):
     """The fixed rule. ``experiments`` come from ``best_first``. Returns the conclusion without a next step."""
     if any(one.get("study_type") for one in experiments):
@@ -248,6 +262,7 @@ def conclude(experiments, tries, finished=True, damaged=0):
         reasons.insert(1, f"{len(passed) - 1} more also passed: experiment {', '.join(str(one['number']) for one in passed[1:])}. They may be the same effect.")
     chosen = passed if outcome == "worth_review" else []
     if chosen:
+        reasons.extend(_weak_periods(chosen[0]))
         plain = [value for value in (chosen[0]["t_stat"], chosen[0]["t_stat_careful"]) if value is not None]
         if not plain or min(plain) < t_needed(tries):
             reasons.append("What remains after market exposure passes, but the strategy did not clearly beat the benchmark itself.")
@@ -312,8 +327,8 @@ def study_table(experiments, name="number"):
     return lines
 
 
-STUDY_UNITS = ("Best first by the lower t, which is the smaller of the plain and the careful t-statistic. All numbers are of the research periods. The mean is per period, after costs and the benchmark, in the unit of the study: "
-               "percentage points for a portfolio, a rank correlation for a prediction. Parts are four equal parts of the research periods.")
+STUDY_UNITS = ("Best first by the lower t, which is the smaller of the plain and the careful t-statistic. All numbers are of the research periods. The mean is per period, in the unit of the study: "
+               "percentage points after costs and the benchmark for a portfolio, a rank correlation for a prediction, which charges no costs. Parts are four equal parts of the research periods.")
 STUDY_NEXT = ("A person reads the candidate's reason and looks for mistakes in the data, the times and the costs. To go on, a brief is drafted with the settings below, the number of tries and this search in its evidence plan. "
               "The mean of the later periods is a better guess of the expected effect than the research mean. Only an approved brief can lead to the holdout.")
 
@@ -526,12 +541,14 @@ def report(state, job_id, **settings):
                  "ended_because": job["ended_because"], "inputs_current": None if stale is None else not stale,
                  "tries": {"counted": tries, "planned_here": planned, "made_here": job["attempts"]["used"], "in_other_jobs": elsewhere, "other_jobs": len(same),
                            "on_other_prices": other_tries, "damaged_jobs": len(damaged), "t_needed": mark},
-                 "experiments": experiments, "uncertainty": uncertainty, "not_tested": STUDY_NOT_TESTED if chosen.study else [NOT_TESTED[0], *NOT_TESTED[2:]] if old else NOT_TESTED,
+                 "experiments": experiments, "uncertainty": uncertainty, "not_tested": [*filter(None, [ranks(chosen.study)]), *STUDY_NOT_TESTED] if chosen.study else [NOT_TESTED[0], *NOT_TESTED[2:]] if old else NOT_TESTED,
                  "remarks": [{"number": one["number"], "text": one["hypothesis"], "by": one["by"]} for one in sorted(experiments, key=lambda one: one["number"])],
                  "next_step": STUDY_NEXT if chosen.study and conclusion["outcome"] == "worth_review" else _next(conclusion["outcome"], job, stale, old, damaged),
                  "record": {**job["evidence"], "activity_sha256": chosen.activity.hashes[-1] or None, "build": service.build()}}
+        candidate = next((one for one in experiments if one["evidence_id"] == conclusion["candidate"]), None)
+        if candidate and not chosen.study and any(_weak_periods(candidate)):
+            found["next_step"] += " Check the weak periods against the benchmark and explain the downside before proceeding."
         if chosen.study:
-            candidate = next((one for one in experiments if one["evidence_id"] == conclusion["candidate"]), None)
             found.update(later_periods=later, for_brief=None if candidate is None else {
                 "search": {"job_id": job_id, "attempt": candidate["number"]}, "tries": tries, "dataset_id": chosen.study["dataset_id"],
                 "analysis_method": {**chosen.study["method"], "score": {"kind": "formula", "formula": candidate["formula"]}}})

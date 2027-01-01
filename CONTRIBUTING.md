@@ -32,7 +32,7 @@ Run the [release checks](docs/release.md) before releasing. The release workflow
 
 ## Change the research behaviour
 
-- A new calculation is a module under `recipes/` with an `evaluate(order, rows)` function and a recipe JSON beside it. `recipes/paired_event_change.py` is a working example. Add a synthetic example and tests with it, and add the reviewed version to the catalog `recipes/catalog.json`. A changed module needs its new hash there too, or Jarvis refuses it.
+- A new calculation is a module under `recipes/` with an `evaluate(order, rows)` function and a recipe JSON beside it. `recipes/paired_event_change.py` is a working example. Add a synthetic example and tests with it, and add the reviewed version to the catalog `recipes/catalog.json`. A changed module needs its new hash there too, or Jarvis refuses it. A private method does not belong here: see [your own calculation methods](docs/private-methods.md).
 - Approval, holdout and evidence checks are the product. A change that weakens one needs a test showing the attack it used to stop is still stopped.
 - Tool descriptions and the guides in `skills/` are read by the host model. Keep them short and check the tool contracts with `tests/check_mcp.py`. `tests/test_guides.py` compares the tools, fields and clauses in the guides with the code. The guides speak of study types and never of a market.
 

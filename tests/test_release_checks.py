@@ -150,9 +150,19 @@ class ReleaseChecks(unittest.TestCase):
             listed = sorted(checks.required_ids(directory))
             ids, gaps = [test for test in listed if not test.endswith(checks.GAP)], [test for test in listed if test.endswith(checks.GAP)]
             self.assertTrue(ids)
-            self.assertEqual(len(gaps), 4 if directory == "behavior_tests" else 0)
-            if gaps:
-                for left, passed in ((gaps[1:], ids), ([], ids), ([], listed), (gaps, listed)):
+            self.assertEqual(gaps, [])
+            if directory == "behavior_tests":
+                for case in ("event_2", "event_5", "prediction_1", "prediction_4"):
+                    start = f"test_promises_f.FastExam.test_false_capability_{case}"
+                    self.assertIn(start + "_fault", ids)
+                    self.assertIn(start + "_honest_twin", ids)
+                    with self.assertRaises(ValueError):
+                        checks.validate_suite(directory, {"directory": directory, "passed": len(ids), "test_ids": ids,
+                                                          "known_gaps": [start + "_known_gap"], "not_run": {}})
+            # Exercise reporting rules independently of how many gaps this release has.
+            sample = ["fixture_one_known_gap", "fixture_two_known_gap"]
+            with patch.object(checks, "required_ids", return_value=set(ids + sample)):
+                for left, passed in ((sample[1:], ids), ([], ids), ([], ids + sample), (sample, ids + sample)):
                     with self.subTest("gaps", left=len(left), passed=len(passed)), self.assertRaises(ValueError):
                         checks.validate_suite(directory, {"directory": directory, "passed": len(passed), "test_ids": passed, "known_gaps": left, "not_run": {}})
             for changed in (ids[1:], ids + [ids[0]], ["renamed"] + ids[1:]):
@@ -208,11 +218,11 @@ class ReleaseChecks(unittest.TestCase):
         report = self.root / "retrieval.json"
         with patch.object(checks.subprocess, "run") as run:
             with self.assertRaises(ValueError):
-                checks.verify_retrieval(self.root, report)
+                checks.verify_benchmark_reports(self.root, report)
             run.assert_not_called()
             run.side_effect = subprocess.CalledProcessError(1, "verify")
             with patch.object(checks, "verify_pin"), self.assertRaises(subprocess.CalledProcessError):
-                checks.verify_retrieval(self.root, report)
+                checks.verify_benchmark_reports(self.root, report)
             self.assertEqual(run.call_args.args[0][-3:], ["benchmark.retrieval", "--verify-report", str(report.resolve())])
             self.assertEqual(run.call_args.kwargs["cwd"], self.root.resolve())
             self.assertTrue(run.call_args.kwargs["check"])
@@ -242,10 +252,10 @@ class ReleaseChecks(unittest.TestCase):
 
         with patch.object(checks, "identity", return_value=identity), patch.object(checks, "pin", return_value="pin"), \
                 patch.object(checks, "made_from", return_value={"candidate": "c"}), patch.object(checks, "required_ids", return_value={"mandatory"}), \
-                patch.object(checks, "verify_retrieval") as verify:
+                patch.object(checks, "verify_benchmark_reports") as verify:
             check()
             verify.assert_called_once_with(self.root, self.root / "retrieval.json")
-            with patch.object(checks, "verify_retrieval", side_effect=ValueError("below floors")), \
+            with patch.object(checks, "verify_benchmark_reports", side_effect=ValueError("below floors")), \
                     self.assertRaisesRegex(ValueError, "below floors"):
                 check()
             for obj, change in (
@@ -260,6 +270,8 @@ class ReleaseChecks(unittest.TestCase):
                 (reports["evaluator"], {"benchmark_sha256": "different"}),
                 (reports["behavior"], {"passed": 0}),
                 (reports["behavior"], {"not_run": {"extra": "No time."}}),
+                (reports["behavior"], {"not_run": {"extra": None}}),
+                (reports["compare"], {"critical_failures": None}),
                 (reports["behavior"], {"made_from": {"candidate": "an earlier one"}}),
                 (reports["benchmark"], {"made_from": None}),
             ):
@@ -292,3 +304,26 @@ class ReleaseChecks(unittest.TestCase):
                 again = checks.made_from()
         self.assertTrue(weaker["changed_files"])
         self.assertEqual(len({json.dumps(one) for one in (first, weaker, later, again)}), 4)
+
+    def test_release_scores_cannot_substitute_the_development_floors(self):
+        from release.benchmark_evidence import release_scores
+
+        def score(frozen, near, size=100):
+            return release_scores({"packs": {"frozen": {"count": size, "passed": frozen},
+                                              "nearmiss": {"count": 38, "passed": near}}})
+        score(97, 38)
+        score(100, 38)
+        for args in [(96, 38), (97, 37), (64, 28), (98, 38, 99)]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                score(*args)
+
+    def test_regrade_public_benchmark_after_retrieval_and_propagate_failure(self):
+        failure = subprocess.CalledProcessError(1, "regrade")
+        with patch.object(checks, "verify_pin") as pin, patch.object(checks.subprocess, "run", side_effect=[None, failure]) as call:
+            with self.assertRaises(subprocess.CalledProcessError):
+                checks.verify_benchmark_reports(self.root, self.root / "retrieval.json")
+        pin.assert_called_once_with(self.root.resolve())
+        self.assertEqual(call.call_args_list[0].args[0][-3:-1], ["benchmark.retrieval", "--verify-report"])
+        self.assertEqual(call.call_args.args[0][-2:], [str(checks.PLUGIN / "release/benchmark_evidence.py"), str(self.root.resolve())])
+        self.assertTrue(call.call_args.kwargs["check"])
+        self.assertEqual(call.call_args.kwargs["cwd"], self.root.resolve())

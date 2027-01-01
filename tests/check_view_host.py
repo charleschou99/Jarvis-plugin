@@ -1343,12 +1343,24 @@ def read_served_html(state):
         except Exception as exc:
             notes.append(f"{version}: {exc}")
         finally:
-            stop.set()
-            proc.kill()
+            # Send EOF to the server first. Killing uv alone can leave its
+            # Python child holding the checkout open on Windows.
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            finally:
+                stop.set()
+                thread.join(timeout=5)
+                if thread.is_alive():
+                    raise RuntimeError("The server output stream stayed open after shutdown.")
+                proc.stdout.close()
     raise RuntimeError("; ".join(notes) or "server did not start")
 
 

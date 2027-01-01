@@ -266,12 +266,15 @@ class CountTests(Damaged):
 
     def test_a_damaged_key_is_said(self):
         key, attempt = "key=(SELECT min(key) FROM attempt_keys WHERE attempt=1)", "attempt=1"
+        whole = self.assessed()["history"]
+        self.assertEqual((whole["by_ending"]["declared"], whole["raw_attempts"]), (2, 6))
         for change in ("key='odd'", "key=x'ff'", "attempt=99"):
             with self.subTest(change):
                 self.setUp()
                 self.runs(f"UPDATE attempt_keys SET {change} WHERE {key} AND {attempt}")
                 found = self.assessed()["history"]
-                self.assertEqual((found["raw_attempts"], found["status"]), (4, "incomplete"))
+                self.assertEqual(found["by_ending"]["declared"], 2)
+                self.assertEqual((found["raw_attempts"] - found["by_ending"]["declared"], found["status"]), (4, "incomplete"))
 
     def test_a_damaged_exposure_register_calls_nothing_new(self):
         whole = self.assessed()["history"]
@@ -370,7 +373,10 @@ class CountTests(Damaged):
                 self.setUp()
                 self.runs(change, self.holdout)
                 found = assessed()
-                self.assertEqual((found["status"], found["raw_attempts"], found["other_holdouts"]["evaluated"]), ("incomplete", whole["raw_attempts"], whole["other_holdouts"]["evaluated"]))
+                counts = found["other_holdouts"]
+                self.assertEqual((found["status"], found["raw_attempts"]), ("incomplete", whole["raw_attempts"]))
+                self.assertEqual(counts["evaluated"] + counts["unverifiable"], whole["other_holdouts"]["evaluated"])
+                self.assertEqual((counts["evaluated"], counts["unverifiable"]), (0, 1))
                 self.assertIn("doubtful_endings", [item["kind"] for item in found["gaps"]])
 
     def test_a_model_call_that_cannot_be_read_is_missed_aloud(self):

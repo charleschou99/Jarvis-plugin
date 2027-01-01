@@ -579,7 +579,7 @@ report(run)
             conclusion, attempts = child(self.root, state, self.WRITER + '''
 found, = interpretations.recall(state, run_id=options["run"])["findings"]
 report([found["conclusion"], attempts])
-''', run=run, env={"JARVIS_VERIFY_CACHE": cache})
+''', run=run, env={"JARVIS_VERIFY_CACHE": cache, "JARVIS_EXPOSURE_FILE": str(self.root / "shared.sqlite3")})
             self.assertEqual((conclusion, attempts), ("validated", ["ok"]))
 
     def test_a_verdict_is_not_applied_to_a_study_that_changed_meanwhile(self):

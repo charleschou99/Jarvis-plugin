@@ -30,7 +30,7 @@ import sys
 import time
 import uuid
 
-from kit import gate, identity
+from kit import gate, identity, runtime
 from kit.store import loads
 
 if sys.platform == "win32":
@@ -214,6 +214,30 @@ def patiently(call):
     return call()
 
 
+def confirm_search(state, job_id):
+    """Link an already reserved job to its journal before returning the saved job or a replay.
+
+    The first registration precedes creation of the job folder, so the participant's scan
+    cannot yet find it. Re-enter the managed transaction once the job's durable ID exists.
+    """
+    from contextlib import closing
+    from kit import exposure, history
+    from kit.store import Journal
+    if not history.configured():
+        return
+    try:
+        db = Journal.reader(state)
+        with closing(db.db), exposure._register(db) as (register, _):
+            member = history._member(db)
+            look = exposure._key("look", exposure.search_look(job_id))
+            if (not member or not any(key == look for key, _ in exposure._own_looks(db, searches_only=True))
+                    or not register.execute("SELECT 1 FROM looks WHERE look=?", (look,)).fetchone()):
+                history.stop("The search reservation or its job is missing. Reconnect the current records.")
+            register.execute("INSERT OR IGNORE INTO reservations VALUES (?,?)", (member[1], look))
+    except (exposure.Unavailable, sqlite3.Error, OSError) as problem:
+        raise LabError("engine_unavailable", "The saved job could not be linked to its history. Restore the current files and retry the same request.") from problem
+
+
 class Job:
     """One job as read: its lines and the hash after each."""
 
@@ -312,7 +336,7 @@ def child(command, scratch, timeout, stopped=lambda: False):
     kept = {name: os.environ[name] for name in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS") if name in os.environ}
     system = kept.get("SYSTEMROOT", r"C:\Windows")
     # Settings, keys and the user's own folders stay out.
-    environment = {**kept, "PATH": f"{system}\\System32;{system}" if sys.platform == "win32" else "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1",
+    environment = {**kept, "PATH": f"{system}\\System32;{system}" if sys.platform == "win32" else "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1", **runtime.environment(),
                    **dict.fromkeys(("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "MPLCONFIGDIR"), str(scratch))}
     deadline = time.monotonic() + timeout
     with subprocess.Popen(command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -330,6 +354,8 @@ def child(command, scratch, timeout, stopped=lambda: False):
         except BaseException:
             done.kill()
             raise
+    if done.returncode == runtime.CHILD_REFUSED:
+        raise LabError("restart_needed", runtime.CHANGED)
     if done.returncode:
         raise RuntimeError(f"The calculation ended with code {done.returncode}.")
     try:
@@ -550,8 +576,33 @@ class Lab:
                     job.append("result", attempt=attempt["attempt"], status="interrupted",
                                reason="Jarvis stopped before the calculation ended. The attempt counts and is not run again.")
 
-    @staticmethod
-    def earlier(jobs, operation_id, request):
+    def pending(self, operation_id):
+        return self.folder / (".start." + digest(operation_id))
+
+    def panel_start(self, operation_id, request, inputs=None):
+        """Keep a panel start's random ID across the gap between reserving rows and saving the first line.
+
+        The workspace lock serializes starts. A completed ledger supersedes this small intent file.
+        """
+        path = self.pending(operation_id)
+        if path.is_file():
+            try:
+                saved = loads(path.read_text(encoding="utf-8"))
+                if not JOB.fullmatch(saved["id"]) or not all(isinstance(saved[k], str) for k in ("request", "inputs")):
+                    raise ValueError()
+            except (ValueError, TypeError, KeyError):
+                raise LabError("record_damaged", "The record of an interrupted search is damaged. Restore it before retrying.") from None
+            if request != saved["request"]:
+                raise LabError("operation_conflict", "This operation_id belongs to an interrupted search. Use a different ID for a new request.")
+            if inputs is not None and digest(encode(inputs)) != saved["inputs"]:
+                raise LabError("inputs_changed", CHANGED)
+            return saved["id"]
+        if inputs is not None:
+            job_id = uuid.uuid4().hex
+            write_new(path, encode({"id": job_id, "request": request, "inputs": digest(encode(inputs))}))
+            return job_id
+
+    def earlier(self, jobs, operation_id, request):
         """(job, line) of the same request made before, or None."""
         for job in jobs:
             for entry in [*job.of("start", "attempt", "refused", "duplicate"), *(entry for entry in job.done if entry["kind"] == "control")]:
@@ -559,6 +610,7 @@ class Lab:
                     if entry["request_sha256"] != request:
                         raise LabError("operation_conflict", "This operation_id was used for a different request. Use a new one for a new request.")
                     return job, entry
+        self.panel_start(operation_id, request)  # Neither a control nor a proposal can reuse a pending ID.
         return None
 
     @staticmethod
@@ -604,7 +656,11 @@ class Lab:
             self.intact(damaged)
             if same := self.earlier(jobs, operation_id, request):
                 same[0].ledger.confirm()
+                if same[0].study:
+                    confirm_search(self.state, same[0].id)
+                    self.pending(operation_id).unlink(missing_ok=True)
                 return *same, True
+            self.installed()
             if study is None:
                 evaluator = self.evaluator
                 evaluator.ready()
@@ -617,17 +673,24 @@ class Lab:
             if sum(state(job, current) == "open" for job in jobs) >= MAX_OPEN:
                 raise LabError("too_many_jobs", f"{MAX_OPEN} jobs still take proposals. Waiting and paused ones count. Finish one, or stop one if the person wants that.")
             evaluator.build()
-            job_id = uuid.uuid4().hex
             if study is not None:
+                with self.writing(jobs, operation_id, request):
+                    job_id = self.panel_start(operation_id, request, about["inputs"])
                 evaluator.look(job_id)
-            number = 1 + max((number for _, number, _ in self.folders()), default=0)
-            folder = self.folder / f"{number:06d}-{job_id}"
+            else:
+                job_id = uuid.uuid4().hex
+            folders = list(self.folders())
+            number = 1 + max((number for _, number, _ in folders), default=0)
+            folder = next((path for path, _, key in folders if key == job_id), self.folder / f"{number:06d}-{job_id}")
             owner, workspace = identity.binding()
             with self.writing(jobs, operation_id, request):
                 Ledger(folder).append("start", job_id=job_id, owner=owner, workspace=workspace, objective=objective, max_attempts=max_attempts,
                                       max_uncounted=MAX_UNCOUNTED, mode=mode, **limits, **about,
                                       operation_id=operation_id, request_sha256=request, by=identity.origin())
             job = Job(folder)
+            if study is not None:
+                confirm_search(self.state, job_id)
+                self.pending(operation_id).unlink(missing_ok=True)
             return job, job.entries[0], False
 
     def control(self, operation_id, job_id, action, reason=""):
@@ -648,6 +711,8 @@ class Lab:
                 raise LabError("job_ended", "The last attempt of this job is running, so there is nothing left to pause or resume. Wait for it, or stop the job if the person wants that.")
             if ended(job) and not last:
                 raise LabError("job_ended", "This job has ended. Its results stay. Start a new job for more work.")
+            if action == "resume":
+                self.installed()
             if action != "stop" and sum(entry["kind"] == "control" for entry in job.done) >= MAX_CONTROLS:
                 raise LabError("invalid_request", "This job was paused and resumed too often. It can only be stopped.")
             job.activity.append("control", action=action, reason=reason, operation_id=operation_id, request_sha256=request, by=identity.origin())
@@ -662,6 +727,12 @@ class Lab:
                 job.look()
             self.earlier(jobs, operation_id, request)  # Refuses if a control took this operation_id since.
             yield
+
+    @staticmethod
+    def installed():
+        """No research starts or goes on with other files than this process loaded."""
+        if runtime.status() != "current":
+            raise LabError("restart_needed", runtime.CHANGED)
 
     @staticmethod
     def permitted(job, worker):
@@ -684,6 +755,8 @@ class Lab:
             self.sweep(jobs)
             if same := self.earlier(jobs, operation_id, request):
                 same[0].ledger.confirm()
+                if same[0].study:
+                    confirm_search(self.state, same[0].id)
                 return *same, True
             job = self.job(job_id, found)
             start, attempts = job.entries[0], job.of("attempt")
@@ -693,6 +766,7 @@ class Lab:
             if len(job.of("refused", "duplicate")) >= start["max_uncounted"]:
                 raise LabError("proposals_exhausted", "This job had too many refused or repeated formulas and takes no more.")
             common = {"operation_id": operation_id, "request_sha256": request, "hypothesis": hypothesis, "by": identity.origin()}
+            self.installed()
             self.permitted(job, worker)
             if job.today(None if job.study else self.current()) not in (None, start["inputs"]):
                 raise LabError("inputs_changed", CHANGED)
@@ -717,6 +791,8 @@ class Lab:
             evaluator.build()
             if job.study:
                 evaluator.look(job.id)  # Again, because the register can have been replaced since the job began.
+                # The folder can survive an interrupted start before the reservation was confirmed.
+                confirm_search(self.state, job.id)
             with self.writing(jobs, operation_id, request):
                 self.permitted(job, worker)  # A pause or stop may have come since.
                 attempt = job.append("attempt", attempt=len(attempts) + 1, formula=canonical, **common)

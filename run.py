@@ -3,18 +3,24 @@
 # dependencies = []
 # ///
 """Jarvis developer commands. Run python run.py --help."""
+import os
+import sys
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
+from kit import runtime
+
 import argparse
 import csv
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
-import sys
 
 from kit import attempts, blind, datasets, exposure, gate, lessons, monitoring, objections, profiles, readiness, register, standing, trials
 from kit.authority import LOCAL
 from kit.cli_output import write_json_result
-from kit.engine import FACTORY, ROOT, TRIALS, evidence, operate
+from kit.engine import FACTORY, ROOT, TRIALS, event_details_readable, evidence, operate
 from kit.store import Journal, clean, coded, described, encode, read, told
 from kit.trace_tools import readback
 
@@ -108,7 +114,7 @@ def parser():
     cmd.add_argument("--entry-column", default=argparse.SUPPRESS, help="Column with the day on which each observation began, if it has no usual name")
     cmd = sub.add_parser("attach-log", help="Record what was tried or seen before the brief. Opening the holdout needs it")
     cmd.add_argument("run")
-    cmd.add_argument("--log", type=Path, help='JSON file {"entries": [{"at", "what", "rows_through", "result_seen", "design"}], "texts": [...], "cost_basis": text}. Each part can be left out')
+    cmd.add_argument("--log", type=Path, help='JSON file with entries, texts and optional cost_basis. For each step give at, what, rows_through, result_seen and design. Include variants_tried and kept_best together when known.')
     cmd.add_argument("--nothing-to-add", action="store_true", help="The person named with --person says that nothing came before")
     cmd.add_argument("--person")
     cmd = sub.add_parser("check-study", help="Say what stands against opening the holdout of a training run. Opens and changes nothing")
@@ -281,6 +287,9 @@ def markdown(value, depth=0):
         lines = []
         for key, field in value.items():
             name = key.replace("_", " ").capitalize()
+            if key == "not_checked" and isinstance(field, dict):
+                lines.append("- **Method diagnostics** · Not checked by Jarvis. The separate not_checked field in the JSON result preserves the original notes.")
+                continue
             if isinstance(field, (dict, list)):
                 lines.extend(["", "#" * min(depth + 2, 6) + " " + name, "", markdown(field, depth+1)])
             else:
@@ -315,8 +324,16 @@ def inspect_run(args, db):
     if args.action == "journal":
         if gate.governed():
             print(encode(gate.covered({})))
+        readable = {}
         with standing.Standing(args.state, db) as held:
             for item in gate.readable(db.entries(args.run, tolerant=True), lambda item: [item["run_id"]]):
+                rid = item["run_id"]
+                if rid not in readable:
+                    readable[rid] = event_details_readable(db, rid)
+                if not readable[rid]:
+                    item.update(details=None, withheld="The run cannot be verified. Its event details are withheld.")
+                elif item["kind"] == "blind_comparison" and not blind.comparison_matches(db, rid, item["details"]):
+                    item.update(details=None, withheld=blind.UNVERIFIED)
                 if gate.governed() and item["kind"] != "issue":
                     del item["seq"]  # A gap would show that hidden events exist. Only resolve needs a number from here.
                 print(encode({**item, **held.notes(item["run_id"])}))
@@ -481,7 +498,7 @@ def command(args):
         if args.action == "add-looks":
             result = exposure.add_earlier(args.state)
             print(json.dumps(result, ensure_ascii=False, indent=2))
-            return int(not result["complete"])
+            return int(not result["complete"] or result.get("shared_history_complete") is False)
         if args.action == "remove-policy-mark":
             print(json.dumps(gate.remove_mark(args.state, by=args.by, reason=args.reason), ensure_ascii=False, indent=2))
             return 0

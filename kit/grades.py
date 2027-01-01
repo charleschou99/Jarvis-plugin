@@ -90,7 +90,7 @@ def _historical(facts, dates, now):
         found.append("The plan asks for an estimate, and an estimate confirms nothing.")
     elif facts["claim"] != "confirm":
         found.append("The approved brief has no evidence plan that sets claim to confirm.")
-    for name, key, absent in (("criteria", "met", "The approved brief has no criteria that this result could meet."),
+    for name, key, absent in (("criteria", "met", "There are no criteria in the approved validation fields."),
                               ("attempts", "counted", "How much was tried before this result is not known.")):
         fact = facts[name]
         if not isinstance(fact, dict) or fact.get(key) is not True:

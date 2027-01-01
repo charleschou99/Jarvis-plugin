@@ -1,7 +1,9 @@
 """Narrow qualification of an explicit interpretation, never an execution path."""
 from decimal import Decimal
+from fractions import Fraction
+import sqlite3
 
-from . import answer, approval, attempts, checks, datasets, engine, exposure, grades, outcomes, profiles, readiness, scope, standing
+from . import answer, approval, attempts, checks, datasets, engine, exposure, grades, outcomes, panel_spec, plan, profiles, readiness, scope, specification, standing
 from .store import Journal, coded, digest, now
 
 
@@ -43,32 +45,39 @@ def require_scope(state, run_id):
 
 
 def require_new(state, run_id):
-    """What only a new promotion needs, asked after ``qualify``. An earlier one was made under other rules and stays."""
+    """Record any scope refusal only during an actual promotion, never when displaying a grade."""
     db = Journal.reader(state)
     try:
-        run = db.get(run_id)
-        result = run["output"]
-        if result.get("exposure", {}).get("checked_against") != "shared register":
-            raise coded("register_not_shared", "This holdout was compared with this records folder only, so another folder may have used it before. The result remains exploratory. "
-                                               "Setting JARVIS_EXPOSURE_FILE now does not change that, because this holdout is open. Set it to a file outside every records folder before the next one is opened.")
-        try:
-            catalog = datasets.registry(engine.ROOT)
-        except (OSError, ValueError) as problem:
-            why = str(problem) if type(problem) is ValueError else "It is missing or cannot be read."
-            raise coded("registry_invalid", f"What trades in the data cannot be checked, because the list of datasets cannot be used. {why} Correct it, then record the conclusion again.") from None
-        assets = engine.approved_assets(state, db, run["parent"])
-        for item in result["input_provenance"].values():
-            name, entry = item["dataset_id"], catalog.get(item["dataset_id"], {})
-            if not entry or entry["sha256"] != item["sha256"]:
-                raise coded("dataset_unknown", f"The list of datasets does not hold {name} as this study used it, so what trades in it cannot be checked. "
-                                               "Put its entry back, then record the conclusion again.")
-            if entry.get("asset_class") is None:
-                raise coded("asset_class_missing", f"The list of datasets does not say what trades in {name}, so the result remains exploratory. The person who knows the file can add asset_class "
-                                                   f"to its entry and write there what really trades in it: {', '.join(scope.ASSET_CLASSES)}. If nothing trades in it, leave it out: such data validates nothing here.")
-            with scope.guard(state, "validate", run_id=run_id):
-                scope.check_data(name, entry["asset_class"], assets)
+        with scope.guard(state, "validate", run_id=run_id):
+            _eligible(state, db, db.get(run_id))
     finally:
         db.db.close()
+
+
+def _eligible(state, db, run):
+    """Check the shared register and catalogue against the same run that is being graded."""
+    result = run["output"]
+    if result.get("exposure", {}).get("checked_against") != "shared register":
+        raise coded("register_not_shared", "This holdout was compared with this records folder only, so another folder may have used it before. The result remains exploratory. "
+                                           "Setting JARVIS_EXPOSURE_FILE now does not change that, because this holdout is open. Set it to a file outside every records folder before the next one is opened.")
+    try:
+        catalog = datasets.registry(engine.ROOT)
+    except (OSError, ValueError) as problem:
+        why = str(problem) if type(problem) is ValueError else "It is missing or cannot be read."
+        raise coded("registry_invalid", f"What trades in the data cannot be checked, because the list of datasets cannot be used. {why} Correct it, then record the conclusion again.") from None
+    assets = engine.approved_assets(state, db, run["parent"])
+    observations = result["input_provenance"]["observations"]
+    scope.check_observations(db.get(run["parent"])["output"]["approved"], observations["dataset_id"], catalog,
+                             confirmation=observations.get("role") == "confirmation")
+    for item in result["input_provenance"].values():
+        name, entry = item["dataset_id"], catalog.get(item["dataset_id"], {})
+        if not entry or entry["sha256"] != item["sha256"]:
+            raise coded("dataset_unknown", f"The list of datasets does not hold {name} as this study used it, so what trades in it cannot be checked. "
+                                           "Put its entry back, then record the conclusion again.")
+        if entry.get("asset_class") is None:
+            raise coded("asset_class_missing", f"The list of datasets does not say what trades in {name}, so the result remains exploratory. The person who knows the file can add asset_class "
+                                               f"to its entry and write there what really trades in it: {', '.join(scope.ASSET_CLASSES)}. If nothing trades in it, leave it out: such data validates nothing here.")
+        scope.check_data(name, entry["asset_class"], assets)
 
 
 def meets(n, mean, criteria, cost, module):
@@ -76,8 +85,19 @@ def meets(n, mean, criteria, cost, module):
 
     An event method deducts no cost itself, so a stated cost is compared with its mean. The mean of the other study types is net already.
     """
-    mean, net = Decimal(str(mean)), scope.capabilities(module)["study_type"] in ("portfolio", "prediction")
+    mean = mean if isinstance(mean, Fraction) else Decimal(str(mean))
+    net = scope.capabilities(module)["study_type"] in ("portfolio", "prediction")
     return n >= criteria["min_sample_size"] and mean > Decimal(criteria["mean_excess_above"]) and (net or cost is None or mean > Decimal(str(cost)))
+
+
+def study_meets(brief, run):
+    """Check the original gross criterion against the recorded observations when available."""
+    result, method = run["output"], profiles.analysis_method(brief) or {}
+    order = {"approved": brief, "analysis_method": method}
+    mean = result["mean_excess_change"]
+    if checks.deducts_no_cost(order):
+        mean = checks.paired_gross(order, result, rows=(run.get("input") or {}).get("rows"))
+    return meets(result["n"], mean, brief["validation_criteria"], brief.get("round_trip_cost"), method.get("module"))
 
 
 # The columns that date an observation, by what a method or a specification calls them and by their usual names.
@@ -119,23 +139,56 @@ def _custody(db, run):
     return readiness.weakest(found)
 
 
+_OTHER_FORM = "This method gives its result under a name of its own, so Jarvis cannot compare it with the approved criteria. Read the result itself against them."
+
+
+def _in_another_form(result, module):
+    """Whether a method without a typed specification names its result in its own way. A typed method always gives ``mean_excess_change``, so without it that record is damaged. So is one that holds no result at all."""
+    metadata = {"input_provenance", "training_run_id", "exposure", "n", "mean_excess_change"}
+    return (result.get("mean_excess_change") is None and module not in specification.METHODS and module not in panel_spec.METHODS
+            and any(key not in metadata and value is not None for key, value in result.items()))
+
+
 def _graded(db, run, order, brief, blockers, counted, again):
     """The grade of one study from its records and the clock of this machine. ``counted["tries"]`` are the attempts that set the mark for its result."""
     result, criteria, method = run["output"] or {}, brief.get("validation_criteria"), brief["analysis_method"]
+    if outcomes._execution_status(db, run, order["output"]) is False or checks.legacy_ledger_problem(order["output"], result) or (checks.has_scheduled_costs(order["output"]) and
+                                                               not outcomes._schedule_agrees(db, run, order["output"])):
+        raise coded("evidence_incomplete", plan.COSTS_UNVERIFIED)
     held = (run["status"] == "ok" and all(item["role"] in ("holdout", "confirmation") for item in result["input_provenance"].values()))
-    met = bool(criteria) and held and meets(result["n"], result["mean_excess_change"], criteria, brief.get("round_trip_cost"), method.get("module"))
-    shows = answer.read(order["output"], (run["input"] or {}).get("rows"), result, counted.get("tries")) if held else None
+    if other := bool(criteria) and held and _in_another_form(result, method.get("module")):
+        # Nothing shows that it met its criteria, so it stays an idea whatever else is known.
+        blockers = [*(["Nobody checked whether anything blocks this result."] if blockers is None else blockers), _OTHER_FORM]
+    met = bool(criteria) and held and not other and study_meets(brief, run)
+    unranged = plan.no_interval(method)  # Said also for a result that names its mean in its own way: it has no range either.
+    shows = answer.read(order["output"], (run["input"] or {}).get("rows"), result, counted.get("tries"),
+                        inputs=run["input"]) if held and (unranged or not other) else None
     able = scope.capabilities(method.get("module"))
     if again:
         # What the installed method can do today says nothing about a result that an earlier version of it reached.
         able = {**able, "grades": list(grades.GRADES)}
     found = grades.grade({
         "approved_at": approval.approved_at(db, order["parent"]), "dates": _dates(db, run, brief) if held else [], "now": now(),
-        "exposure": result.get("exposure") if held else None, "blockers": blockers, "claim": (brief.get("evidence_plan") or {}).get("claim"),
+        "exposure": (result.get("exposure") or {}) if held else None,  # Older results do not say whether their holdout was new.
+        "blockers": blockers, "claim": (brief.get("evidence_plan") or {}).get("claim"),
         "criteria": {"met": met and shows["clear"], "statement": "The result meets the approved criteria, and it is no clear answer." if met else "The result does not meet the approved criteria."} if criteria else None,
         "attempts": counted, "capabilities": able, "custody": None if again else _custody(db, run)})
+    if held:
+        found["history_check"] = exposure.history_check(result.get("exposure"))
+        if found["grade"] == "confirmed":
+            found["statement"] += " " + exposure.HISTORY_SCOPE
+    if other:
+        return {**found, "criteria_met": None, **({"answer": shows, "statement": f"{found['statement']} {shows['statement']}{_limits(brief)}"} if shows else
+                                                  {"statement": f"{found['statement']}{_limits(brief)}"})}
     # What the numbers themselves say stands beside every grade, whatever it is.
-    return {**found, "criteria_met": bool(met and shows["clear"]) if criteria else None, "answer": shows, "statement": f"{found['statement']} {shows['statement']}"} if shows else found
+    return {**found, "criteria_met": bool(met and shows["clear"]) if criteria else None, "answer": shows, "statement": f"{found['statement']} {shows['statement']}{_limits(brief)}"} if shows else found
+
+
+def _limits(brief):
+    """What a reader of the result has to know about its kind and its data, in the words of Jarvis."""
+    planned = brief.get("evidence_plan")
+    state, words = plan.version(planned)
+    return "".join(f" {said}" for said in (plan.ranks(brief), None if not planned or state in ("as_first_known", "never_revised") else f"The version of the data: {words}.") if said)
 
 
 def require_promising(state, run_id):
@@ -153,7 +206,7 @@ def require_promising(state, run_id):
     if found["grade"] == "exploratory":
         raise coded("not_promising", f"This result is exploratory, so it is an idea and no evidence that can be called promising. {found['statement']} Record inconclusive or unsupported instead.")
     if not found.get("criteria_met"):
-        why = "The approved brief has no criteria, so nothing was fixed that the result could meet." if found.get("criteria_met") is None else found["answer"]["statement"] if (
+        why = "The approved brief has no structured validation criteria to compare with this result." if found.get("criteria_met") is None else found["answer"]["statement"] if (
             found["answer"]["clear"] is False) else "The result does not meet the approved criteria."
         raise coded("not_promising", f"This result cannot be called promising. {why} Record inconclusive or unsupported instead.")
 
@@ -175,7 +228,25 @@ def _against(db, run):
 
 def _row_faults(db, run):
     """What its own rows show, because only the training rows were checked before."""
-    return [f"The rows of this result have a fault that the training rows did not show. {item['statement']}" for item in readiness.faults(db, run)] if run["output"].get("training_run_id") else []
+    return [item["statement"] if "data_version" in item["evidence"] else f"The rows of this result have a fault that the training rows did not show. {item['statement']}" for item in readiness.faults(db, run)] if run["output"].get("training_run_id") else []
+
+
+def _prior_validation(state, run_id):
+    """Enforce prior reference requirements and return the evidence hash of any validation still in force."""
+    from . import interpretations, revisions
+    try:
+        history, damaged = interpretations._stored(state)
+    except sqlite3.Error:
+        return None
+    entries = history.get(run_id)
+    if not entries:
+        return None
+    if issue := revisions.anchor_issue(entries):
+        raise coded(issue, exposure.REVIEW[issue])
+    last, item = entries[-1]
+    if (item.get("conclusion") == "validated" and "grade" in item
+            and all(seq < last for name in (run_id, None) for seq in damaged.get(name, ()))):
+        return item["evidence_sha256"]
 
 
 def grade(state, run_id, *, blockers=STORED, counted=None, again=False):
@@ -185,9 +256,10 @@ def grade(state, run_id, *, blockers=STORED, counted=None, again=False):
     ``counted`` says that the caller has judged the attempts already. Without it they are counted here.
     ``again`` reads a grade that was already reached: neither the method nor the custody of today is asked.
     """
-    counted = counted or attempts.known(state, run_id)
+    asked, counted = counted is None, counted or attempts.known(state, run_id)
     db = Journal.reader(state)
     try:
+        db.db.execute("BEGIN")
         run = db.get(run_id)
         if run["action"] != "study" or run["status"] != "ok":
             raise coded("study_required", "Only a finished study has a grade.")
@@ -196,7 +268,39 @@ def grade(state, run_id, *, blockers=STORED, counted=None, again=False):
             blockers = _against(db, run) if readiness.by_these_rules(db, run) else ["The design was approved before the evidence rules of 0.8.1."]
             if blockers is not None:
                 blockers += _row_faults(db, run)
-        return _graded(db, run, order, engine.require_approval(db, order["parent"])["brief"], blockers, counted, again)
+        brief = engine.require_approval(db, order["parent"])["brief"]
+        found = _graded(db, run, order, brief, blockers, counted, again)
+        confirmed = found["grade"] == "confirmed"
+        prior = _prior_validation(state, run_id) if confirmed else None
+        if (again or not asked) and confirmed:
+            outcomes._original(db, run, independent=True)
+        if asked and not again:
+            # Checked for every grade: an answer under a low grade is quoted too. A recorded decision does not excuse it. Only changes to later policy or attempts are immaterial to it.
+            try:
+                training = run["output"].get("training_run_id")
+                studies = [run, db.get(training)] if training or confirmed else [run]
+                known = [(outcomes.require_receipt if confirmed else outcomes.intact)(db, one) for one in studies]
+            except (ValueError, sqlite3.Error) as problem:
+                if getattr(problem, "code", None) in exposure.REVIEW:
+                    raise
+                raise coded("evidence_incomplete", "The result or its training evidence cannot be verified against the original records.") from None
+            if not confirmed:
+                if not all(known):
+                    raise coded("evidence_incomplete", "No original record is left to verify this result. Do not rely on its numbers.")
+                return found
+            if prior is not None and prior == known[0]:
+                return found
+            try:
+                _eligible(state, db, run)
+            except ValueError as problem:
+                return _graded(db, run, order, brief, [*blockers, str(problem)], counted, again)
+            try:
+                attempts.require_counted(state, run_id)
+            except ValueError as problem:
+                found = _graded(db, run, order, brief, blockers, {**counted, "counted": False, "statement": str(problem)}, again)
+            except sqlite3.Error:
+                pass  # The file of conclusions is broken. Nothing can be recorded until it is restored, and the result stays readable.
+        return found
     except (KeyError, TypeError, AttributeError, ArithmeticError) as problem:
         raise coded("evidence_incomplete", "The records of this study are incomplete, so it has no grade.") from problem
     finally:
@@ -207,7 +311,8 @@ def shown(state, run_id):
     """The grade of a study on a holdout or on later data, for whoever reads its result. None for a training study."""
     db = Journal.reader(state)
     try:
-        provenance = (db.get(run_id)["output"] or {}).get("input_provenance") or {}
+        saved = db.get(run_id)
+        provenance = (saved["output"] or {}).get("input_provenance") or {}
         if not provenance or any(item.get("role") not in ("holdout", "confirmation") for item in provenance.values()):
             return None
     except (ValueError, AttributeError):
@@ -218,12 +323,18 @@ def shown(state, run_id):
         found = grade(state, run_id)
         noted = standing.notes(state, run_id).get("standing")
         if noted is None:
+            from . import revisions
+            change = revisions.support(state, run_id, required=bool(saved["input"].get("prerequisites")))
+            if change and change["status"] == "suspended":
+                return revisions.reserved(found, change)
             return found
         # What the numbers once showed is left out: a reader would quote it, and nothing may rely on it now.
         return {**{key: value for key, value in found.items() if key != "answer"}, "grade": "exploratory", "grade_when_in_good_standing": found["grade"], "reasons": [noted["note"], *found["reasons"]],
                 "statement": f"This result counts as exploratory now. {noted['note']}"}
     except ValueError as problem:
-        return {"grade": "exploratory", "reasons": [str(problem)], "statement": f"This result is exploratory, because its grade cannot be shown. {problem}"}
+        check = exposure.history_check((saved["output"] or {}).get("exposure"), getattr(problem, "code", "unknown"))
+        return {"grade": "exploratory", "history_check": check, "reasons": [str(problem)],
+                "statement": f"This result is exploratory, because its grade cannot be shown. {problem}"}
 
 
 def require_confirmed(state, run_id, *, again=False, tries=None):
@@ -242,7 +353,7 @@ def require_confirmed(state, run_id, *, again=False, tries=None):
         tries = tries or attempts.known(state, run_id)["tries"]
         found = grade(state, run_id, blockers=_against(db, run), again=again, counted={"counted": True, "tries": tries, "statement": "Counted by the register of attempts."})
         faults = [] if again else _row_faults(db, run)
-        if found["grade"] != "confirmed":
+        if found["grade"] != "confirmed" or found["history_check"]["status"] != "verified":
             raise coded("not_confirmed", " ".join(["Only a confirmed result can be recorded as validated.", found["statement"], *faults]))
         if faults:
             raise coded("not_confirmed", f"This result cannot be recorded as validated. {' '.join(faults)}")
@@ -319,6 +430,7 @@ def qualify(state, run_id, evidence_sha256):
             if looked["holdout_freshness"] != "fresh":
                 raise coded("holdout_used", ("Previously seen events remain exploratory. " if looked["holdout_freshness"] == "repeated" else
                                              "Events that cannot be shown to be new remain exploratory. ") + looked["note"])
+            outcomes._original(db, run, independent=True)
         else:
             # An earlier promotion keeps the rule it was made under: session and event_id, in this journal.
             identities = _identities(db, run)
@@ -326,7 +438,7 @@ def qualify(state, run_id, evidence_sha256):
                                      "(SELECT rowid FROM runs WHERE id=?)", (run_id,)):
                 if identities & _identities(db, db.get(row["id"])):
                     raise coded("holdout_used", "Previously inspected events remain exploratory.")
-        if not meets(result["n"], result["mean_excess_change"], criteria, brief.get("round_trip_cost"), brief["analysis_method"].get("module")):
+        if not study_meets(brief, run):
             raise coded("criteria_not_met", "Observed results do not meet the approved criteria and any stated cost.")
     except (KeyError, TypeError, AttributeError, ArithmeticError) as exc:
         raise coded("evidence_incomplete", "Incomplete validation evidence.") from exc

@@ -1,10 +1,20 @@
 # Jarvis research plugin
 
-Use the same financial research tools in ChatGPT, Claude and Cursor. Jarvis 0.8.1 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in equity-event and index-options topics, ten workflow guides, 72 MCP tools and synthetic examples.
+Use the same financial research tools in ChatGPT, Claude and Cursor. Jarvis 0.8.5 can recover your agenda, recall a saved outcome, search before framing, review the day's research, draft a brief, run an approved study and show the recorded evidence as a chart view with a text and numerical fallback. Rendering inside ChatGPT, Claude and Cursor is not yet verified; the fallback is what the tool result guarantees. The plugin includes built-in equity-event and index-options topics, ten workflow guides, 72 MCP tools and synthetic examples.
 
-## Jarvis 0.8.1
+## Jarvis 0.8.5
 
-A study now needs [two decisions from you](docs/study-path.md): approve the design, then open the holdout. Between them your assistant calculates, corrects itself, attaches the record of what was tried, and has the study calculated again by somebody who does not know the result. A fresh reviewer can look for its faults, and the screen for your second decision says whether one did. It also names every open warning, and the holdout opens only if you accept each of them. Fixed checks keep the holdout closed while they find something missing, and say how to repair it.
+This release candidate rechecks earlier attempts and access before using new evidence. It also checks that a saved portfolio estimate agrees with its supporting records. If Jarvis withholds an amount, preserve the original journal and reconcile the missing evidence. See the [study guide](docs/study-path.md) for modeled charges and the limits of these checks.
+
+New studies can name exact costs, the variants tried and whether the best was kept. The review shows the selected sample and the resulting trial count. A conclusion can name the studies it depends on. When a supporting result changes, Jarvis checks those links again before presenting the conclusion. See [how to plan and revisit a study](docs/revisions.md).
+
+Before sharing records, [read the history guide](docs/history.md). Preserve each shared register, its `.checkpoint` and its `.latest` file. Use verified copies for migration and keep the originals. The optional independent history can detect a restore of both the register and journals when its latest commit marker stays current.
+
+You can keep [calculation methods of your own](docs/private-methods.md) in a folder outside the plugin and still install every new version unchanged. Jarvis runs only the code that you reviewed. In ChatGPT the [settings of your computer](docs/chatgpt.md#the-same-records-as-in-claude) now reach Jarvis, which they did not before.
+
+Since 0.8.2 a study says [what its result is about](docs/study-path.md#the-evidence-plan) and which version of its data it uses. A study that cannot show what it claims, such as a profit from a mere ranking, is refused before you see it. What changes no decision is shown as information, so fewer findings ask you to accept something.
+
+Since 0.8.1 a study needs [two decisions from you](docs/study-path.md): approve the design, then open the holdout. Between them your assistant calculates, corrects itself, attaches the record of what was tried, and has the study calculated again by somebody who does not know the result. A fresh reviewer can look for its faults, and the screen for your second decision says whether one did. It also names every open warning, and the holdout opens only if you accept each of them. Fixed checks keep the holdout closed while they find something missing, and say how to repair it.
 
 **Jarvis cannot check who decides.** Without a [signed policy](docs/authority.md) it writes down the name it is given, for the approval and for the opening. An assistant that does not ask you can give both decisions itself. The guides tell it never to do that, but nothing enforces it. A [second account](docs/custody.md) that keeps the later rows and releases them only after a signature is the way to make the second decision yours.
 
@@ -136,7 +146,7 @@ Move `factories/.env` to `.env` at the repository root. `run.py` reads that file
 
 ## Data and model configuration
 
-Recipes, profiles, examples, and the standalone `run.py` commands live in this repository. Developer commands are in [Develop Jarvis](docs/development.md). The chat server starts with a fresh journal in `~/.jarvis-plugin/journal.sqlite3`. To choose another directory, set `JARVIS_STATE_DIR` to the same absolute path for the MCP server and the approval CLI. All clients pointed at that directory share its research records.
+Recipes, profiles, examples, and the standalone `run.py` commands live in this repository. For developer commands, see `docs/development.md` in the source checkout. The chat server starts with a fresh journal in `~/.jarvis-plugin/journal.sqlite3`. To choose another directory, set `JARVIS_STATE_DIR` to the same absolute path for the MCP server and the approval CLI. All clients pointed at that directory share its research records.
 
 ChatGPT, Claude and Cursor can each run their own installed copy against one state directory. A topic, profile, brief or approval saved from one client can be continued in another, whether the copy came from a Git checkout or the Claude Desktop bundle. Keep the copies on the same Jarvis version, since a profile is bound to the analysis method code that was installed when it was saved.
 
@@ -183,13 +193,13 @@ Each study result has an `exposure` field. It says whether the holdout is `fresh
 
 Looks are kept in `exposure.sqlite3` in the state directory, which covers that journal only. Another journal could have used the same holdout before, so without a shared register no result can be `validated`, and data for a [confirmation](docs/study-path.md#confirming-with-new-data) is not opened at all. Setting it after a holdout was opened does not help that holdout.
 
-When you start to use a shared register, run `python -B run.py --state FOLDER add-looks` once for each records folder you already have, with `JARVIS_EXPOSURE_FILE` set. Until then the others cannot know what was looked at there. A folder also adds its earlier looks itself with its next study. The register has to lie outside every records folder. Inside one it counts as that folder's own.
+When you start to use a shared register, run `python -B run.py --state FOLDER add-looks` once for each records folder you already have, with `JARVIS_EXPOSURE_FILE` set. Until then the others cannot know what was looked at there. A folder also adds its earlier looks itself with its next study. Do the same for a folder with studies or research jobs of an earlier version: it adds what that version did not record about trades and daily profits, and changes no old entry. Until then a new study with a ledger or daily marks in another folder stays `unknown`, and the message says how many older studies are the cause. The register has to lie outside every records folder. Inside one it counts as that folder's own.
 
-To compare across journals and workspaces, set `JARVIS_EXPOSURE_FILE` to one absolute file path in every process. Its folder must exist. If the register cannot be opened, no holdout is released. The holdout file itself stays readable for other programs of your account. [A second Windows account](docs/custody.md) closes that gap. The file holds digests, not names, dates or values, but keep it private: someone who has it can test guesses. Keep it with your backups, because deleting it forgets the looks of other journals.
+To compare across journals and workspaces, set `JARVIS_EXPOSURE_FILE` to one absolute file path in every process. Its folder must exist. If the register cannot be opened or written, no study runs and no holdout is released. The message says what to repair, and the same study can run after that. Earlier studies stay readable. The holdout file itself stays readable for other programs of your account. [A second Windows account](docs/custody.md) closes that gap. The file holds digests, not names, dates or values, but keep it private: someone who has it can test guesses. Keep it with your backups, because deleting it forgets the looks of other journals.
 
 ## Research benchmark
 
-The independent **Jarvis-benchmark** repository compares plugin revisions against fixed cases, scores saved-study retrieval and replays ten synthetic mornings. Plugin installation, research, and plugin tests work without it. [Release checks and setup](docs/release.md) explain the required versions, checkout layout and evidence.
+The independent **Jarvis-benchmark** repository compares plugin revisions against fixed cases, scores saved-study retrieval and replays ten synthetic mornings. Plugin installation, research, and plugin tests work without it. The source checkout lists required versions, checkout layout and evidence in `docs/release.md`.
 
 ### A week with Jarvis (offline preview)
 

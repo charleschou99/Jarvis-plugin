@@ -274,6 +274,20 @@ class Later(Gate):
         self.later()
         self.not_used("holdout_missed")
 
+    def test_a_holdout_whose_result_was_changed(self):
+        """It says 9.9 now. What it said before is not known, so later data cannot confirm the design."""
+        self.later()
+        self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?", (self.at.holdout,))
+        found = self.not_used("history_incomplete")
+        self.assertIn("cannot be verified", found["blockers"][0]["statement"])
+        self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '-9.9') WHERE id=?", (self.at.holdout,))
+        self.not_used("history_incomplete")  # A bad number that was written later is no miss either.
+        db = Journal.reader(self.state)
+        source = outcomes._sources(db, db.get(self.at.holdout))[1]
+        db.db.close()
+        self.journal("UPDATE outcome_receipts SET source_sha256=? WHERE run_id=?", (source, self.at.holdout))
+        self.not_used("history_incomplete")  # Its receipt was changed with it. The index entry still holds the other result.
+
     def setUp_with(self, change):
         super().setUp()
         base, rows, later = readiness_support.study_of("event")
@@ -314,18 +328,65 @@ class Later(Gate):
         self.assertEqual(readiness.confirmation(self.state, self.at.order, self.later(moved, "moved"))["ready"], False)
 
     def test_events_that_another_folder_used(self):
+        self.shared_confirmation(disjoint=True)
+
+    def test_separately_opened_copies_of_the_original_holdout_cannot_confirm_either_design(self):
+        self.shared_confirmation(disjoint=False)
+
+    def shared_confirmation(self, *, disjoint):
         self.later()
-        mine, order = self.state, self.at.order
+        mine, original = self.state, self.at
         self.state = self.root / "another"
-        with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(self.root / "their-own.sqlite3")}):
-            self.opened()
+        # Isolate reuse of the later observations from a conflict on the
+        # original holdout. Both designs will request the exact same later rows.
+        if disjoint:
+            generate = readiness_support.checks_support.events
+            with patch.object(readiness_support.checks_support, "events", lambda _, **kw: generate(17, **kw)):
+                _, data, _ = study_of("event")
+            data = [dict(r, instrument="other-" + r["instrument"], event_id="other-" + r["event_id"]) for r in data]
+        # Simulate the historical client in this scenario. A current journal refuses
+        # an implicit change of register even before checking for the overlap.
+        with (patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(self.root / "their-own.sqlite3")}),
+              patch("kit.history.bind"), patch("kit.outcomes.witness")):
+            if disjoint:
+                self.opened(rows=data, name="other")
+            else:
+                self.opened()
         self.later()
-        # Looks of another folder are a gap in the history there, so that folder is told not to use the data. An older Jarvis did not ask.
-        self.assertEqual([item["code"] for item in readiness.confirmation(self.state, self.at.order, "later")["blockers"]], ["history_incomplete"])
+        # A folder from a different shared register must first declare its own looks.
+        from kit import exposure, history
+        imported = exposure.add_earlier(self.state)
+        self.assertTrue(imported["complete"])
+        self.assertFalse(imported["shared_history_complete"])
+        # A missing shared register leaves freshness unresolved even when
+        # every study from this folder was readable.
+        gaps = () if disjoint else ("history_incomplete",)
+        interim = self.not_used(*gaps, "history_incomplete", "holdout_used")
+        self.assertTrue(any(b["evidence"].get("study") == self.at.holdout for b in interim["blockers"]))
         with patch.object(attempts, "known", return_value={"counted": True}):
-            self.confirm()
-        self.state, self.at.order = mine, order
-        self.not_used("history_incomplete", "holdout_used")
+            interim = readiness.confirmation(self.state, self.at.order, "later")
+            self.assertFalse(interim["ready"])
+            self.assertIn("original shared register", str(interim["blockers"]))
+        active, witness = self.root / "shared.sqlite3", self.root / "authority.db"
+        self.assertTrue(history.create(active, witness)["incomplete_shared_history"])
+        restored = history.merge(active, witness, self.root / "their-own.sqlite3")
+        self.assertFalse(restored["incomplete_shared_history"])
+        for state in (mine, self.state):
+            history.join(active, witness, state)
+        os.environ[history.ENV] = str(witness)
+        if not disjoint:
+            for self.state, self.at in ((self.state, self.at), (mine, original)):
+                blocked = self.not_used("history_incomplete", "history_incomplete")
+                reasons = [b["evidence"] for b in blocked["blockers"]]
+                self.assertEqual([b["study"] for b in reasons if "study" in b], [self.at.holdout])
+                self.assertTrue(any(b.get("gaps") for b in reasons))
+            return
+        self.assertTrue(readiness.confirmation(self.state, self.at.order, "later")["ready"])
+        self.confirm()
+        self.state, self.at = mine, original
+        blocked = readiness.confirmation(self.state, self.at.order, "later")
+        self.assertIn("repeat look", str(blocked["blockers"]))
+        self.not_used("holdout_used")
 
     def test_without_a_shared_register(self):
         self.later()
@@ -549,9 +610,15 @@ class NotYet(Gate):
 
 
     def test_a_design_from_before_the_rules_is_confirmed_by_nothing(self):
-        self.opened()
+        approve = self.approved
+        def historical(*args, **kwargs):
+            result = approve(*args, **kwargs)
+            before_09(self.state, result["run_id"])
+            return result
+        # Set the historical rules before the work order and its study receipts exist.
+        with patch.object(self, "approved", historical):
+            self.opened()
         self.later()
-        before_09(self.state, self.at.approval)
         self.assertEqual(self.reasons(), ["earlier_rules"])
 
 
@@ -600,8 +667,7 @@ class Carried(Gate):
         self.assertEqual(self.check()["approved_at"], self.at.approved_at)
         self.assertEqual(self.journal("SELECT json_extract(record, '$.approved_at') FROM attempts WHERE id=?", (self.at.training,)), [(self.at.approved_at,)])
 
-    def test_corrected_code_for_the_same_design_needs_no_new_plan_and_is_no_other_design(self):
-        """The first code was tried and corrected. The person decides twice in all: about the design and about the holdout."""
+    def _two_training_runs(self):
         self.installed()
         self.at.order = self.op("order", parent=self.first)["run_id"]
         self.register("one", self.at.rows, asset_class="equities")
@@ -611,7 +677,29 @@ class Carried(Gate):
         self.at.training = self.op("study", parent=self.at.order, dataset_id="one")["run_id"]
         self.assertNotEqual(first, self.at.training)
         design = self.at.draft["output"]["brief_sha256"]
-        self.told(entries=[*LOG, {"at": "2026-12-01T09:00:00Z", "what": "Ran the study with the first code", "rows_through": CUTOFFS["event"], "result_seen": True, "design": design}])
+        return {"at": "2026-12-01T09:00:00Z", "what": "Ran the study with the first code", "rows_through": CUTOFFS["event"], "result_seen": True, "design": design}
+
+    def test_a_matching_hash_cannot_erase_a_report_on_the_carried_design(self):
+        report = self._two_training_runs()
+        self.told(entries=[*LOG, report])
+        agree(self.state, self.at.training)
+        found = self.check()
+        self.assertFalse(found["ready"])
+        self.assertEqual(self.codes(found), ["unreported_attempts"])
+        self.assertEqual((found["attempts"]["attempts"], found["attempts"]["on_record"], found["power"]["tries"]), (2, 1, 2))
+        self.assertEqual(self.journal("SELECT count(*) FROM dataset_freezes"), [(0,)])
+
+    def test_corrected_code_for_the_same_design_needs_no_new_plan_and_is_no_other_design(self):
+        """The first code was tried and corrected. The person decides twice in all: about the design and about the holdout."""
+        report = self._two_training_runs()
+        design = report["design"]
+        # Preserve the original external report as a separate negative control.
+        # A real corrected-code run is already on record. It needs no invented outside step.
+        ctx = {"plan": self.at.draft["output"]["brief"]["evidence_plan"], "log": [report],
+               "designs": {"approved": design, "run": design, "approved_at": APPROVED["event"]}}
+        finding, = list(checks._unreported_attempts(None, None, None, ctx))
+        self.assertEqual((finding["code"], finding["severity"], finding["evidence"]["shown"]["log"]), ("unreported_attempts", checks.BLOCKER, 1))
+        self.told(entries=LOG)
         agree(self.state, self.at.training)
         found = self.check()
         self.assertEqual((found["ready"], self.codes(found), self.codes(found, "warnings")), (True, [], []), json.dumps([found["blockers"], found["warnings"]], indent=1))

@@ -66,7 +66,7 @@ A study job has no Qlib step and needs neither `JARVIS_RESEARCH_DATA` nor `JARVI
 
 ## The answer
 
-Every answer has all of these fields. Examples made by the real service are in [research-contract](research-contract).
+Every answer has all of these fields. The source checkout includes examples made by the real service in `docs/research-contract`.
 
 | Field | Content |
 | --- | --- |
@@ -120,6 +120,7 @@ A connection without research data cannot tell whether a job is outdated and sho
 | `worker_owns_job` | Only the worker proposes in a background job. |
 | `inputs_changed` | The research data or its calculation changed. Start a new job. |
 | `too_many_jobs`, `busy` | Not now. |
+| `restart_needed` | The files of Jarvis changed after this program started. Close the client or the worker completely and open it again. |
 | `engine_unavailable`, `record_damaged`, `identity_invalid`, `storage_unavailable` | The person has to look at the host. |
 | `policy_required` | An access policy governs the records, and this program was started without it. Do not try again. The person has to look at the host. See [the mark](authority.md#the-mark-in-the-state-folder). |
 

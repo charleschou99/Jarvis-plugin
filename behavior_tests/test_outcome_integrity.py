@@ -406,7 +406,21 @@ class EvidenceTamperTests(unittest.TestCase):
         self.restore()
         self._rewrite_training(rows, partitions=True, drop_seals=True)
         outcomes.rebuild(self.state)
-        forged = self._one(self.train_id)
+        protected = self._one(self.train_id)
+        self.assertNotEqual(protected["evidence_status"], "verified")
+        self.assertIsNone(protected["result"])
+        # Reconstruct the original limit: a pre-witness journal with no external original.
+        # Removing only the local copy must still leave the independent receipt effective.
+        db = sqlite3.connect(self.journal)
+        try:
+            db.execute("DELETE FROM study_proofs WHERE run_id=?", (self.train_id,))
+            db.commit()
+        finally:
+            db.close()
+        self.assertNotEqual(self._one(self.train_id)["evidence_status"], "verified")
+        with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(self.state / "no-independent-history.sqlite3")}):
+            forged = self._one(self.train_id)
+        self.assertEqual(forged["registration"]["status"], "unregistered")
         self.assertEqual(forged["evidence_status"], "verified")
         self.assertEqual(forged["result"]["mean_excess_change"], forged_mean)
 

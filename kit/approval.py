@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from kit import research
+from kit import plan, research
 from kit.store import coded, digest
 
 
@@ -41,6 +41,12 @@ def review_request(draft_id, draft):
 
 
 def record(request, expected, reviewer, profile=None):
+    decision = _decision(request, expected, reviewer, profile)
+    plan.require_consistent(decision["brief"])
+    return decision
+
+
+def _decision(request, expected, reviewer, profile=None):
     checked = review_request(request["draft_id"], request)
     if not isinstance(reviewer, str) or not 1 <= len(reviewer.strip()) <= 100:
         raise coded("person_missing", "Enter a reviewer name of 1 to 100 characters.")
@@ -56,7 +62,8 @@ def before_09(stored):
 def validate(request, stored):
     if not isinstance(stored, dict):
         raise coded("not_approved", "An approval record is required.")
-    expected = record(request, stored.get("brief_sha256"), stored.get("reviewer"))
+    # Verify the original decision without applying a new approval rule retroactively.
+    expected = _decision(request, stored.get("brief_sha256"), stored.get("reviewer"))
     if "evidence_rules" not in stored:  # From before 0.8.1.
         expected = {key: value for key, value in expected.items() if key not in ("evidence_rules", "design_sha256")}
     elif "carried" in stored:

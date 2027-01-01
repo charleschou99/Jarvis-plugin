@@ -1,8 +1,8 @@
 {
   "contract": "jarvis.memory/1",
   "build": {
-    "version": "0.8.1",
-    "source_sha256": "351dda73680b65ab797596dc1a506769b572eeebfc888c0539022440e17c4455"
+    "version": "0.8.5",
+    "source_sha256": "204e16546fbbbf5eb0641f92f70714991e603e8ebdab489bb904beeb270eeae9"
   },
   "binding": {
     "owner": "ana",
@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "idea:80d852ea7e125f04ae61d7399372e6be",
+        "id": "idea:b28d870f2740561f8b21aa0fe2db42f6",
         "kind": "idea",
         "label": "How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Hypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nUniverse: Orion Index options with point-in-time membership\nMeasure: one-month ATM implied volatility\nTopic US index options, revision 1.",
-        "at": "2026-12-25T03:06:15.073751+00:00",
+        "at": "2026-12-28T12:01:48.480373+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -33,7 +33,7 @@
         "source": {
           "tool": "jarvis_get_profile",
           "arguments": {
-            "profile_id": "80d852ea7e125f04ae61d7399372e6be"
+            "profile_id": "b28d870f2740561f8b21aa0fe2db42f6"
           }
         },
         "by": {
@@ -47,11 +47,11 @@
         "blind_check": null
       },
       {
-        "id": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+        "id": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
         "kind": "experiment",
         "label": "(($close/Ref($close,5))-1)",
         "text": "Buyers arrive late. Wrong if the mean is not above 0.\nIt has a result.",
-        "at": "2026-12-25T03:06:15+00:00",
+        "at": "2026-12-28T12:01:49+00:00",
         "market": [
           "crypto"
         ],
@@ -89,7 +89,7 @@
         "source": {
           "tool": "jarvis_research_status",
           "arguments": {
-            "job_id": "df3f7548a1f54dd6bd7b790bf74c9391"
+            "job_id": "1063de59c78f4bddb30ff2f3f55d363f"
           }
         },
         "by": {
@@ -105,12 +105,12 @@
     ],
     "edges": [
       {
-        "id": "memory:4cfcd1d411b7ea94957581a22f594954",
-        "start": "idea:80d852ea7e125f04ae61d7399372e6be",
-        "end": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+        "id": "memory:c52703864baf21373005db03413c9e7e",
+        "start": "idea:b28d870f2740561f8b21aa0fe2db42f6",
+        "end": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
         "relation": "may_explain",
         "basis": "person",
-        "at": "2026-12-25T03:06:15.921891+00:00",
+        "at": "2026-12-28T12:01:49.507965+00:00",
         "state": "active",
         "source": {
           "tool": "jarvis_list_memory",
@@ -131,16 +131,16 @@
   },
   "chains": null,
   "item": {
-    "id": "memory:4cfcd1d411b7ea94957581a22f594954",
+    "id": "memory:c52703864baf21373005db03413c9e7e",
     "type": "edge",
     "node": null,
     "edge": {
-      "id": "memory:4cfcd1d411b7ea94957581a22f594954",
-      "start": "idea:80d852ea7e125f04ae61d7399372e6be",
-      "end": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+      "id": "memory:c52703864baf21373005db03413c9e7e",
+      "start": "idea:b28d870f2740561f8b21aa0fe2db42f6",
+      "end": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
       "relation": "may_explain",
       "basis": "person",
-      "at": "2026-12-25T03:06:15.921891+00:00",
+      "at": "2026-12-28T12:01:49.507965+00:00",
       "state": "active",
       "source": {
         "tool": "jarvis_list_memory",
@@ -164,28 +164,28 @@
       "why_not": "A note or link of a person or a model is an opinion. It is never evidence.",
       "ends": [
         {
-          "id": "idea:80d852ea7e125f04ae61d7399372e6be",
+          "id": "idea:b28d870f2740561f8b21aa0fe2db42f6",
           "state": "current"
         },
         {
-          "id": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+          "id": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
           "state": "current"
         }
       ]
     },
     "neighbours": [],
     "memory": {
-      "item_id": "memory:4cfcd1d411b7ea94957581a22f594954",
+      "item_id": "memory:c52703864baf21373005db03413c9e7e",
       "kind": "link",
       "key": "",
       "value": "Both could be late buyers.",
       "relation": "may_explain",
-      "start": "idea:80d852ea7e125f04ae61d7399372e6be",
-      "end": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+      "start": "idea:b28d870f2740561f8b21aa0fe2db42f6",
+      "end": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
       "status": "active",
       "said_by": "person",
-      "created_at": "2026-12-25T03:06:15.921891+00:00",
-      "updated_at": "2026-12-25T03:06:15.921891+00:00",
+      "created_at": "2026-12-28T12:01:49.507965+00:00",
+      "updated_at": "2026-12-28T12:01:49.507965+00:00",
       "about": [],
       "confirmed_by_person": false,
       "confirmed_at_host": false,
@@ -195,7 +195,7 @@
       },
       "source": null,
       "earlier": 0,
-      "version": "57daf3d6620fed0dd9cbe82528578ac7b743207591af6b8909af82fc36ffc219",
+      "version": "1be71f69bbc97f55efec62d41828f55b95feffd25f26eda165865d6d187f6a61",
       "earlier_texts": []
     }
   },

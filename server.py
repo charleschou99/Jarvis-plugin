@@ -3,6 +3,15 @@
 # dependencies = ["mcp==2.3.0", "python-dotenv==1.2.4"]
 # ///
 """Jarvis research tools over MCP stdio. Run with uv run --script server.py."""
+import os
+import sys
+
+if __name__ == "__main__":
+    # Never load a compiled copy left by another build. Establish the measured loader first.
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
+# Importing kit first establishes the measured loader before the standard library.
+from kit import extension
+
 import argparse
 import asyncio
 from contextlib import closing, contextmanager, suppress
@@ -14,16 +23,14 @@ from http.client import HTTPConnection, HTTPException
 from inspect import cleandoc, signature
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import re
 import sqlite3
-import sys
 from typing import Annotated, Any, Literal, get_args
 import webbrowser
 
-from kit import extension
 extension.apply()  # First, because the modules below may read a setting when they are imported.
+from kit import runtime
 
 from mcp.server import MCPServer as PlainServer
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
@@ -38,7 +45,7 @@ from kit.authority import LOCAL
 from lab import service as jobs
 from kit.cli_output import write_json_result
 from kit.datasets import DEMO_CUTOFF
-from kit import approval, attempts, blind, calculations, configuration, engine, gate, identity, interpretations, monitoring, objections, outcomes, plan, profiles, protocol, readiness, register, research, scope as finance, specification, standing, store, views
+from kit import approval, attempts, blind, calculations, configuration, engine, gate, identity, interpretations, methods, monitoring, objections, outcomes, plan, profiles, protocol, readiness, register, research, scope as finance, specification, standing, store, views
 from review_queue import ReviewConflict, ReviewQueue
 
 
@@ -346,7 +353,7 @@ class MCPServer(PlainServer):
         return lambda function: register(gated("prompt:" + function.__name__, function)) if TOOLSET == "full" else function
 
 
-mcp = MCPServer("Jarvis", version="0.8.1", instructions=RESEARCH_INSTRUCTIONS if TOOLSET == "research" else (
+mcp = MCPServer("Jarvis", version="0.8.5", instructions=RESEARCH_INSTRUCTIONS if TOOLSET == "research" else (
     "Use Jarvis for financial market research. New work outside finance is refused; earlier records stay readable. For a morning agenda, memory or a follow-up, "
     "read jarvis-daily first. Preserve jarvis_daily order. Resolve numbered ideas with "
     "jarvis_investigate before requesting a new briefing. Memory never grants permission. "
@@ -363,7 +370,7 @@ mcp = MCPServer("Jarvis", version="0.8.1", instructions=RESEARCH_INSTRUCTIONS if
     "Never silently drop a new idea. "
     "For numbered items resolve the saved position first. Use jarvis_list_topics for new research and name a topic. "
     "To create a research topic, follow the jarvis-create-topic guide and declare its market. "
-    "Fill in universe and market from the conversation. If it does not say which securities, ask. Never invent them. "
+    "Use the registered observation dataset for what trades. Fill in universe and market from the conversation. If neither identifies the securities, ask. Never invent them. "
     "If Jarvis refuses work as outside its finance-only scope, show the reason. Never relabel the work to pass. "
     "Each research idea has its own versioned profile. Follow jarvis-create-profile to set it up. "
     "Use analysis method for the way an idea is tested and its results calculated. "
@@ -434,7 +441,8 @@ class ResearchRequest(BaseModel):
     evidence_plan: dict[str, Any] | None = Field(default=None, description=(
         "What the study can show, stated before its first result. Without it the study can be approved and trained, and its holdout stays shut. "
         "State every field, and take facts that only the researcher knows from them. Never raise the expected effect to get a better chance. "
-        + ". ".join(f"{name}: {form}" for name, (_, form) in plan.FIELDS.items()) + "."))
+        + ". ".join(f"{name}: {form}" for name, (_, form) in {**plan.FIELDS, **plan.OPTIONAL}.items())
+        + ". State result_type and data_version in every new plan. Copy the observation registration, known costs and selection from the records. Do not guess."))
     pnl_currency: str = ""
     benchmark_description: str = ""
     analysis_method: dict[str, Any] | None = Field(default=None, description=(
@@ -531,9 +539,16 @@ def with_related(profile):
     return {**profile, "related_candidates": related} if related else profile
 
 
+def kernel(action, **options):
+    """One operation of the engine for a client of this process. Nothing is researched with other files than the process loaded."""
+    if action in engine.RUNS:
+        runtime.require_current()
+    return engine.operate(state_dir(), action, session=gate.current(), **options)
+
+
 def operation(action, **options):
     try:
-        result = engine.operate(state_dir(), action, session=gate.current(), **options)
+        result = kernel(action, **options)
     except (OSError, ValueError, KeyError, TypeError, csv.Error, sqlite3.Error) as exc:
         raise ToolError(store.told(exc)) from exc
     if result.get("status") == "failed" and action in engine.FACTORY:
@@ -987,16 +1002,22 @@ def jarvis_view_evidence(
 def jarvis_record_conclusion(operation_id: OperationId, run_id: RunId, evidence_sha256: BriefHash,
                              conclusion: Literal["inconclusive", "unsupported", "promising",
                                                  "validated", "superseded"],
-                             rationale: TopicText, revisit: TopicText) -> dict[str, Any]:
+                             rationale: TopicText, revisit: TopicText,
+                             depends_on: list[dict[str, str]] | None = None,
+                             replacement: dict[str, str] | None = None) -> dict[str, Any]:
     """Append the researcher's explicit interpretation of an exact verified study.
 
     Use the evidence hash from jarvis_get_run. Never infer validation from calculation
     success or record tentative discussion. Reuse the operation ID only for a retry.
     validated is refused for anything but a confirmed result: observations from after the approval that meet its criteria.
+    Link supporting studies with depends_on. Each link has run_id and evidence_sha256.
+    On an earlier training study, give replacement in the same form to record a corrected
+    version of that study. It must be the same order and observation window. This never
+    grants a new look, permission, or a higher grade.
     """
     return daily_result(interpretations.record, operation_id=operation_id, run_id=run_id,
                         evidence_sha256=evidence_sha256, conclusion=conclusion,
-                        rationale=rationale, revisit=revisit)
+                        rationale=rationale, revisit=revisit, depends_on=depends_on, replacement=replacement)
 
 
 @mcp.tool(annotations=WRITE)
@@ -1032,14 +1053,19 @@ def damaged(state):
 
 
 @mcp.tool(annotations=WRITE)
-def jarvis_daily(operation_id: OperationId) -> dict[str, Any]:
+def jarvis_daily(operation_id: OperationId, include_plan: bool = False) -> dict[str, Any]:
     """Save a morning agenda and changes since the previous briefing. Show items in order.
 
     Use a fresh operation ID per briefing, reusing it only for retries. A null previous_id
     means first briefing. Use jarvis_investigate directly for a numbered follow-up.
+    include_plan adds current research suggestions without approving or running any work.
     """
     try:
-        return labelled({**daily_result(service.daily, operation_id=operation_id), **earlier_notes()})
+        reply = {**daily_result(service.daily, operation_id=operation_id), **earlier_notes()}
+        if include_plan:
+            from kit import research_cycle
+            reply["research_plan"] = step("jarvis_daily", research_cycle.plan, state_dir())
+        return labelled(reply)
     except ToolError as exc:
         if type(exc.__cause__) is not sqlite3.DatabaseError or not (names := damaged(state_dir())):
             raise
@@ -1333,8 +1359,12 @@ def jarvis_memory_settings(operation_id: OperationId | None = None,
     The mode holds in every chat and client of this person until it is changed. Say so when you change it.
     temporary: nothing personal is read or saved. manual: only what they tell you to save. suggest: you may also propose items.
     automatic: small display preferences are saved at once. The highest allowed mode is set at the computer, not in a chat.
+
+    Without mode, running names the version, loaded code and private methods, to compare clients.
     """
-    return knowledge.settings(state_dir()) if mode is None else knowledge.set_mode(state_dir(), operation_id, mode)
+    if mode is not None:
+        return knowledge.set_mode(state_dir(), operation_id, mode)
+    return {**knowledge.settings(state_dir()), "running": runtime.running()}
 
 
 @mcp.resource(
@@ -1484,7 +1514,10 @@ def jarvis_get_example(desk: BuiltInTopic | None = None, *, topic: BuiltInTopic 
 
 @mcp.tool(annotations=READ)
 def jarvis_list_datasets() -> dict[str, Any]:
-    """List study dataset IDs, input roles, sources, versions and snapshot hashes."""
+    """List accessible dataset IDs, roles, sources, versions, hashes and any declared asset classes.
+
+    For registered observations copy dataset_id, sha256 and asset_class into evidence_plan.dataset for the brief.
+    """
     return operation("list-datasets")
 
 
@@ -1637,6 +1670,10 @@ REPAIRS = {
 # Where trying the same call again would not help: the code of the refusal, and the step that does.
 AFTER = {"specification_missing": "Add specification with jarvis_revise_profile, frame and approve that revision, and train again.",
          "method_changed": "Tell the person that the code of this study changed. A new draft with jarvis_frame_brief needs their approval and a new training run.",
+         "opening_missing": "Tell the person that this holdout stays shut and cannot be repaired. A new design with jarvis_frame_brief, on new data, is the way on.",
+         "costs_unreconciled": "Tell the person that the method charged costs that do not agree with the rows. It has to be corrected, reviewed and approved again. Do not repeat the run.",
+         "restart_needed": "Tell the person to close the client completely and to open it again. Then call the same tool again.",
+         "method_not_loaded": "Tell the person what is wrong with the private methods of this computer. Only they can put it right, with: python server.py private-methods",
          "evidence_not_verified": "Call jarvis_run_study again with the same order and partition training, and go on with that run.",
          "packet_stale": "Tell the person that the stored study was changed after the packet was handed out. Do not go on with it.",
          "already_opened": "Call jarvis_record_conclusion when the holdout was evaluated.",
@@ -1704,7 +1741,7 @@ def jarvis_check_study(training_run_id: RunId, confirmation_dataset_id: DatasetI
 
     Call it after the training run and again after every repair. While ready is false, repair each entry of blockers:
     statement says what is wrong, fix how to repair it, and tool which tool does it, if one does. Each open warning keeps
-    the holdout shut until the person accepts it. Never word a log, a cost or a plan so that a check stays silent.
+    the holdout shut until the person accepts it. notes need no answer. Never word a log, a cost or a plan so that a check stays silent.
     When ready is true, show the person screen word for word. Ask once whether they accept every open warning and want to
     open the holdout. It can be used once. Only after a clear yes call jarvis_freeze_training with the readiness_sha256 of
     this answer, their name and the codes that they accepted. Never accept a warning for them.
@@ -1722,7 +1759,7 @@ def jarvis_check_study(training_run_id: RunId, confirmation_dataset_id: DatasetI
     else:
         # The same one that next_action names first.
         tool = next((item.get("tool") for item in blocked if item["fix"] in found["next_action"]), None)
-    return {**found, "blockers": blocked, "warnings": repaired(found["warnings"]), **({"next_tool": tool} if tool else {})}
+    return {**found, "blockers": blocked, "warnings": repaired(found["warnings"]), "notes": repaired(found.get("notes", [])), **({"next_tool": tool} if tool else {})}
 
 
 def confirmation_question(run_id, dataset_id):
@@ -1744,10 +1781,13 @@ def jarvis_attach_log(training_run_id: RunId, entries: list[dict[str, Any]] | No
 
     entries: every step on this question or this data, in Jarvis and outside, failed ones too, each as {"at": time or date,
     "what": text, "rows_through": date of the last row whose values were read, or null if none, "result_seen": true if an
-    outcome was shown, "design": a short label, the same for the same design, or null}. One entry for each try, also for each variant of a grid.
-    texts: what the person was told about the study and about Jarvis, word for word. cost_basis: where the costs come from,
-    as the person said it, and whether each amount is paid at every buy and sell or covers a round trip. If you do not know, ask. If truly nothing came before, the person says so: nothing_to_add true with their name in person,
-    and no entries. Never say that for them. Entries only add up: a later call can complete one (same at and what) and removes none.
+    outcome was shown, "design": a short label, the same for the same design, or null}. Include variants_tried (a whole number)
+    and kept_best (true or false) together when known. Count every variant once, including discarded ones, even in one grid.
+    Give the exact texts shown to the person in texts. For a plan without numeric costs, give the original rate, unit, basis
+    and source in cost_basis. If truly nothing came before, the person says so with nothing_to_add true, their name in person
+    and no entries. Never say that for them. A later call can complete a step with the same at, what and design.
+    Give distinct stable step_id strings to separate steps that would otherwise be identical.
+    Reuse a step_id only for a retry or correction of the same step. No entry is removed.
     """
     return step("jarvis_attach_log", readiness.attach_log, state_dir(), training_run_id, entries, texts=texts, cost_basis=cost_basis, nothing_to_add=nothing_to_add, person=person)
 
@@ -1876,7 +1916,7 @@ def jarvis_freeze_training(training_run_id: RunId, readiness_sha256: BriefHash |
     nothing. If a custodian keeps the rows, the first call only writes the request for them. A study
     approved before Jarvis 0.8.1 needs none of these values. Next, call jarvis_run_study once with partition holdout.
     """
-    found = step("jarvis_freeze_training", engine.operate, state_dir(), "freeze-training", session=gate.current(), run=training_run_id, readiness_sha256=readiness_sha256, person=person, accepted_warnings=accepted_warnings)
+    found = step("jarvis_freeze_training", kernel, "freeze-training", run=training_run_id, readiness_sha256=readiness_sha256, person=person, accepted_warnings=accepted_warnings)
     return {**found, "next_action": "Call jarvis_run_study once with the same order and datasets and partition holdout."}
 
 
@@ -2003,12 +2043,15 @@ def main():
     approval.add_argument("--hash", required=True, help="brief_sha256 from the reviewed draft")
     approval.add_argument("--reviewer", default="Researcher")
     commands.add_parser("configuration", help="Show the fingerprint of the model and prompt configuration, and what is unknown")
+    private = commands.add_parser("private-methods", help="Show the private methods of this computer and the value that pins them. Runs none of their code and changes nothing")
+    private.add_argument("--folder", type=Path, help="Look at this folder instead of the one in JARVIS_PRIVATE_METHODS")
     from review_http import UI_PORT
 
     ui = commands.add_parser("review-ui", help="Open the local browser review app")
     ui.add_argument("--reviewer", default="Researcher")
     ui.add_argument("--port", type=int, default=UI_PORT)
     args = parser.parse_args()
+    runtime.load()
     if args.command:
         code = gate.command(state_dir(), "server:" + args.command, lambda: server_command(parser, args))
         if args.command != "review-ui" or code:
@@ -2054,6 +2097,8 @@ def server_command(parser, args):
             parser.exit(1, f"{error}\n")
     elif args.command == "configuration":
         write_json_result(configurations(), None)
+    elif args.command == "private-methods":
+        write_json_result(methods.status(args.folder), None)
 
 
 def review_command(args):

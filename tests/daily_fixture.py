@@ -1,14 +1,14 @@
 """Synthetic name-only method request for readiness and launcher tests."""
 
-_METHOD = "HSTECH constituent overnight gap fills"
-_REQUIREMENT = "Read synthetic constituent sessions and calculate prior-close fills and matched-control returns."
+_METHOD = "Meridian 30 dividend cut recovery"
+_REQUIREMENT = "Read synthetic dividend cuts and calculate recoveries and matched-control returns."
 _QUESTION = (
-    "How do synthetic HSTECH constituent overnight gaps fill, "
+    "How often do shares of the invented Meridian 30 index recover within ten sessions of a dividend cut, "
     "and how do hypothetical net returns compare with matched controls?"
 )
 _BENCHMARK = {
     "kind": "matched_control",
-    "name": "Earlier synthetic same-constituent non-gap return",
+    "name": "Earlier synthetic return of the same share without a cut",
     "column": "control_net_return",
 }
 
@@ -21,17 +21,17 @@ def _request(equity):
         "analysis_method": {"name": _METHOD},
         "benchmark": dict(_BENCHMARK),
         "implementation_requirements": [_REQUIREMENT],
-        "universe": "Synthetic point-in-time HSTECH constituents",
-        "window": "From the prior synthetic close through each follow-up horizon",
-        "metric": "synthetic constituent gap fill and matched-control net return",
-        "deliverable": "Fill counts and matched-control net returns, or the missing calculation",
+        "universe": "Synthetic listed equities, the point-in-time members of the invented Meridian 30 stock index",
+        "window": "From the synthetic close before the cut through each follow-up horizon",
+        "metric": "synthetic share price recovery and matched-control net return",
+        "deliverable": "Recovery counts and matched-control net returns, or the missing calculation",
         "hypothesis": (
-            "Synthetic constituent gaps of at least 0.5 percent are associated with prior-close "
-            "fills and with net returns versus earlier same-constituent non-gap controls."
+            "Synthetic dividend cuts of at least a fifth are followed by a recovery to the close before the cut "
+            "and by net returns above those of the same share without a cut."
         ),
         "test": (
-            "Compare synthetic opening-gap fills and hypothetical net returns with earlier matched "
-            "non-gap controls. A missing method is not a result."
+            "Compare synthetic recoveries and hypothetical net returns with earlier matched "
+            "controls without a cut. A missing method is not a result."
         ),
     }
 

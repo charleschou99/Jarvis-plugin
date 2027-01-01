@@ -10,7 +10,8 @@ from .store import clean
 
 
 def git(repo, *args, patch=None):
-    return subprocess.run(["git", "-C", str(repo), *args], input=patch, capture_output=True)
+    # A repository can name a program that Git starts for each look at its files. No review needs it.
+    return subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(repo), *args], input=patch, capture_output=True)
 
 
 class CheckoutDirectory(tempfile.TemporaryDirectory):
@@ -104,7 +105,8 @@ def collect_change(repo, files, check, inspect=None):
     return change
 
 
-def verify_change(repo, change):
+def verify_change(repo, change, settings=None):
+    """Run the check in a copy with only this change. ``settings`` gives the variables that the check needs there, from the folder of the copy."""
     gate.unavailable("boundary:run_check_command")
     with CheckoutDirectory(prefix="jarvis-engineering-") as tmp:
         checkout = Path(tmp) / "checkout"
@@ -119,7 +121,8 @@ def verify_change(repo, change):
             if result.returncode:
                 detail = result.stderr.decode("utf-8", errors="replace")[-2000:].strip()
                 raise ValueError(f"Engineering verification could not {args[0]} the isolated patch. {detail}")
-        checked = subprocess.run(change["check"], cwd=checkout, capture_output=True, encoding="utf-8",
+        env = None if settings is None else {**os.environ, **settings(checkout)}
+        checked = subprocess.run(change["check"], cwd=checkout, env=env, capture_output=True, encoding="utf-8",
                                  errors="replace", timeout=120)
         if checked.returncode:
             # The output can quote a file whose holdout is sealed. Show it to whoever ran the check and never save it.

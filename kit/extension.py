@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import re
 
-from . import identity, store
+from . import identity, methods, store
 
 PREFIX = "JARVIS_EXTENSION_"
 # Name in the manifest: (title that the person sees, variable, what it is). Titles and names repeat the manifest; a test compares them.
@@ -24,6 +24,9 @@ SETTINGS = {
     "datasets_file": ("List of datasets", "JARVIS_DATASETS_FILE", "file"),
     "import_dir": ("Folder for new data files", "JARVIS_IMPORT_DIR", "folder"),
     "shared_register": ("Shared register of looks", "JARVIS_EXPOSURE_FILE", "register"),
+    "history_checkpoint": ("Independent history checkpoint", "JARVIS_EXPOSURE_AUTHORITY", "file"),
+    "private_methods": ("Folder of your own methods", methods.FOLDER_ENV, "folder"),
+    "private_methods_sha256": ("Fingerprint of your own methods", methods.PIN_ENV, "digest"),
 }
 REGISTER = "jarvis-looks.sqlite3"  # In the chosen folder, because a file that does not exist yet cannot be chosen.
 _PLACEHOLDER = re.compile(r"\$\{user_config\.[^{}]*\}")
@@ -35,6 +38,8 @@ def _checked(name, kind, value):
         if not identity._NAME.fullmatch(value):
             raise ValueError("use up to 128 lowercase letters, digits and . _ @ + - and begin with a letter or digit.")
         return value
+    if name in ("private_methods", "private_methods_sha256"):
+        return value  # What is wrong here refuses these methods only, and kit/methods.py says why. The rest of Jarvis goes on.
     try:
         path = Path(value).expanduser()
         if not path.is_absolute():
@@ -61,6 +66,8 @@ def _checked(name, kind, value):
 def _same(kind, value, there):
     if kind == "name":
         return value == there
+    if kind == "digest":
+        return value.lower() == there.lower()
     try:
         there = Path(there).expanduser()
         if not there.is_absolute():
@@ -99,6 +106,15 @@ def apply():
         records = Path(found.get("JARVIS_STATE_DIR") or os.environ.get("JARVIS_STATE_DIR", "").strip() or "~/.jarvis-plugin").expanduser()
         if Path(found["JARVIS_EXPOSURE_FILE"]).resolve().is_relative_to(records.resolve()):
             problems.append(f"{SETTINGS['shared_register'][0]}: this is the folder of the records or lies in it, so no other folder would be compared. Choose one outside.")
+    if checkpoint := found.get("JARVIS_EXPOSURE_AUTHORITY"):
+        records = Path(found.get("JARVIS_STATE_DIR") or os.environ.get("JARVIS_STATE_DIR", "").strip() or "~/.jarvis-plugin").expanduser()
+        active = Path(found.get("JARVIS_EXPOSURE_FILE") or os.environ.get("JARVIS_EXPOSURE_FILE", "").strip())
+        try:
+            if (not active.is_absolute() or not active.is_file() or active.samefile(checkpoint)
+                    or Path(checkpoint).resolve().is_relative_to(records.resolve())):
+                problems.append("Independent history checkpoint: choose an existing enrolled register and its separate checkpoint outside the records folder.")
+        except (OSError, RuntimeError):
+            problems.append("Independent history checkpoint: reconnect the enrolled register and checkpoint.")
     if problems:
         raise SystemExit("Jarvis cannot start. Correct these settings of the Jarvis extension in Claude, then start it again.\n- " + "\n- ".join(problems))
     os.environ.update(found)

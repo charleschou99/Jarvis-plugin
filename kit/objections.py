@@ -13,13 +13,12 @@ approves, opens and grades nothing, and neither does a study without objections.
 
 Everything is appended to the journal events of the training run, like the independent calculation in kit/blind.py.
 """
-from decimal import Decimal
 import math
 import random
 from statistics import fmean
 import uuid
 
-from . import attempts, checks, gate, profiles, specification
+from . import attempts, checks, gate, methods, period_execution, profiles, specification
 from .authority import LOCAL
 from .profiles import analysis_method
 from .store import Journal, clean, coded, digest, encode, loads, now
@@ -97,11 +96,18 @@ def _settings(check):
     return kind, {name: check[name] for name in wanted}
 
 
-def run_check(order, rows, result, check):
+def run_check(order, rows, result, check, *, inputs=None):
     """Answer one check: {"kind", "settings", "outcome", "rule", "statement", "evidence"}. Pure, on training rows."""
     kind, settings = _settings(check)
     try:
+        # Availability uses timestamps alone. The other answers quote or
+        # compare outcomes and must respect the same receipt as the result.
+        status = None if kind == "availability" else period_execution.reader_status(order, rows, result, inputs=inputs)
+        if status is False:
+            raise _NoAnswer(period_execution.WITHHELD)
         upheld, statement, evidence = globals()[f"_{kind}"](order, rows, result, **settings)
+        if status:
+            statement = f"{statement} {period_execution.NOTICE}"
         outcome = UPHELD if upheld else REJECTED
     except (_NoAnswer, checks.NotEnough) as problem:
         outcome, statement, evidence = NOT_TESTABLE, str(problem), {}
@@ -112,9 +118,11 @@ def run_check(order, rows, result, check):
     return {"kind": kind, "settings": settings, "outcome": outcome, "rule": KINDS[kind][2], "statement": statement, "evidence": evidence}
 
 
-def _values(order, result):
+def _values(order, result, rows=None):
     """[(observation, value after costs)] in the unit of the study."""
-    return checks._signed_values(order, None, result)
+    if rows is not None and checks.study_type(order) == "portfolio":
+        return [(item["period"], 100 * item["net"]) for item in checks.portfolio_ledger(order, rows)]
+    return checks._signed_values(order, rows, result, exact=True)
 
 
 def _panel_of(order, rows, why):
@@ -142,32 +150,37 @@ def _multiply_costs(order, rows, result, factor):
     kind = checks.study_type(order)
     if kind == "prediction":
         raise _NoAnswer("A rank correlation has no costs, so there is nothing to multiply.")
-    net = checks.net_mean(order, result)
-    cost = checks._event_cost(order) if kind == "event" else checks._number(result["cost_mean"])
+    net, cost, left = checks.cost_stress(order, result, factor, rows=rows)
     if not cost:
         raise _NoAnswer("No cost is charged, so multiplying it changes nothing. A person has to say what a trade would cost.")
-    left = net - (factor - 1) * cost
-    return left <= 0, f"The mean after costs is {net:.4g}. With costs times {factor:g} it is {left:.4g}.", {"mean": net, "cost": cost, "mean_with_factor": left}
+    shown = checks.display_mean(order, net, net - left)
+    statement = f"The mean after costs is {shown}. With costs times {factor} it is {checks.display_mean(order, left)}."
+    return left <= 0, statement, {"mean": checks.evidence_number(net, operand=True),
+                                 "cost": checks.evidence_number(cost, operand=True),
+                                 "mean_with_factor": checks.evidence_number(left)}
 
 
-def _parts(order, rows, result):
+def _parts(order, rows, result, *, ledger=None):
     """{instrument: its share of the mean after costs}, in the unit of the study."""
     kind = checks.study_type(order)
     if kind == "event":
         where = checks.columns(order, rows)["instrument"]
         if where is None:
             raise _NoAnswer("No column names the instrument of an event.")
-        values, parts = dict(_values(order, result)), {}
+        values, parts = dict(_values(order, result, rows)), {}
         for row in specification.used_rows(order, rows):
             name = row[where].strip()
-            parts[name] = parts.get(name, 0.0) + values[row["event_id"].strip()] / len(values)
+            parts[name] = parts.get(name, 0) + values[row["event_id"].strip()] / len(values)
         return parts
-    groups, parts = checks.periods(order, rows), {}
+    parts = {}
     if kind == "portfolio":
-        for item in checks.book_returns(groups, checks.books(order, groups), kept=checks.keeps(order)):
+        if ledger is None:
+            ledger = checks.portfolio_ledger(order, rows)
+        for item in ledger:
             for name, value in item["by_instrument"].items():
-                parts[name] = parts.get(name, 0.0) + 100 * value / len(groups)
-        return parts
+                parts[name] = parts.get(name, 0) + value
+        return {name: 100 * value / len(ledger) for name, value in parts.items()}
+    groups = checks.periods(order, rows)
     for group in groups:
         scored = [(name, row["score"], row["outcome"]) for name, row in group["rows"].items() if row["score"] is not None]
         for (name, _, _), part in zip(scored, checks.rank_parts([item[1] for item in scored], [item[2] for item in scored]) or ()):
@@ -176,30 +189,40 @@ def _parts(order, rows, result):
 
 
 def _drop_instrument(order, rows, result):
-    parts, total = _parts(order, rows, result), checks.net_mean(order, result)
+    ledger = checks.portfolio_ledger(order, rows) if checks.study_type(order) == "portfolio" else None
+    parts = _parts(order, rows, result, ledger=ledger)
+    if ledger is not None:
+        total = checks.portfolio_mean(ledger, "net")
+    elif checks.deducts_no_cost(order):
+        # Group contributions and their total must use the same denominator
+        # and the same payments. The published mean may be rounded.
+        total = sum(parts.values())
+    else:
+        total = checks.net_mean(order, result)
     if len(parts) < 2:
         raise _NoAnswer("The study has one instrument, so nothing is left without it.")
     name = max(parts, key=lambda item: (parts[item], item))
     left = total - parts[name]
-    return left <= 0, f"The mean after costs is {total:.4g}. Without {name}, the instrument that adds most, it is {left:.4g}.", {"instrument": name, "mean": total, "mean_without": left, "instruments": len(parts)}
+    return left <= 0, f"The mean after costs is {float(total):.4g}. Without {name}, the instrument that adds most, it is {float(left):.4g}.", {"instrument": name, "mean": float(total), "mean_without": float(left), "instruments": len(parts)}
 
 
 def _drop_best_periods(order, rows, result, count):
-    values = _values(order, result)
+    values = _values(order, result, rows)
     most = max(1, len(values) // 20)
     if count > most:
         raise _NoAnswer(f"At most {most} of the {len(values)} observations can be dropped. Any result ends below zero if enough of its best observations are taken away.")
     if len(values) <= count:
         raise _NoAnswer("No observation is left.")
     ranked = sorted(values, key=lambda item: item[1], reverse=True)
-    left = fmean(value for _, value in ranked[count:])
-    return left <= 0, f"The mean after costs is {fmean(value for _, value in values):.4g}. Without the best {count} it is {left:.4g}.", {
-        "mean_without": left, "dropped": [{"observation": name, "value": value} for name, value in ranked[:count]]}
+    left = checks._series_mean([value for _, value in ranked[count:]])
+    total = checks._series_mean([value for _, value in values])
+    return left <= 0, f"The mean after costs is {float(total):.4g}. Without the best {count} it is {float(left):.4g}.", {
+        "mean_without": float(left), "dropped": [{"observation": name, "value": float(value)} for name, value in ranked[:count]]}
 
 
 def _in_time(order, rows, result):
     """The values after costs in time order. A panel reports them by the end of the period, an event under its ID."""
-    values = _values(order, result)
+    values = _values(order, result, rows)
     if checks.study_type(order) != "event":
         return [value for _, value in sorted(values)]
     where, found = checks.columns(order, rows), dict(values)
@@ -213,15 +236,20 @@ def _subperiods(order, rows, result, count):
     if len(values) < 5 * count:
         raise _NoAnswer(f"{len(values)} observations are too few for {count} parts. Each part needs at least 5.")
     edges = [len(values) * number // count for number in range(count + 1)]
-    means = [fmean(values[first:last]) for first, last in zip(edges, edges[1:])]
-    bad = sum(mean <= 0 for mean in means)
+    amounts = [checks._series_mean(values[first:last]) for first, last in zip(edges, edges[1:])]
+    bad = sum(mean <= 0 for mean in amounts)
+    means = [float(value) for value in amounts]
     return 2 * bad >= count, f"The mean after costs is zero or below in {bad} of {count} parts: {', '.join(f'{mean:.4g}' for mean in means)}.", {"means": means, "parts_at_or_below_zero": bad}
 
 
 def _shuffle_scores(order, rows, result, seed, count):
     draw = random.Random(seed)
     real, again = _event_shuffle(order, rows, draw) if checks.study_type(order) == "event" else _panel_shuffle(order, rows, draw)
-    reached = sum(again() >= real - 1e-12 for _ in range(count))
+    # Paired events have exact decimal contributions. A smaller draw is
+    # never a tie, even if its difference disappears at display precision.
+    threshold = real if checks.deducts_no_cost(order) else real - 1e-12
+    reached = sum(again() >= threshold for _ in range(count))
+    real = float(real)
     share = (reached + 1) / (count + 1)
     return share >= CHANCE, f"The result before costs is {real:.4g}. {reached} of {count} random results are as good, a share of {share:.1%} with the real one.", {
         "before_costs": real, "random_as_good": reached, "share": share}
@@ -285,22 +313,24 @@ def _event_shuffle(order, rows, draw):
     inside = [row for row, decision in zip(rows, specification.select(open_, rows)) if decision["included"]]
     traced = specification.trace(open_, inside, specification.select(open_, inside))["rows"]
     # In the order of the numbers, so that a seed gives the same draws whatever the order of the file.
-    values, chosen = [float(entry["excess"]) for entry in traced], [decision["included"] for decision in specification.select(spec, inside)]
+    number = checks._period_amount if checks.deducts_no_cost(order) else float
+    values, chosen = [number(entry["excess"]) for entry in traced], [decision["included"] for decision in specification.select(spec, inside)]
     if not 0 < sum(chosen) < len(chosen):
         raise _NoAnswer("The signal chooses every event or none, so dealing it out anew changes nothing.")
     size, known = sum(chosen), sorted(values)
-    return fmean(value for value, included in zip(values, chosen) if included), lambda: math.fsum(draw.sample(known, size)) / size
+    return checks._series_mean([value for value, included in zip(values, chosen) if included]), lambda: checks._series_mean(draw.sample(known, size))
 
 
 def _recompute(order, rows, result):
     kind, spec = checks.study_type(order), order["approved"].get("specification") or {}
+    number = checks._period_amount if kind == "event" else checks._number
     if kind == "event":
         if not checks.deducts_no_cost(order):
             raise _NoAnswer("There is no separate calculation for this method.")
         method, own = analysis_method(order), {}
         for row in specification.used_rows(order, rows):
-            change = checks._number(row[method["after"]]) - checks._number(row[method["before"]])
-            own[row["event_id"].strip()] = change - (0.0 if method["benchmark"]["kind"] == "zero" else checks._number(row[method["benchmark"]["column"]]))
+            change = number(row[method["after"]]) - number(row[method["before"]])
+            own[row["event_id"].strip()] = change - (0 if method["benchmark"]["kind"] == "zero" else number(row[method["benchmark"]["column"]]))
     else:
         groups = checks.periods(order, rows)
         if kind == "portfolio":
@@ -310,13 +340,14 @@ def _recompute(order, rows, result):
             for group in groups:
                 scored = [(row["score"], row["outcome"]) for row in group["rows"].values() if row["score"] is not None]
                 own[group["key"]] = math.fsum(checks.rank_parts(*zip(*scored)) or [math.nan])
-    recorded = {name: checks._number(value) for name, value in result["by_event"].items()}
+    recorded = {name: number(value) for name, value in result["by_event"].items()}
     allowed = spec.get("tolerance") or {}
-    each, whole = (max(SAME, float(Decimal(str(allowed.get(name, 0))))) for name in ("per_event", "total"))
+    each, whole = (max(number(SAME), number(allowed.get(name, 0))) for name in ("per_event", "total"))
     # "not <=" and never ">", so that a value that is no number counts as a difference.
     differ = sorted(name for name in own.keys() | recorded.keys() if name not in own or name not in recorded or not abs(own[name] - recorded[name]) <= each)
-    mean, stated = fmean(own.values()), checks._number(result["mean_excess_change"])
+    mean, stated = checks._series_mean(list(own.values())), number(result["mean_excess_change"])
     apart = not abs(mean - stated) <= whole or result.get("n") != len(own)
+    mean, stated = float(mean), float(stated)
     return bool(differ) or apart, (f"{len(differ)} of {len(own)} observations differ. The mean is {mean:.6g} here and {stated:.6g} in the result."), {
         "observations_that_differ": differ[:checks.SHOWN], "number": len(differ), "mean": mean, "recorded_mean": stated}
 
@@ -349,8 +380,7 @@ def _source(order):
     installed = profiles.implementation(method)
     if not installed or installed["implementation_sha256"] != method.get("implementation_sha256"):
         raise coded("method_changed", profiles.IMPLEMENTATION_CHANGED)
-    path = profiles.ROOT / "recipes" / f"{method['module']}.py"
-    return {"module": method["module"], "implementation_sha256": installed["implementation_sha256"], "source": path.read_bytes().replace(b"\r\n", b"\n").decode("utf-8")}
+    return {"module": method["module"], "implementation_sha256": installed["implementation_sha256"], "source": methods.source(method["module"], profiles.ROOT).decode("utf-8")}
 
 
 # Settings of the method that decide what is calculated. Names, descriptions and texts of the author stay out.
@@ -451,11 +481,11 @@ def checked(answer):
     return answer
 
 
-def answer_all(order, rows, result, objections):
+def answer_all(order, rows, result, objections, *, inputs=None):
     """Run the check of every objection. One without a check is not testable and waits for a person."""
     found = []
     for item in objections:
-        done = run_check(order, rows, result, item["check"]) if item["check"] is not None else {
+        done = run_check(order, rows, result, item["check"], inputs=inputs) if item["check"] is not None else {
             "kind": None, "settings": {}, "outcome": NOT_TESTABLE, "rule": None, "statement": "No check was named, so a person has to decide.", "evidence": {}}
         found.append({"id": item["id"].strip(), "claim": item["claim"].strip(), "check": item["check"], **{key: done[key] for key in ("outcome", "rule", "statement", "evidence")}})
     return found
@@ -469,7 +499,7 @@ def submit(state, answer, run_id=None):
         run, order, evidence, handed, _ = _issued(db, state, run_id, answer["packet_id"])
         run_id = run["id"]
         _open_round(_rounds(db, run_id), answer, handed)
-        found = answer_all(order, run["input"]["rows"], run["output"], answer["objections"])
+        found = answer_all(order, run["input"]["rows"], run["output"], answer["objections"], inputs=run["input"])
         record = {"round": handed["round"], "packet_id": answer["packet_id"], "prepared_by": answer["prepared_by"].strip(), "objections": found, "evidence_sha256": evidence, "answer_sha256": digest(answer)}
         with db.db:
             db.db.execute("BEGIN IMMEDIATE")
@@ -504,6 +534,8 @@ def resolve(state, run_id, objection_id, decision, reviewer, note):
         current = status(db, run_id)
         if not current or objection_id not in {item["id"] for item in current["objections"] if item["outcome"] != REJECTED}:
             raise coded("objection_unknown", "This run has no objection with that id that needs a decision.")
+        from . import blind
+        blind._verified(state, run_id)
         db.event(run_id, "review_resolution", {"objection_id": objection_id, "decision": decision, "reviewer": gate.person(reviewer.strip()), "note": note.strip()})
         return {"run_id": run_id, "review": status(db, run_id)}
     finally:

@@ -118,6 +118,12 @@ REFUSALS = {
     "earlier_rules": "The approval is from before the evidence rules of 0.8.1.",
     "method_missing": "No installed method calculates this.",
     "method_changed": "The code of the method changed since it was bound.",
+    "opening_missing": "The holdout was frozen without the checks and the decision of a person that its design needs.",
+    "costs_unreconciled": "The period costs that the method reports do not agree with the rows.",
+    "costs_missing": "A charge required by the approved schedule was omitted.",
+    "costs_wrong": "The charges or returns do not match the approved cost schedule.",
+    "method_not_loaded": "A private method of this computer is missing, changed or not set up, so its code does not run.",
+    "restart_needed": "The files of Jarvis changed after this program started, so it has to be started again.",
     "method_not_verified": "Nobody verified this method for this idea.",
     "method_does_not_fit": "The method does not calculate what the brief asks for.",
     "method_settings_invalid": "The settings of the method cannot be carried out.",
@@ -126,6 +132,7 @@ REFUSALS = {
     # The data.
     "registry_invalid": "The list of datasets is wrong.",
     "dataset_unknown": "There is no dataset with this ID and kind.",
+    "dataset_mismatch": "The registered observations do not match the approved evidence plan.",
     "dataset_changed": "The registered file or its entry is not the one that was recorded.",
     "dataset_used": "This data was used before, so it is not new.",
     "same_data": "The same data is on record under another dataset ID.",
@@ -188,9 +195,14 @@ REFUSALS = {
     "looks_not_recorded": "The study is from before looks at data were recorded.",
     "register_not_shared": "Only this records folder was searched for earlier looks.",
     "register_unavailable": "The register of earlier looks cannot be used.",
+    "uncertain_history": "The available history cannot establish independence.",
+    "incomplete_history": "The register lacks part of the original shared history.",
+    "overlap": "Another history contains observations from this holdout.",
+    "anchor_missing": "This study requires the independently retained history reference.",
+    "anchor_damaged": "The saved history requirement is missing or inconsistent.",
     "holdout_used": "The holdout was seen before.",
     "evidence_incomplete": "What a conclusion needs is not on record.",
-    "no_criteria": "The brief states no criteria.",
+    "no_criteria": "The approved brief has no structured validation criteria.",
     "criteria_not_met": "The result misses the approved criteria.",
     "not_independent": "The result is from training or synthetic data.",
     "not_confirmed": "The result does not reach the grade confirmed.",
@@ -317,6 +329,8 @@ class Journal:
         directory.mkdir(parents=True, exist_ok=True)
         self.db = forgiving(sqlite3.connect(directory / "journal.sqlite3", timeout=0.05 if timeout else 15))
         self.db.row_factory = sqlite3.Row
+        # Only deliberately enrolled journals ask their writer for this capability.
+        self.db.create_function("jarvis_history_writer_084", 0, lambda: 1)
         from . import archive, attempts, standing
         try:
             self._wait(self.db.executescript, archive.SCHEMA + attempts.SCHEMA + standing.SCHEMA + """
@@ -355,6 +369,7 @@ class Journal:
         gate.entered()
         instance = cls.__new__(cls)
         instance.timeout = instance.deadline = instance.replays = None
+        instance._records_folder = Path(directory).resolve()
         if snapshot is not None:
             from .warm import memory_database
             instance.db = memory_database(snapshot)
@@ -437,6 +452,8 @@ class Journal:
             attempts.close(self, run_id, status)
             outcomes.archive_study(self, run_id)
             outcomes.index_run(self, run_id)
+            if status == "ok":
+                outcomes.witness(self, run_id)
 
     def trace_finished(self, run_id, telemetry):
         """Store how trace delivery ended, after the output itself was recorded."""

@@ -33,7 +33,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
 
-from . import gate, warm
+from . import gate, methods, runtime, warm
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
@@ -106,7 +106,7 @@ def _manifest(value):
 
 # A server keeps running the modules it loaded, even after an upgrade replaces the files. Read the
 # sources when the process starts, so that a later study is archived with the code that ran it.
-_LOADED = {path: _normal(path.read_bytes()) for path in (ROOT / "kit").glob("*.py")}
+_LOADED = {path: _normal(runtime.resource(path)) for path in (ROOT / "kit").glob("*.py")}
 _CLOSURES = {}
 
 
@@ -154,7 +154,7 @@ def closure(module, recipe):
                 if path is None or path in found:
                     continue
                 if name != entry and path not in _LOADED:
-                    _LOADED[path] = _normal(path.read_bytes())
+                    _LOADED[path] = _normal(runtime.resource(path))
                 found[path] = recipe if name == entry else _LOADED[path]
                 package = name if path.name == "__init__.py" else name.rpartition(".")[0]
                 pending.extend(_imports(found[path], package, name == ENTRY or name.startswith("recipes.")))
@@ -166,7 +166,7 @@ def save(db, run_id, module, approved_sha256, origin):
     """Archive the installed method for one study, inside the caller's transaction."""
     from .study import ROOT as installed
     try:
-        recipe = _normal((installed / "recipes" / (module + ".py")).read_bytes())
+        recipe = methods.source(module, installed)
         if sha256(recipe).hexdigest() != approved_sha256:
             raise ArchiveError("The analysis method changed while the study was running. Run the study again.")
         files = closure(module, recipe)

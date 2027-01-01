@@ -1,12 +1,12 @@
 {
   "name": "jarvis-local",
-  "description": "Install the Jarvis research plugin from this folder.",
+  "description": "Install the Jarvis financial research plugin from this folder.",
   "owner": { "name": "Jarvis" },
   "plugins": [
     {
       "name": "jarvis",
       "source": "./",
-      "description": "Local research across topics."
+      "description": "Local financial market research."
     }
   ]
 }

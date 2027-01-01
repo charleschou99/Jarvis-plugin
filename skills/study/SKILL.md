@@ -3,28 +3,31 @@ name: study
 description: Turn an approved brief into a study work order and verify research results against the idea profile’s analysis method and source data.
 ---
 
-A study needs two decisions of a person: they approve the brief, and later open the holdout. Do the rest. Ask only for facts nobody else knows. Never take silence or "go on" for a decision.
+A person approves the brief and later decides whether to open the holdout. Ask only for missing facts. Neither silence nor "go on" counts as approval.
 
 ## 1. Train
 
-1. The dataset is registered and split before anybody looks at it, see `jarvis-start`.
+1. Register and split the dataset before inspection. See `jarvis-start`.
 2. Call `jarvis_create_work_order` with the approval of exactly this brief. If the method is missing or changed, follow `analysis-recipe`.
 3. Call `jarvis_run_study` with `order_id`, `dataset_id` and `partition: "training"`. Explore, select and fit on training rows only.
-4. Read the result with `jarvis_get_run`: rows left out and why, `specification.trace`, `exposure`, `timing_limitation`. Compute a few rows by hand. Failed runs and retries count too. Give a repeated run its reason as `variation_reason`. A training result is never `promising`.
+4. Review omissions, `specification.trace`, `exposure` and `timing_limitation` via `jarvis_get_run`. Hand-check rows. Count failures and retries. Give retries a `variation_reason`. Training never qualifies as `promising`.
 
 ## 2. Attach what happened before
 
-Call `jarvis_attach_log` with the `training_run_id` and
+Call `jarvis_attach_log` with `training_run_id` and the following fields.
 
-- `entries`: every step on this question or data, also outside Jarvis or failed, each as `{"at", "what", "rows_through", "result_seen", "design"}`. `rows_through` is the date of the last row whose values were read, or null. `result_seen`: was any outcome shown? `design` is a short label, the same for the same design, or null. For a run of the approved brief after its approval give its `brief_sha256`: it is no new attempt. One entry per try and per variant of a grid.
-- `texts`: each statement made to the person about what the study will show or what Jarvis does, word for word.
-- `cost_basis`: what the person says trading and holding cost, as numbers with units, and whether each is for one side or a round trip: ask. Leave it out if they said nothing.
+- Include failures and outside work in `entries` with fields `{"at", "what", "rows_through", "result_seen", "design"}`. Separate occurrence from attachment. Give last date or null, boolean and design or null. Labels cannot verify replays. Preserve corrections. Record `variants_tried` and `kept_best` together. Count discarded variants once.
+- Give separate steps with identical `at`, `what` and `design` distinct, stable `step_id` values. Reuse IDs only for retries or corrections.
+- Quote claims about results and capabilities verbatim in `texts`.
+- Use `evidence_plan.costs`. For legacy plans supply available original charges and sources in `cost_basis`.
+- Treat `period_execution_v1` as training only. Verify source charges once. Retain timing warnings and unverified execution. If reconciliation fails, withhold derived comparisons too.
+- Read the reason for a refusal. When `evidence.overlap` is `unassessed`, the proposed file was not checked. Do not report it as used or fresh.
 
 If truly nothing came before, the person has to say so: `nothing_to_add: true` with their name as `person`, and no `entries`. Never say it for them, never shorten the log and never write it from memory if a record exists. After a later training run attach what followed.
 
 ## 3. Get a second calculation
 
-A brief with `claim: confirm` needs one. It needs a fresh agent or a person who knows neither the result, your code nor this conversation. Never do it yourself.
+For `claim: confirm`, use a fresh agent or person unfamiliar with the result, code and conversation. Never do it yourself.
 
 1. Call `jarvis_blind_packet` with the training run as `run_id`. A long packet comes in parts: while `next_action` names a `first_row`, call again with it and this `packet_id`. Without `packet_id` you hand out a new packet. For a long one set `to_file: true` and hand over the file.
 2. Hand over the first part and the rows of all others, or the file, nothing else. Its `instructions` and `answer_format` say everything.
@@ -41,7 +44,7 @@ With a command line: `run.py` with `blind-packet`, `blind-compare` and `blind-re
 
 ## 5. Check and correct
 
-Call `jarvis_check_study` with the `training_run_id`. Follow `next_action`, and work through `blockers` and `warnings`: each has a `statement`, a `fix` and often the `tool` for it.
+Call `jarvis_check_study` with the `training_run_id`. Follow `next_action`, and work through `blockers` and `warnings`: each has a `statement`, `fix` and often the `tool`. `notes` need no acceptance.
 
 - An error in the code or the record: correct it, train again, and repeat 2 to 5. If the design is unchanged, the approval stays valid, see `analysis-recipe`.
 - Anything that changes the design, such as a rule, cost, claim, tolerance or the evidence plan: save a new revision, frame it and have it approved again. The earlier version stays an attempt. Never do this to rescue a result.
@@ -50,7 +53,7 @@ Call `jarvis_check_study` with the `training_run_id`. Follow `next_action`, and 
 - `earlier_look`, or an error in the holdout file: while nobody opened it, register the corrected or same file under a new ID with `replaces`. It can take a later cutoff, which needs approval.
 - Repair each warning or have it accepted, see 6. With `dates_not_over`, `register_not_shared`, `history_incomplete` or `not_countable` the result would count less.
 
-Repeat until `ready` is true, or only the person can help. Never word anything so that a check stays silent.
+Repeat until `ready` is true, or only the person can help. Never word anything to keep a check silent.
 
 ## 6. The second decision
 
@@ -62,7 +65,9 @@ Only after a clear yes to this screen call `jarvis_freeze_training` with `traini
 
 ## 7. The verdict
 
-Read the holdout run with `jarvis_get_run`. State its unit, sample, `exposure`, every warning and the attempts, also if disappointing. Quote the `statement` in its `grade` word for word: the mean after costs, its range, whether the answer is clear. If it carries `notice` or a failed `blind_check`, say so before the number. This holdout is used.
+Read the holdout run with `jarvis_get_run`. State its unit, sample, `exposure`, warnings, `notes` and attempts, also if disappointing. Quote the `statement` in its `grade` word for word: the mean after costs, its range, whether the answer is clear. If it carries `notice` or a failed `blind_check`, say so before the number. This holdout is used.
+
+Report the selected history and reference status from `history_check`. Withhold validation if independence is uncertain or invalid. Reconcile missing records first.
 
 - `exploratory` supports no conclusion about the idea.
 - `historical_holdout` is the most for data from before the approval. Never call it validated, and `promising` only if the answer is clear.

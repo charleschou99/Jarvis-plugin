@@ -1,8 +1,8 @@
 {
   "contract": "jarvis.memory/1",
   "build": {
-    "version": "0.8.1",
-    "source_sha256": "351dda73680b65ab797596dc1a506769b572eeebfc888c0539022440e17c4455"
+    "version": "0.8.5",
+    "source_sha256": "204e16546fbbbf5eb0641f92f70714991e603e8ebdab489bb904beeb270eeae9"
   },
   "binding": {
     "owner": "ana",
@@ -17,7 +17,7 @@
         "kind": "idea",
         "label": "Do opening gaps of large companies close on the same day?",
         "text": "Hypothesis: Gaps after no news close more often.\nTopic Equity events, revision 1.",
-        "at": "2026-12-25T03:06:15.477263+00:00",
+        "at": "2026-12-28T12:01:49.037327+00:00",
         "market": [
           "equities"
         ],
@@ -43,11 +43,11 @@
         "blind_check": null
       },
       {
-        "id": "experiment:df3f7548a1f54dd6bd7b790bf74c9391/1",
+        "id": "experiment:1063de59c78f4bddb30ff2f3f55d363f/1",
         "kind": "experiment",
         "label": "(($close/Ref($close,5))-1)",
         "text": "Buyers arrive late. Wrong if the mean is not above 0.\nIt has a result.",
-        "at": "2026-12-25T03:06:15+00:00",
+        "at": "2026-12-28T12:01:49+00:00",
         "market": [
           "crypto"
         ],
@@ -85,7 +85,7 @@
         "source": {
           "tool": "jarvis_research_status",
           "arguments": {
-            "job_id": "df3f7548a1f54dd6bd7b790bf74c9391"
+            "job_id": "1063de59c78f4bddb30ff2f3f55d363f"
           }
         },
         "by": {

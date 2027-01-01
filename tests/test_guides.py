@@ -139,7 +139,7 @@ class Tools(unittest.TestCase):
 class Fields(unittest.TestCase):
     def test_the_evidence_plan_table_is_complete(self):
         rows = table(GUIDES["research-framing"], "Field")[0]
-        self.assertEqual({field for cell in rows for field in quoted(cell)}, set(plan.FIELDS))
+        self.assertEqual({field for cell in rows for field in quoted(cell)}, {*plan.FIELDS, *plan.OPTIONAL})
 
     def test_the_example_of_an_evidence_plan_is_accepted(self):
         blocks = re.findall(r"```json\n(.*?)```", GUIDES["research-framing"], re.S)

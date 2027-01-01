@@ -1,5 +1,5 @@
 """One split per content, used holdouts, event identity, the exposure register and holding periods across a cutoff."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import csv
 from datetime import date, timedelta
 import json
@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import evidence_support
 from holdout_fixtures import CUTOFF, ROOT, Desk, JournalCase, Panel, csv_bytes, dump, events, freshness, known
-from kit import engine, exposure, outcomes, validation
+from kit import engine, exposure, monitoring, outcomes, validation
 from kit.store import Journal, digest, encode
 
 HELD = ROOT / "tests/fixtures/held-windows-synthetic-v1.csv"
@@ -381,7 +381,10 @@ class Events(JournalCase):
 
     def test_the_source_event_relates_a_later_correction(self):
         source = {"source_event_id": lambda number, _: f"wire-{number}"}
-        corrected = known(**source, available_at=lambda _, day: day + "T19:00:00Z", iv_after=lambda *_: "22")
+        # Keep the corrected future values identical and vary the training
+        # observations so a power refusal does not precede the reuse check.
+        corrected = known(**source, available_at=lambda _, day: day + "T19:00:00Z",
+                          iv_after=lambda number, day: moved(number, day) if day <= CUTOFF else "22")
         self.assertEqual(self.second(known(**source), corrected), ("repeated", False))
 
     def test_a_possible_correction_without_a_source_event_is_unknown(self):
@@ -435,6 +438,399 @@ class Events(JournalCase):
         self.assertEqual(sorted(freshness(json.loads(text)) for _, text in results), ["fresh"] + ["repeated"] * 3)
 
 
+class ProfitInputs(JournalCase):
+    """Distinct events, same register. Either complete profit input counts as an earlier look."""
+
+    def parts(self, instrument, amount="2", day="2025-02-03"):
+        event = {"instrument": instrument, "date": day, "source_event_id": instrument + "-event"}
+        line = {"date": day, "trade_id": "001", "lifecycle": "entry", "basis": "",
+                "price_pnl": amount, "fees": "0", "carry_cost": "0", "dividends": "0", "net_pnl": amount}
+        return {"observations": ([event], "date"), "ledger": ([line], "date"), "marks": ([{"date": day, "net_pnl": amount}], "date")}
+
+    def look(self, parts, previous=None):
+        db = Journal(self.desk.state)
+        try:
+            if previous is not None:
+                exposure.check(db, "earlier", "holdout", previous, look="prior")
+            return exposure.check(db, "later", "holdout", parts)
+        finally:
+            db.db.close()
+
+    def test_decimal_spelling_never_makes_a_profit_input_new(self):
+        first = self.parts("AAA", "2.000e0")
+        self.assertEqual(self.look(self.parts("BBB", "2"), first)["holdout_freshness"], "repeated")
+        for kind in ("ledger", "marks"):
+            for value in ("2.00", "+02", "200e-2", " 2.0000 "):
+                with self.subTest(kind=kind, value=value):
+                    other = self.parts("BBB", "7")
+                    other[kind] = self.parts("BBB", value)[kind]
+                    if kind == "ledger":
+                        other[kind][0][0].update(fees="-0", carry_cost="0.000", dividends="0E+9")
+                    before = encode(other)
+                    self.assertEqual(self.look(other)["holdout_freshness"], "repeated")
+                    self.assertEqual(encode(other), before)
+
+    def test_net_mark_ignores_blank_component_columns(self):
+        from kit.study import pnl_report
+
+        def net_mark(instrument, amount, blanks=False):
+            parts = self.parts(instrument, amount)
+            line = parts["ledger"][0][0]
+            line["basis"] = "net_mark"
+            for name in ("price_pnl", "fees", "carry_cost", "dividends"):
+                if blanks:
+                    line[name] = ""
+                else:
+                    del line[name]
+            if instrument != "AAA":
+                # Prevent a whole-table match on the marks from hiding a ledger miss.
+                parts["marks"][0].append({"date": "2025-02-04", "net_pnl": "0"})
+            pnl_report(parts["ledger"][0], parts["marks"][0], "USD")
+            return parts
+
+        self.assertEqual(self.look(net_mark("BBB", "2.00", True), net_mark("AAA", "2"))["holdout_freshness"], "repeated")
+        self.assertEqual(self.look(net_mark("BBB", "3.00", True))["holdout_freshness"], "fresh")
+
+    def test_different_amounts_and_days_stay_new(self):
+        self.look(self.parts("BBB"), self.parts("AAA", "2.00000000000000000000000000001"))
+        for current in (self.parts("BBB"), self.parts("BBB", "2.00000000000000000000000000002"),
+                        self.parts("BBB", "2.00000000000000000000000000001", "2025-02-04")):
+            self.assertEqual(self.look(current)["holdout_freshness"], "fresh")
+
+    def test_register_format_protects_profit_and_changes_atomically(self):
+        for kind in ("ledger", "marks"):
+            with self.subTest(kind=kind):
+                # These are two independent histories. Each writer stays with its own register.
+                db = Journal(self.root / ("writer-" + kind))
+                self.addCleanup(db.db.close)
+                path = self.share_register(kind)
+                observed = {"observations": self.parts("AAA")["observations"]}
+                exposure.check(db, "events", "training", observed, look="first")
+                other = self.parts("BBB", "002.000e0")
+                only = {key: other[key] for key in ("observations", kind)}
+                self.assertEqual(exposure.check(db, "query", "holdout", only)["holdout_freshness"], "fresh")
+                with exposure._reading(path) as register:
+                    self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 2)
+                    before = register.execute("SELECT * FROM looks").fetchall()
+
+                def interrupt(register):
+                    protect(register)
+                    self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 3)
+                    raise RuntimeError("before commit")
+
+                protect = exposure._protect_profit_history
+                with patch.object(exposure, "_protect_profit_history", interrupt), self.assertRaisesRegex(RuntimeError, "before commit"):
+                    exposure.check(db, "profit", "training", only, look="second")
+                with exposure._reading(path) as register:
+                    self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 2)
+                    self.assertEqual(register.execute("SELECT * FROM looks").fetchall(), before)
+                exposure.check(db, "profit", "training", only, look="second")
+                exposure.check(db, "events", "training", observed, look="third")
+                with exposure._reading(path) as register:
+                    self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 3)
+                    self.assertEqual(register.execute("SELECT * FROM looks WHERE seq=1").fetchall(), before)
+                self.assertEqual(self.look(self.parts("CCC", "+02.00000"))["holdout_freshness"], "repeated")
+                self.assertEqual(self.look(self.parts("CCC", "3"))["holdout_freshness"], "fresh")
+
+    def test_register_format_follows_unprovable_history_and_local_import(self):
+        db = Journal(self.desk.state)
+        self.addCleanup(db.db.close)
+        path = self.share_register("old")
+        with closing(sqlite3.connect(path)) as register, register:
+            # Create an older ordinary file before any current writer has opened it.
+            exposure._initialize(register)
+            exposure._add(register, digest("old"), "training", digest("foreign"),
+                          exposure._original_keys(self.parts("AAA", "002.000e0"))[0], "training")
+            prior = register.execute("SELECT * FROM looks").fetchall()
+        self.assertEqual(self.look(self.parts("BBB", "+02.00000"))["holdout_freshness"], "unknown")
+        with exposure._reading(path) as register:
+            self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 2)
+        with exposure._register(db) as (register, _):
+            register.execute("CREATE TABLE standing_marks (id TEXT PRIMARY KEY, journal TEXT NOT NULL) WITHOUT ROWID")
+            register.execute("INSERT INTO standing_marks VALUES (?,?)", (digest("id"), digest("journal")))
+        with exposure._reading(path) as register:
+            self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(register.execute("SELECT * FROM looks").fetchall(), prior)
+
+        local = self.desk.state / exposure.FILE
+        with patch.object(exposure, "_location", return_value=(local, False)):
+            exposure.check(db, "local", "holdout", self.parts("CCC", "002.0e0"), look="first")
+        target = self.share_register("other")
+        self.assertEqual(self.look(self.parts("DDD", "+02.00000"))["holdout_freshness"], "repeated")
+        with exposure._reading(target) as register:
+            self.assertEqual(register.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(register.execute("SELECT count(*) FROM looks").fetchone()[0], 1)
+
+    def test_unresolved_legacy_look_only_limits_profit_studies(self):
+        db = Journal(self.desk.state)
+        try:
+            with exposure._register(db) as (register, _):
+                old = self.parts("AAA", "002.000e0")
+                raw = {exposure._key(kind, sorted(map(exposure._row, old[kind][0]))) for kind in ("ledger", "marks")}
+                exposure._add(register, digest("old"), "holdout", digest("foreign"), raw, "fresh")
+                before = list(register.execute("SELECT * FROM seen"))
+            self.assertEqual(self.look(old)["holdout_freshness"], "repeated")
+            other = self.parts("BBB")
+            result = self.look(other)
+            self.assertEqual(result["holdout_freshness"], "unknown")
+            self.assertIn("older", result["note"])
+            self.assertEqual(self.look({"observations": other["observations"]})["holdout_freshness"], "fresh")
+            with exposure._register(db) as (register, _):
+                self.assertEqual(list(register.execute("SELECT * FROM seen")), before)
+        finally:
+            db.db.close()
+
+    def test_new_event_only_look_does_not_block_profit_inputs(self):
+        earlier = {"observations": self.parts("AAA")["observations"]}
+        self.assertEqual(self.look(self.parts("BBB"), earlier)["holdout_freshness"], "fresh")
+
+    def test_legacy_looks_verified_from_the_journal_keep_new_profit_data_usable(self):
+        with patch.object(exposure, "_keys", exposure._original_keys):
+            self.real("prior", known())
+            self.desk.holdout("prior")
+        self.assertEqual(self.look(self.parts("BBB"))["holdout_freshness"], "fresh")
+
+    def test_legacy_profit_recovered_from_local_rows_only_after_the_digests_agree(self):
+        older = self.parts("AAA", "002.00e0", "2025-01-06")
+        held = self.parts("AAA", "7", "2025-02-05")
+        self.register(Panel("prior", known()), *(Panel(k, older[k][0], held[k][0], kind=k) for k in ("ledger", "marks")))
+        with patch.object(exposure, "_keys", exposure._original_keys):
+            for name in ("prior", "ledger", "marks"):
+                self.desk.split(name)
+            training = self.desk.study(self.desk.order(), "prior", ledger_dataset_id="ledger", marks_dataset_id="marks")
+        used = self.parts("BBB", "2.000", "2025-01-06")
+        self.assertEqual(self.look(used)["holdout_freshness"], "repeated")
+        self.assertEqual(self.look(self.parts("BBB", "8"))["holdout_freshness"], "fresh")
+        with closing(sqlite3.connect(self.desk.state / "journal.sqlite3")) as db, db:
+            db.execute("UPDATE runs SET input=json_remove(input, '$.ledger', '$.marks') WHERE id=?", (training["run_id"],))
+        self.assertEqual(self.look(used)["holdout_freshness"], "unknown")
+
+    def book(self, name, amounts, *, trade="{name}-{day}", start=date(2025, 3, 3)):
+        """A strategy that closes one trade on each of these days. An amount of 0 is a flat day."""
+        days = [((start + timedelta(number)).isoformat(), amount) for number, amount in enumerate(amounts)]
+        return {"observations": ([{"instrument": name, "date": day, "source_event_id": f"{name}-{day}"} for day, _ in days], "date"),
+                "ledger": ([{"date": day, "trade_id": trade.format(name=name, day=day), "lifecycle": "exit", "basis": "net_mark", "net_pnl": amount} for day, amount in days], "date"),
+                "marks": ([{"date": day, "net_pnl": amount} for day, amount in days], "date")}
+
+    def test_a_used_trade_is_found_among_new_ones(self):
+        self.look(self.book("CCC", ["7.5"]), self.book("AAA", ["2.31"], trade="t{day}"))
+        for change in ({}, {"trade_id": " T2025-03-03 "}, {"net_pnl": "+2.310"}, {"lifecycle": "hold", "basis": ""}):
+            with self.subTest(change):
+                grown = self.book("BBB", ["2.31", "0.44", "-1.17"], trade="t{day}")
+                grown["ledger"][0][0].update(change)
+                found = self.look(grown)
+                self.assertEqual((found["holdout_freshness"], found["earlier_looks_at_this_holdout"]), ("repeated", 1))
+        self.assertEqual(self.look(self.book("BBB", ["0.44", "-1.17"], trade="t{day}"))["holdout_freshness"], "fresh")
+
+    def test_a_flat_day_is_no_match_and_few_equal_days_are_chance(self):
+        draw = random.Random(3)
+        first = [f"{draw.gauss(0, 1):.2f}" if number % 3 else "0" for number in range(60)]
+        others = [f"{draw.gauss(5, 1):.2f}" if number % 3 else "0.00" for number in range(60)]
+        self.assertEqual(self.look(self.book("BBB", others), self.book("AAA", first))["holdout_freshness"], "fresh")
+        for equal, expected in ((1, "fresh"), (3, "fresh"), (4, "unknown"), (39, "unknown")):  # A tenth of the 40 days with a trade.
+            with self.subTest(equal):
+                places = [number for number in range(60) if number % 3][:equal]
+                found = self.look(self.book("BBB", [first[number] if number in places else amount for number, amount in enumerate(others)]))
+                self.assertEqual(found["holdout_freshness"], expected)
+                if expected == "unknown":
+                    self.assertIn("trade IDs", found["note"])
+
+    def test_the_same_few_amounts_every_day_are_chance(self):
+        draw = random.Random(5)
+        one, other = ([draw.choice(("1", "-1", "2")) for _ in range(120)] for _ in range(2))
+        self.assertEqual(self.look(self.book("BBB", other), self.book("AAA", one))["holdout_freshness"], "fresh")
+
+    def test_old_reader_matches_integer_and_cent_exports(self):
+        for source, later in (("2", "2.00"), ("2.00", "2")):
+            with self.subTest(source=source):
+                stored = exposure._keys(self.parts("AAA", source))[0]
+                for kind in ("marks", "ledger"):
+                    rows = self.parts("BBB", later)[kind][0]
+                    self.assertIn(exposure._key(kind, sorted(map(exposure._row, rows))), stored)
+
+
+class OlderLooks(JournalCase):
+    """Looks of earlier versions, which did not record single trades and days, in one shared register. Their digests are built as those versions did:
+    0.8.3 at 6c5c268 without the last step, and ba2cde1 also without the days (``_place``)."""
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.share_register("older")
+        self.old = self.parts("AAA", ("2020-03-02", "1.10"), ("2020-03-03", "-0.70"))
+        self.new = self.parts("BBB", ("2024-06-03", "3.31"), ("2024-06-04", "0.27"))
+
+    def parts(self, name, *days):
+        return {"observations": ([{"instrument": name, "date": day, "source_event_id": f"{name}-{day}"} for day, _ in days], "date"),
+                "ledger": ([{"date": day, "trade_id": f"t{day}", "lifecycle": "exit", "basis": "net_mark", "net_pnl": amount} for day, amount in days], "date"),
+                "marks": ([{"date": day, "net_pnl": amount} for day, amount in days], "date")}
+
+    def folder(self, name):
+        (self.root / name).mkdir(exist_ok=True)
+        return Journal(self.root / name)
+
+    def ask(self, folder, parts, look=None):
+        db = self.folder(folder)
+        try:
+            return exposure.check(db, "asked", "holdout", parts, look=look)
+        finally:
+            db.db.close()
+
+    def wrote(self, folder, parts, run="old", days=True):
+        """A study that an earlier version recorded, with its rows in the journal."""
+        db = self.folder(folder)
+        try:
+            with (patch.object(exposure, "_keys", exposure._original_keys), patch.object(exposure, "_complete", create=True),
+                  patch.object(exposure, "_place", exposure._place if days else lambda *_: (set(), False, None))):
+                exposure.check(db, run, "holdout", parts, look=run)
+            with db.db:
+                db.db.execute("INSERT INTO runs(id,factory,action,created,parent,status,input,output,telemetry) VALUES (?,'x','study','2025-01-01',NULL,'ok',?,'{}','{}')",
+                              (run, encode({name: parts[kind][0] for kind, name in (("observations", "rows"), ("ledger", "ledger"), ("marks", "marks")) if kind in parts})))
+        finally:
+            db.db.close()
+
+    def test_an_old_study_blocks_no_new_one_and_is_still_found(self):
+        repeats = {"the same study": self.old, "its trades under another event name": {**self.old, "observations": self.parts("ZZZ", ("2020-03-02", "9"))["observations"]},
+                   "one of its trades beside new ones": self.parts("CCC", ("2020-03-02", "1.1"), ("2024-06-05", "4.4"), ("2024-06-06", "5.5"))}
+        for days in (True, False):
+            with self.subTest(days=days):
+                self.path = self.share_register(f"older-{days}")
+                one, two = f"one-{days}", f"two-{days}"
+                self.wrote(one, self.old, days=days)
+                with exposure._reading(self.path) as register:
+                    before = [register.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in ("looks", "seen")]
+                self.assertEqual(self.ask(one, self.new)["holdout_freshness"], "fresh")
+                for name, parts in repeats.items():
+                    self.assertEqual((name, self.ask(one, parts)["holdout_freshness"]), (name, "repeated"))
+                found = self.ask(two, self.new)
+                self.assertEqual(found["holdout_freshness"], "unknown")
+                self.assertRegex(found["note"], "1 study by an older version.*add-looks")
+                self.assertEqual({key: value for key, value in exposure.add_earlier(self.root / one).items() if key != "note"}, {"added": 0, "completed": 1, "complete": True})
+                self.assertNotIn("completed", exposure.add_earlier(self.root / one))
+                self.assertEqual(self.ask(two, self.new)["holdout_freshness"], "fresh")
+                for name, parts in repeats.items():
+                    found = self.ask(two, parts)
+                    self.assertEqual((name, found["holdout_freshness"], found["earlier_looks_at_this_holdout"]), (name, "repeated", 1))
+                with exposure._reading(self.path) as register:  # Old entries stay as they are.
+                    for table, rows in zip(("looks", "seen"), before):
+                        self.assertLess(set(rows), set(register.execute(f"SELECT * FROM {table}").fetchall()))
+
+    def test_a_new_study_in_the_old_folder_tells_the_others(self):
+        self.wrote("one", self.old)
+        self.wrote("one", {"observations": self.parts("EEE", ("2020-04-01", "1"))["observations"]}, run="events only")
+        self.assertRegex(self.ask("two", self.new)["note"], "2 studies by an older version")
+        self.assertEqual(self.ask("one", self.parts("DDD", ("2023-01-02", "8.1")), look="next")["holdout_freshness"], "fresh")
+        self.assertEqual(self.ask("two", self.new)["holdout_freshness"], "fresh")
+
+    def test_an_old_search_blocks_no_new_study(self):
+        db = self.folder("one")
+        self.addCleanup(db.db.close)
+        with patch.object(exposure, "_keys", exposure._original_keys):
+            exposure.record_search(db, "2025-01-01-abc", "searched", self.old["observations"][0], "date", {})
+        (self.root / "one/research/key/0001-2025-01-01-abc").mkdir(parents=True)
+        self.assertEqual([self.ask(name, self.new)["holdout_freshness"] for name in ("one", "two")], ["fresh", "unknown"])
+        exposure.add_earlier(self.root / "one")
+        self.assertEqual([self.ask("two", parts)["holdout_freshness"] for parts in (self.new, self.old)], ["fresh", "repeated"])
+
+    def test_rows_that_are_gone_or_changed_explain_nothing(self):
+        for change in ("json_remove(input, '$.ledger', '$.marks')", "json_set(input, '$.marks[0].net_pnl', '1.11')", "json_insert(input, '$.rows[2]', json('{\"date\":\"2020-03-04\"}'))", "'{'"):
+            with self.subTest(change):
+                self.path = self.share_register(f"changed-{change[:11]}{len(change)}")
+                name = f"folder-{len(change)}"
+                self.wrote(name, self.old)
+                with closing(sqlite3.connect(self.root / name / "journal.sqlite3")) as db, db:
+                    db.execute(f"UPDATE runs SET input={change}")
+                self.assertEqual(self.ask(name, self.new)["holdout_freshness"], "unknown")
+                self.assertFalse(exposure.add_earlier(self.root / name)["complete"])
+                self.assertEqual([self.ask("two", parts)["holdout_freshness"] for parts in (self.new, self.old)], ["unknown", "repeated"])
+
+    def test_an_old_study_blocks_no_new_panel_whose_method_names_the_instrument(self):
+        method = {"analysis_method": {"module": "portfolio_rebalance", "instrument_column": "asset", "entry_column": "opened", "session_column": "closed"}}
+
+        def panel(year):
+            return {"observations": ([{"asset": name, "opened": f"{year}-03-0{day}", "closed": f"{year}-03-0{day + 1}", "gross": f"{year % 7}.{day}{number}", "cost": f"0.{number}{day}"}
+                                      for day in range(1, 6) for number, name in enumerate(("AAA", "BBB", "CCC"))], "closed")}
+        self.wrote("one", {"observations": self.old["observations"]}, days=False)
+        for expected in ("unknown", "fresh"):
+            for name in ("one", "two"):
+                db = self.folder(name)
+                try:
+                    found = [exposure.check(db, str(year), "holdout", panel(year), order=method)["holdout_freshness"] for year in (2031, 2020)]
+                finally:
+                    db.db.close()
+                self.assertEqual((name, found), (name, [expected, "unknown"]))  # In 2020 it covers the same days.
+            if expected == "unknown":
+                self.ask("one", {"observations": self.new["observations"]}, look="next")  # The next study in its folder explains the older one.
+
+    def test_a_search_that_is_explained_later_blocks_no_new_panel(self):
+        """What is added for a research job says only that it had no profits. Its days stand in the look itself."""
+        db = self.folder("one")
+        self.addCleanup(db.db.close)
+        method = {"analysis_method": {"module": "portfolio_rebalance", "instrument_column": "asset", "entry_column": "opened", "session_column": "closed"}}
+        panel = [{"asset": name, "opened": f"2031-03-0{day}", "closed": f"2031-03-0{day + 1}", "gross": f"4.{day}{number}"} for day in range(1, 6) for number, name in enumerate(("AAA", "BBB", "CCC"))]
+        with patch.object(exposure, "_keys", exposure._original_keys):
+            exposure.record_search(db, "2025-01-01-abc", "searched", self.old["observations"][0], "date", {})
+        (self.root / "one/research/key/0001-2025-01-01-abc").mkdir(parents=True)
+        for _ in range(2):
+            self.assertEqual(exposure.check(db, "panel", "holdout", {"observations": (panel, "closed")}, order=method)["holdout_freshness"], "fresh")
+            exposure.add_earlier(self.root / "one")
+
+    def test_an_old_study_that_was_closed_before_it_kept_its_rows(self):
+        self.real("panel", known())
+        self.desk.order()
+        self.desk.split("panel")
+        from kit import datasets
+        db = Journal(self.desk.state)
+        self.addCleanup(db.db.close)
+        rows = datasets._partition_rows(db, datasets.split_record(db, "panel")["partitions"]["training"])
+        with patch.object(exposure, "_keys", exposure._original_keys), patch.object(exposure, "_complete"):
+            exposure.check(db, "panel", "training", {"observations": (rows, "date")}, look="closed")
+        asked = {"dataset_id": "panel", "ledger_dataset_id": None, "marks_dataset_id": None, "partition": "training"}
+        with db.db:
+            db.db.execute("INSERT INTO runs(id,factory,action,created,status,input,telemetry) VALUES ('closed','x','study','2025-01-01','running',?,'{}')", (encode({"arguments": asked}),))
+        self.assertEqual(self.ask("two", self.new)["holdout_freshness"], "unknown")
+        self.assertEqual(exposure.check(db, "asked", "holdout", self.new)["holdout_freshness"], "fresh")
+        self.assertTrue(exposure.add_earlier(self.desk.state)["complete"])
+        self.assertEqual([self.ask("two", parts)["holdout_freshness"] for parts in (self.new, {"observations": (rows, "date")})], ["fresh", "repeated"])
+
+    def test_an_entry_that_is_no_text_stops_no_training(self):
+        self.wrote("one", self.old)
+        db = self.folder("one")
+        self.addCleanup(db.db.close)
+        # Simulate a damaged value inside a current writer, leaving its checkpoint consistent.
+        with exposure._register(db) as (register, _):
+            register.execute("INSERT INTO looks(look,role,data,part,status) VALUES (x'00ff','training','','abc','x')")
+        self.assertEqual(exposure.check(db, "new", "training", {"observations": self.new["observations"]}, look="new")["holdout_freshness"], "unknown")
+        self.assertEqual(self.ask("one", self.parts("CCC", ("2025-06-03", "5.5"), ("2025-06-04", "6.1")))["holdout_freshness"], "unknown")
+
+    def test_a_search_with_another_name_for_its_instrument(self):
+        def panel(column, days):
+            return [{column: name, "decision_date": f"2024-0{month}-01", "outcome_end": f"2024-0{month}-20", "feature": str(month), "outcome": f"{month}.{number}"}
+                    for month in days for number, name in enumerate(("AAA", "BBB", "CCC"))]
+        db = self.folder("one")
+        self.addCleanup(db.db.close)
+        method = {"instrument_column": "asset", "outcome_start_column": "decision_date", "outcome_end_column": "outcome_end"}
+        exposure.record_search(db, "job", "searched", panel("asset", range(1, 6)), "outcome_end", method)
+        for months, expected in ((range(2, 5), "repeated"), (range(7, 9), "fresh")):
+            found = exposure.check(db, "study", "holdout", {"observations": (panel("instrument", months), "outcome_end")}, order={"analysis_method": {**method, "instrument_column": "instrument"}})
+            self.assertEqual(found["holdout_freshness"], expected)
+
+    def test_a_running_program_sees_a_loss_that_is_still_in_the_write_ahead_file(self):
+        parts = {"observations": self.old["observations"]}
+        self.ask("one", parts, look="first")
+        db = self.folder("two")
+        self.addCleanup(db.db.close)
+        with closing(sqlite3.connect(self.path)) as writer:
+            for command in ("PRAGMA journal_mode=WAL", "PRAGMA wal_autocheckpoint=0", "DROP TRIGGER seen_delete", "PRAGMA wal_checkpoint(TRUNCATE)"):
+                writer.execute(command).fetchall()
+            keys = exposure._keys(parts)
+            self.assertEqual(exposure.compared(db, "asked", keys)["holdout_freshness"], "repeated")
+            with writer:
+                writer.execute("DELETE FROM seen")
+            with self.assertRaises(exposure.Unavailable):
+                exposure.compared(db, "asked", keys)
+            self.assertEqual(self.ask("two", parts)["holdout_freshness"], "unknown")
+
+
 class Register(JournalCase):
     share_register_first = False
 
@@ -450,7 +846,7 @@ class Register(JournalCase):
         self.assertIn("this journal only", looked["note"])
         self.assertEqual(freshness(self.desk.study(order, "panel")), "repeated")
 
-    def test_a_register_that_cannot_be_opened_stops_the_holdout_and_not_the_training(self):
+    def test_a_register_that_cannot_be_opened_stops_the_holdout_and_the_training(self):
         broken = self.root / "broken"
         broken.write_bytes(b"not a database" * 100)
         other = self.root / "other.sqlite3"
@@ -463,13 +859,22 @@ class Register(JournalCase):
                 before = other.read_bytes()
                 order = desk.order(typed=CUTOFF)
                 desk.split("panel")
-                training = desk.study(order, "panel")
+                refused = engine.operate(desk.state, "study", parent=order, dataset_id="panel")
+                self.assertEqual(refused["status"], "failed")
+                self.assertRegex(refused["output"]["error"], "(absolute path|try again).*No study is run without|No study is run without.*try again")
+                self.assertIn("put its backup back", refused["output"]["error"])
+                self.assertNotIn("No holdout is opened", refused["output"]["error"])
+                self.assertIsNone(rows_of(desk.state, refused["run_id"]))
+                self.assertEqual(set(refused["output"]) & {"n", "mean_excess_change", "metrics", "rows"}, set())
+                with patch.dict(os.environ):
+                    self.share_register(f"repaired-{number}")
+                    training = desk.study(order, "panel")  # The same study runs once the register works.
                 with self.assertRaisesRegex(ValueError, "still sealed.*No holdout is opened without"):
                     desk.freeze(training)
                 with closing(sqlite3.connect(desk.state / "journal.sqlite3")) as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM dataset_freezes").fetchone()[0], 0)
                 with patch.dict(os.environ):
-                    self.own_register()
+                    self.share_register(f"repaired-{number}")
                     desk.freeze(training)
                 result = engine.operate(desk.state, "study", parent=order, dataset_id="panel", partition="holdout")
                 self.assertEqual(result["status"], "failed")
@@ -477,11 +882,102 @@ class Register(JournalCase):
                 self.assertIsNone(rows_of(desk.state, result["run_id"]))
                 self.assertEqual(other.read_bytes(), before)
         self.assertFalse((ROOT / "relative").exists())
-        # The training looks made meanwhile are added once the register works.
-        self.share_register()
+        # A different name alone cannot describe the continuity of a shared history.
+        # The current register and its checkpoint can move together. A silent reset cannot.
+        from kit import history
+        source = self.share_register(f"repaired-{number}")
+        destination = self.share_register()
+        blocked = engine.operate(desk.state, "study", parent=order, dataset_id="panel", partition="holdout")
+        self.assertEqual(blocked["status"], "failed")
+        self.assertIsNone(rows_of(desk.state, blocked["run_id"]))
+        self.assertFalse(destination.exists())
+        source.rename(destination)
+        history.ordinary_path(source).rename(history.ordinary_path(destination))
         self.assertEqual(freshness(desk.study(order, "panel", "holdout")), "fresh")
         self.real("moved", [*known("BBB")[:2], known()[2], *known("BBB")[3:]])
         self.assertEqual(freshness(Desk(self.root / "another").holdout("moved", "second", "2025-01-07", claim="estimate")), "repeated")
+
+    def test_an_older_training_study_on_no_record_blocks_nothing(self):
+        """An earlier version let a training study go on without the register, and noted that nothing was compared."""
+        import server
+        self.real("panel", known())
+        order = self.desk.order(typed=CUTOFF)
+        self.desk.split("panel")
+        broken = self.root / "broken"
+        broken.write_bytes(b"not a database" * 100)
+        said = exposure.Unavailable("The register is gone.")
+        # Simulate the historical writer only. It had neither a reservation nor 0.8.4's separate study receipt.
+        with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(broken)}), patch.object(exposure, "check", side_effect=lambda *_, **__: exposure.unknown(said)), \
+                patch.object(outcomes, "witness"), \
+                patch("kit.monitoring._writable", return_value={"status": "ok", "reason": ""}):
+            older = self.desk.study(order, "panel")
+        shared = self.share_register()
+        self.assertFalse(shared.exists())
+        self.assertEqual(older["output"]["exposure"]["checked_against"], "nothing")
+        for path in (shared, broken):  # It is read as before, whether or not there is a register now.
+            with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(path)}):
+                self.assertEqual(self.desk.do("show", run=older["run_id"])["output"]["mean_excess_change"], older["output"]["mean_excess_change"])
+                found, = outcomes.findings(self.desk.state, run_id=older["run_id"])
+                self.assertEqual(found["evidence_status"], "verified")
+                with patch.object(server, "state_dir", return_value=self.desk.state):
+                    self.assertIn(older["run_id"], [run["id"] for run in server.jarvis_list_runs()["runs"]])
+        self.assertEqual(freshness(self.desk.study(order, "panel")), "unknown")
+        self.desk.freeze(older)
+        self.assertEqual(freshness(self.desk.study(order, "panel", "holdout")), "fresh")
+        with closing(sqlite3.connect(shared)) as db:
+            self.assertIn((exposure._key("look", older["run_id"]), "training"), db.execute("SELECT look, role FROM looks").fetchall())
+
+    def test_a_damaged_register_of_this_folder_stops_the_holdout_only(self):
+        """The shared register takes the look of a training study all the same."""
+        self.real("panel", known())
+        self.share_register()
+        for number, content in enumerate((b"not a database" * 100, b"SQLite format 3\x00" + b"\xff" * 4096)):
+            with self.subTest(number):
+                desk = Desk(self.root / f"own-{number}")
+                order = desk.order(typed=CUTOFF)
+                desk.split("panel")
+                own = desk.state / exposure.FILE
+                own.write_bytes(content)
+                training = desk.study(order, "panel")
+                with self.assertRaisesRegex(ValueError, "exposure.sqlite3 in the state folder cannot be read.*restore that file from a backup"):
+                    desk.freeze(training)
+                self.assertEqual(own.read_bytes(), content)
+                own.unlink()
+                desk.freeze(training)
+
+    def test_a_loss_in_the_register_of_this_folder_is_not_blamed_on_the_shared_one(self):
+        """An entry is gone and a page cannot be read, so the file opens and fails later."""
+        shared = self.share_register("sound")
+        self.real("panel", known())
+        desk = Desk(self.root / "lost")
+        order = desk.order(typed=CUTOFF)
+        desk.split("panel")
+        own = desk.state / exposure.FILE
+        with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(own)}):
+            db = Journal(desk.state)
+            exposure.check(db, "x", "holdout", {"observations": (known("LOST"), "date")}, look="before")
+            db.db.close()
+        with closing(sqlite3.connect(own)) as db, db:
+            db.execute("INSERT INTO looks(seq,look,role,data,part,status) SELECT seq+5, substr(look,2)||'0', role, data, part, status FROM looks")
+            page, size = db.execute("SELECT rootpage FROM sqlite_master WHERE name='seen'").fetchone()[0], db.execute("PRAGMA page_size").fetchone()[0]
+        content = own.read_bytes()
+        own.write_bytes(content[:(page - 1) * size] + b"\xff" * size + content[page * size:])
+        training = desk.study(order, "panel")
+        self.assertEqual(training["status"], "ok", training)
+        self.assertTrue(shared.is_file())
+        db = Journal(desk.state)
+        self.addCleanup(db.db.close)
+        with self.assertRaisesRegex(exposure.Unavailable, "exposure.sqlite3 in the state folder cannot be read.*restore that file from a backup"):
+            exposure.check(db, "x", "holdout", {"observations": (known("NEW"), "date")})
+
+    def test_the_question_ahead_says_that_training_would_stop(self):
+        self.real("panel", known())
+        order = self.desk.order()
+        self.desk.split("panel")
+        with patch.dict(os.environ, {"JARVIS_EXPOSURE_FILE": str(self.root / "absent/register")}):
+            found = monitoring.preflight(self.desk.state, order, ["panel"])
+        self.assertEqual((found["may_start"], found["checks"]["exposure_register"]["status"]), (False, "failed"))
+        self.assertIn("No study is run without the register. Connect or create the folder", found["checks"]["exposure_register"]["reason"])
 
     def test_looks_from_an_older_version_count(self):
         self.real("first", known())
@@ -526,7 +1022,10 @@ class OldSplits(JournalCase):
 
     def test_an_old_result_is_read_as_before_and_never_newly_validated(self):
         self.real("first", known())
-        run = self.desk.holdout("first")
+        # Earlier writers did not commit 0.8.4's study proof. Retaining it here
+        # would simulate editing a modern result instead of reading an old one.
+        with patch.object(outcomes, "witness"):
+            run = self.desk.holdout("first")
         # What the previous version saved: the same record without the new field.
         with closing(sqlite3.connect(self.desk.state / "journal.sqlite3")) as db, db:
             for column in ("input", "output"):
@@ -677,6 +1176,85 @@ class Named(unittest.TestCase):
         self.assertTrue(identified)
         self.assertTrue(exposure._keys(first)[0] & (same | maybe))  # One instrument over one time, whatever the columns are called.
         self.assertTrue(exposure._keys(second)[0] & same)  # The same row, seen by a method that names nothing.
+
+
+def by_brief(rows, column="currency", **added):
+    """The rows with their instrument under a name that only a brief knows, and ``added`` columns as functions of the row number."""
+    return [{**{column if name == "instrument" else name: value for name, value in row.items()}, **{name: change(number) for name, change in added.items()}}
+            for number, row in enumerate(rows)]
+
+
+class NamedByTheBrief(JournalCase):
+    """No file has a standard name for the column that holds the instrument, so a brief names it, and another brief may name another column."""
+    JUNE = {"training": ("2025-06-02", "2025-06-03", "2025-06-04"), "holdout": ("2025-06-05", "2025-06-06", "2025-06-09")}
+    FILLED = {"filler": lambda _: "1", "bucket": lambda number: f"B-{number}"}
+
+    def two(self, first, column, later, other_column, *, cutoff=CUTOFF):
+        """Look at ``first`` in one journal and at ``later`` in another, with one shared register. Returns what each holdout says."""
+        self.number = getattr(self, "number", 0) + 1
+        self.share_register(f"register-{self.number}")
+        method = json.loads((ROOT / "recipes/index-options.json").read_text(encoding="utf-8"))
+        said = []
+        for name, desk, rows, named, split in ((f"first-{self.number}", Desk(self.root / f"a{self.number}"), first, column, CUTOFF),
+                                               (f"later-{self.number}", Desk(self.root / f"b{self.number}"), later, other_column, cutoff)):
+            self.real(name, rows)
+            settings = {"analysis_method": {**method, "instrument_column": named}} if named else {}
+            result = desk.holdout(name, "first" if not said else "second", split, claim="estimate", **settings)
+            said.append((freshness(result), result["output"]["exposure"]["note"]))
+        return said
+
+    def test_another_column_named_as_the_instrument_does_not_make_data_new(self):
+        rows = by_brief(known(), **{"bucket": lambda number: f"A{number}"})
+        copy = by_brief(known(), **self.FILLED)
+        cases = {"in the second study": (rows, "currency", copy, "bucket"),
+                 "in the first study": (by_brief(known(), bucket=self.FILLED["bucket"]), "bucket", copy, "currency"),
+                 "in the first study, then a standard name": (by_brief(known(), bucket=self.FILLED["bucket"]), "bucket", by_brief(known(), "instrument", **self.FILLED), None),
+                 "with a renamed column": (rows, "currency", by_brief(known(), "pair", **self.FILLED), "pair"),
+                 "with an added number as the instrument": (rows, "currency", copy, "filler"),
+                 "with an added text column only": (by_brief(known()), "currency", by_brief(known(), bucket=self.FILLED["bucket"]), "bucket")}
+        for name, files in cases.items():
+            with self.subTest(name):
+                first, later = self.two(*files)
+                self.assertEqual(first[0], "fresh")
+                self.assertIn(later[0], ("unknown", "repeated"))
+
+    def test_an_added_number_alone_is_still_a_repeat(self):
+        self.assertEqual(self.two(by_brief(known()), "currency", by_brief(known(), filler=self.FILLED["filler"]), "currency")[1][0], "repeated")
+
+    def test_other_days_are_new_under_any_name(self):
+        for name, first, column in (("after a study by a brief", by_brief(known()), "currency"), ("after a standard name", known(), None)):
+            with self.subTest(name):
+                later = by_brief(known("BBB", **self.JUNE, iv_after=moved))
+                self.assertEqual(self.two(first, column, later, "currency", cutoff="2025-06-04")[1][0], "fresh")
+
+    def test_a_look_without_recorded_days_cannot_be_ruled_out_for_a_brief(self):
+        """An earlier build recorded no days. A standard name is compared as before."""
+        june = known("BBB", **self.JUNE, iv_after=moved)
+        for column, rows, expected in (("currency", by_brief(june), "unknown"), (None, june, "fresh")):
+            order = {"analysis_method": {"instrument_column": column}} if column else None
+            with self.subTest(column), self.empty_register() as register:
+                with patch.object(exposure, "_place", lambda *_: (set(), False, set()), create=True):
+                    earlier = exposure._keys({"observations": (known(), "date")})[0]
+                exposure._add(register, "first", "holdout", "one", earlier, "x")
+                said = exposure._compared(register, True, "two", "holdout", exposure._keys({"observations": (rows, "date")}, order), False)
+                self.assertEqual(said["holdout_freshness"], expected)
+
+    @contextmanager
+    def empty_register(self):
+        with closing(sqlite3.connect(":memory:")) as register:
+            register.execute("CREATE TABLE looks (seq INTEGER PRIMARY KEY, look TEXT, role TEXT, data TEXT, part TEXT, status TEXT)")
+            register.execute("CREATE TABLE seen (digest TEXT, part TEXT, PRIMARY KEY (digest, part))")
+            yield register
+
+    def test_panel_rows_are_placed_like_any_rows(self):
+        rows = [{"opened": f"2025-03-{day:02}", "closed": f"2025-03-{day + 1:02}", "pair": f"C{day}", "return": f"0.0{day}"} for day in range(3, 8)]
+        order = {"analysis_method": {"instrument_column": "pair", "entry_column": "opened", "session_column": "closed"}}
+        copy = [{**row, "filler": "1", "bucket": f"B{number}"} for number, row in enumerate(rows)]
+        redirected = {"analysis_method": {**order["analysis_method"], "instrument_column": "bucket"}}
+        with self.empty_register() as register:
+            exposure._add(register, "first", "holdout", "one", exposure._keys({"observations": (rows, "closed")}, order)[0], "x")
+            said = exposure._compared(register, False, "two", "holdout", exposure._keys({"observations": (copy, "closed")}, redirected), False)
+        self.assertEqual(said["holdout_freshness"], "unknown")
 
 
 class Chance(unittest.TestCase):

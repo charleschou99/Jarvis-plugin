@@ -17,7 +17,7 @@ from mcp.client.stdio import stdio_client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT)]
-from kit import extension
+from kit import extension, methods
 from lab import engine
 
 MANIFEST = json.loads((ROOT / "clients/claude/manifest.json").read_text(encoding="utf-8"))
@@ -73,7 +73,7 @@ class Values(Case):
         self.assertEqual(list(form), list(extension.SETTINGS))
         self.assertEqual({name: field["title"] for name, field in form.items()}, {name: title for name, (title, _, _) in extension.SETTINGS.items()})
         self.assertEqual({name: field["type"] for name, field in form.items()},
-                         {name: {"name": "string", "folder": "directory", "register": "directory"}.get(kind, "file") for name, (_, _, kind) in extension.SETTINGS.items()})
+                         {name: {"name": "string", "digest": "string", "folder": "directory", "register": "directory"}.get(kind, "file") for name, (_, _, kind) in extension.SETTINGS.items()})
         for name, field in form.items():
             self.assertEqual((field["required"], "default" in field), (False, False), name)
             self.assertLess(len(field["description"]), 220, name)
@@ -85,6 +85,19 @@ class Values(Case):
         self.assertEqual(found, {"JARVIS_STATE_DIR": str(self.state), "JARVIS_PRINCIPAL": "ana", "JARVIS_WORKSPACE": "macro", "JARVIS_RESEARCH_DATA": str(data),
                                  "JARVIS_RESEARCH_PYTHON": str(Path(sys.executable)), "JARVIS_DATASETS_FILE": str(datasets)})
         self.assertEqual(self.apply(state_dir="~"), {"JARVIS_STATE_DIR": str(self.home)})
+
+    def test_independent_history_uses_two_distinct_files_outside_the_record_folder(self):
+        active = self.folder / extension.REGISTER
+        checkpoint = self.folder / "witness.db"
+        checkpoint.touch()
+        fields = dict(state_dir=self.state, shared_register=self.folder)
+        self.refused("Independent history checkpoint", "enrolled register", history_checkpoint=checkpoint, **fields)
+        active.touch()
+        self.refused("Independent history checkpoint", "separate", history_checkpoint=active, **fields)
+        inside = self.state / "inside.db"
+        inside.touch()
+        self.refused("Independent history checkpoint", "outside", history_checkpoint=inside, **fields)
+        self.assertEqual(self.apply(history_checkpoint=checkpoint, **fields)["JARVIS_EXPOSURE_AUTHORITY"], str(checkpoint))
 
     def test_the_shared_register_is_a_file_in_the_chosen_folder(self):
         there = str(self.state / extension.REGISTER)
@@ -104,6 +117,13 @@ class Values(Case):
             for computer in computers:
                 with self.subTest(label, computer=computer):
                     self.assertEqual(self.apply(computer, **settings), computer)
+
+    def test_wrong_private_methods_do_not_stop_jarvis(self):
+        missing = str(self.folder / "missing")
+        found = self.apply(private_methods=missing, private_methods_sha256="latest")
+        self.assertEqual(found, {methods.FOLDER_ENV: missing, methods.PIN_ENV: "latest"})
+        with mock.patch.dict(os.environ, found):
+            self.assertIn("no SHA-256", methods.private().problem)
 
     def test_a_wrong_value_names_the_setting(self):
         missing, file, own = self.folder / "missing", self.datasets(), Path.cwd()

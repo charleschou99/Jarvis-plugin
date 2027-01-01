@@ -1,5 +1,6 @@
 """Journaled research operations shared by MCP, the demo and the developer CLI."""
 from contextlib import suppress
+from contextvars import ContextVar
 import csv
 import json
 from pathlib import Path
@@ -8,15 +9,20 @@ import sqlite3
 from types import SimpleNamespace
 import uuid
 
-from . import approval, blind, datasets, exposure, gate, monitoring, profiles, readiness, research, scope, specification, standing, study
+from . import checks as rules
+from . import period_execution
+from . import approval, blind, datasets, exposure, gate, methods, monitoring, outcomes, plan, profiles, readiness, research, scope, specification, standing, study
 from .store import MALFORMED, Journal, Unreadable, clean, coded, described, digest, encode, loads, read, told
 from .telemetry import Trace
 
 ROOT = Path(__file__).resolve().parents[1]
+_planned_experiment = ContextVar("planned_experiment", default=None)
 TRIALS = {"trial-discovery": "discovery", "trial-study": "study"}
 FACTORY = {"discovery": "discovery", "framing": "framing", "approve": "framing", "order": "study",
            "study": "study", "engineering": "engineering", "recipe-review": "engineering", **TRIALS}
 SCOPED = ("discovery", "framing", "approve", "order", "study", "recipe-review")
+# What starts, approves or runs research. A running server or worker refuses it once the files of Jarvis changed. Reading is not in this list.
+RUNS = (*SCOPED, *TRIALS, "split-dataset", "freeze-training", "engineering")
 
 
 def failure(exc, kind=None, code="unexpected"):
@@ -57,6 +63,8 @@ DECISION = ("readiness_sha256", "person", "accepted_warnings")  # What a person 
 
 
 def study_inputs(args, db, order, run_id):
+    if args.partition != "training" and period_execution.requested(order):
+        raise coded("request_invalid", period_execution.TRAINING_ONLY)
     if any(path is not None for path in (args.data, args.ledger, args.marks)):
         raise coded("rows_not_registered", "Unverified CSV inputs cannot bypass splitting. Register the snapshots and record their splits.")
     if args.dataset_id is None or (args.ledger_dataset_id is None) != (args.marks_dataset_id is None):
@@ -65,6 +73,9 @@ def study_inputs(args, db, order, run_id):
         return confirmation_inputs(args, db, order, run_id)
     identifiers = dict(zip(datasets.KINDS, (args.dataset_id, args.ledger_dataset_id, args.marks_dataset_id)))
     catalog = datasets.registry(ROOT, bundled_only=args.bundled_only)
+    # All names and kinds first. Otherwise a ledger of the wrong kind is told as a missing split of another input.
+    datasets.require_registered(catalog, tuple(identifiers.values()))
+    scope.check_observations(order["approved"], args.dataset_id, catalog)
     records = {kind: datasets.require_split(db, catalog, identifier, kind)
                for kind, identifier in identifiers.items() if identifier is not None}
     method = profiles.analysis_method(order)
@@ -82,15 +93,25 @@ def study_inputs(args, db, order, run_id):
             raise coded("split_does_not_fit", "Split P&L inputs on their accounting date column.")
 
     training_ids = {kind: record["partitions"]["training"]["partition_id"] for kind, record in records.items()}
-    with db.db:
-        exposure.update_lineage(db)
     freezes = [datasets.frozen_training(db, identifiers[kind]) for kind in records]
-    matches = [receipt is not None and receipt["order_id"] == args.parent
-               and receipt["training_partitions"] == training_ids for receipt in freezes]
+    matches = [isinstance(receipt, dict) and receipt.get("order_id") == args.parent
+               and receipt.get("training_partitions") == training_ids for receipt in freezes]
     if args.partition == "holdout" and not all(matches):
         raise coded("not_frozen", "Freeze a successful training run for this work order and these exact inputs before holdout.")
     if any(receipt and not matches[index] for index, receipt in enumerate(freezes)):
         raise coded("already_frozen", "Training choices for these datasets have already been frozen.")
+    if args.partition == "holdout":
+        receipt = freezes[0]
+        if any(copy != receipt for copy in freezes):
+            raise coded("not_frozen", "The inputs do not share one exact training freeze.")
+        readiness.require_opened(db, receipt)
+        training = completed(db, receipt["training_run_id"], "study")
+        if digest(training) != receipt["training_output_sha256"]:
+            raise coded("training_changed", "The frozen training run no longer matches its recorded output.")
+        monitoring.require_source(catalog, list(filter(None, identifiers.values())))
+    # Migrating older splits can load stored rows. Do it after access checks.
+    with db.db:
+        exposure.update_lineage(db)
     for kind, receipt in zip(records, freezes):
         datasets.require_intervals(db, catalog, method, records[kind])
         if receipt is None and (other := datasets.frozen_alias(db, catalog, identifiers[kind], method)):
@@ -99,15 +120,14 @@ def study_inputs(args, db, order, run_id):
 
     payload = {}
     if args.partition == "holdout":
-        receipt = freezes[0]
-        training = completed(db, receipt["training_run_id"], "study")
-        if digest(training) != receipt["training_output_sha256"]:
-            raise coded("training_changed", "The frozen training run no longer matches its recorded output.")
         payload["training_run_id"] = receipt["training_run_id"]
         if "fitted_parameters" in training:
             payload["fitted_parameters"] = training["fitted_parameters"]
         gate.release_holdout()
     provenance = {kind: datasets.partition_provenance(record, args.partition) for kind, record in records.items()}
+    if approved := _planned_experiment.get():
+        from . import research_cycle
+        payload.update(research_cycle.at_boundary(args, order, provenance, approved))
     selected = {kind: datasets.partition_rows(db, record["partitions"][args.partition]) for kind, record in records.items()}
     gate.same_study()
     # The look is on disk before any row goes further. Whatever happens next, the holdout stays used.
@@ -177,6 +197,7 @@ def execute(args, db, desk, trace, payload):
         if problem := specification.too_wide(stated.get("specification") or {}, stated):
             raise coded("tolerance_too_wide", problem)
         result = profiles.frame(payload["profile_snapshot"])
+        plan.require_consistent(result["brief"])
         if args.live and result["readiness"] == "review":
             review = research.cold_review(research.provider(), trace, payload["profile_snapshot"]["research"],
                                           payload["profile_snapshot"]["topic_snapshot"], result["brief"])
@@ -208,6 +229,11 @@ def execute(args, db, desk, trace, payload):
                                prior_session_reference=payload.get("prior_session_reference"),
                                partition=args.partition, fitted_parameters=payload.get("fitted_parameters"),
                                input_provenance=payload.get("input_provenance"), report_overlap=True)
+        rules.require_reconciled(order, payload["rows"], result,
+                                 provenance=payload.get("input_provenance"), partition=args.partition, inputs=payload)
+        # These links come exclusively from the journal. A method cannot create a training ancestor.
+        if any(key in result and key not in payload for key in ("input_provenance", "training_run_id", "exposure")):
+            raise coded("evidence_incomplete", "A method supplied a study link that the journal did not record.")
         return {**result, **{key: payload[key] for key in ("input_provenance", "training_run_id", "exposure") if key in payload}}
     if action == "recipe-review":
         if not args.profile or args.revision is None:
@@ -287,7 +313,7 @@ def decide_scope(args, db, parent, context):
             profile = {"topic_id": new[0], "topic_snapshot": topic, "research": design}
         profiles.check_scope(args.state, profile)
     elif args.action == "recipe-review":
-        recipe_review_scope(args.state, context, read(ROOT / "recipes" / args.recipe))
+        recipe_review_scope(args.state, context, read(methods.candidate(args.recipe, ROOT)[1]))
     elif getattr(args, "legacy_session", None):
         raise scope.ScopeError("method", "An imported framing session names no cataloged financial method.",
                                "Frame the question under a supported topic instead.")
@@ -295,10 +321,14 @@ def decide_scope(args, db, parent, context):
         entry = approved_scope(args.state, db, parent, args.action, context)
         if args.action == "study":
             catalog = datasets.registry(ROOT, bundled_only=args.bundled_only)
-            scope.check_source(entry, catalog[args.dataset_id]["evidence"])
             assets = approved_assets(args.state, db, parent, context)
+            approved = db.get(parent)["output"]["approved"]
+            scope.check_observations(approved, args.dataset_id, catalog, confirmation=getattr(args, "partition", None) == "confirmation")
             for name in filter(None, (args.dataset_id, getattr(args, "ledger_dataset_id", None), getattr(args, "marks_dataset_id", None))):
-                scope.check_data(name, catalog.get(name, {}).get("asset_class"), assets)
+                if name not in catalog:
+                    raise coded("dataset_unknown", f"Unknown dataset ID: {name}.")
+                scope.check_source(entry, catalog[name]["evidence"])
+                scope.check_data(name, catalog[name].get("asset_class"), assets)
 
 
 def recipe_review_scope(state, profile, candidate):
@@ -445,7 +475,15 @@ def run(args, db):
         config["tags"] = [*config["tags"], "manual-trial", "harness-" + args.harness]
     trace = Trace(factory, args.action, config, args.trace)
     # Keep the identifying arguments as evidence even when the full input cannot be recorded.
-    rid = db.start(factory, args.action, stored_parent, identifiers, trace.info)
+    try:
+        rid = db.start(factory, args.action, stored_parent, identifiers, trace.info)
+    except MALFORMED:
+        # Registering an attempt consults the latest related attempt and the
+        # freeze before a study has a run ID. A damaged entry can stop even
+        # that transaction. Report the refusal without quoting stored data.
+        if args.action == "study" and args.partition in ("holdout", "confirmation"):
+            raise coded("record_unreadable", "The attempt history or training freeze cannot be read. No study was started.") from None
+        raise
     payload = {**identifiers, "desk": desk, "arguments": dict(arguments)}
     input_error = None
     try:
@@ -556,6 +594,17 @@ def show(db, run_id, state=None):
         return found
 
 
+def _study_evidence(db, run_id, events):
+    """A changed action cannot turn a recorded study into an unchecked operation."""
+    if any(e["kind"] == "eval" and (e.get("details") or {}).get("criteria") == "study/v1" for e in events):
+        return True
+    for table in ("study_proofs", "outcome_receipts", "outcome_index"):
+        if (db.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                and db.db.execute(f"SELECT 1 FROM {table} WHERE run_id=?", (run_id,)).fetchone()):
+            return True
+    return False
+
+
 def _readable_part(db, run_id):
     """What can still be read of a damaged run, to look at. It has no evidence hash, so nothing can be recorded or approved on it."""
     row = dict(db.db.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone())
@@ -580,15 +629,73 @@ def _readable_part(db, run_id):
             events.append({**dict(event), "details": details})
         except MALFORMED:
             damaged.append(f"event {event['seq']}")
-    return {"run_id": run_id, "status": "unreadable", "output": parts.get("output"), "eval": None, "evidence_sha256": None,
+    output = parts.get("output")
+    if row["action"] != "study" and "action" not in damaged and _study_evidence(db, run_id, events):
+        damaged.append("action")
+    if row["action"] == "study" or "action" in damaged:
+        # A valid JSON fragment cannot establish the study result. Comparisons
+        # and reviewer events can repeat it, so retain only their location.
+        output = {"withheld": "The study record is unreadable. Its results and costs cannot be verified."}
+        events = [{**event, "details": None} for event in events]
+    return {"run_id": run_id, "status": "unreadable", "output": output, "eval": None, "evidence_sha256": None,
+            "evidence_status": "unverifiable",
             "events": events, "unreadable": [{"record": name, "what": "This part of the record cannot be read."} for name in damaged],
             "note": "Parts of this record cannot be read, so nothing may rely on any of it. Restore the state folder from a backup."}
+
+
+def _reads(db, run):
+    """Show caveats without changing the evidence behind the record."""
+    try:
+        known = outcomes.intact(db, run)
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, sqlite3.Error) as problem:
+        if getattr(problem, "code", None) in exposure.REVIEW:
+            state = "repeated" if problem.code == "overlap" else "unknown"
+            review = {"holdout_freshness": state, "checked_against": "shared register", "note": str(problem)}
+            return {"shows": str(problem), "output": {"withheld": str(problem), "exposure": review},
+                    "evidence_status": "unverifiable"}
+        known = False
+    if not known:
+        message = "This result cannot be verified against the original records. Do not rely on its numbers. Restore the evidence or replay the original calculation."
+        return {"shows": message, "output": {"withheld": message}, "evidence_status": "unverifiable"}
+    said, output = outcomes.left_open(db, run), outcomes.readable(db, run)
+    return {**({"shows": said} if said else {}), **({"output": output} if output is not run["output"] else {})}
+
+
+def _study_view(db, run):
+    shown = _reads(db, run)
+    withheld = "withheld" in (shown.get("output") or {})
+    if withheld:
+        shown["evidence_status"] = "unverifiable"
+    return {**shown, **blind.notes(db, run["id"], run["output"], withheld=withheld)}
+
+
+def _failed_conflict(db, run, checks):
+    """A failure can have its own index and receipt, but never a successful study proof."""
+    return (outcomes.inconsistent(run) or (checks or {}).get("verdict") == "provisional_pass"
+            or "failure" in (checks or {}) and checks["failure"] != run["output"]
+            or db.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='study_proofs'").fetchone()
+            and db.db.execute("SELECT 1 FROM study_proofs WHERE run_id=?", (run["id"],)).fetchone())
+
+
+def event_details_readable(db, run_id):
+    """Journal entries can quote a study's measurements, including both sides of a comparison."""
+    try:
+        run = db.get(run_id)
+        if run["action"] != "study":
+            return not _study_evidence(db, run_id, db.entries(run_id))
+        if run["status"] != "ok":
+            return not _failed_conflict(db, run, evidence(db, run)[0])
+        return "withheld" not in (_reads(db, run).get("output") or {})
+    except (ValueError, *MALFORMED, sqlite3.Error):
+        return False
 
 
 def _show(db, run_id, state):
     stored = db.get(run_id)
     checks, fingerprint = evidence(db, stored)
     events = list(db.entries(run_id))
+    if stored["action"] != "study" and _study_evidence(db, run_id, events):
+        return _readable_part(db, run_id)
     resolved = {e["details"]["issue"] for e in events if e["kind"] == "resolution"}
     result = {"run_id":run_id, "status":stored["status"], "factory":stored["factory"], "output":stored["output"],
               "eval":checks, "evidence_sha256":fingerprint, "trace":stored["telemetry"].get("status"),
@@ -596,15 +703,33 @@ def _show(db, run_id, state):
               "human_reviews":[{"event_id": e["seq"], **e["details"]} for e in events if e["kind"] == "human_review"]}
     if stored["action"] == "approve" or result["human_reviews"]:
         result["approval_identity"] = gate.approval_identity(stored if stored["action"] == "approve" else None)
+    if stored["action"] == "study" and stored["status"] != "ok":
+        # A failed or unfinished record cannot carry a successful calculation,
+        # even if a later edit made its output look like one. Keep true errors readable.
+        if _failed_conflict(db, stored, checks):
+            result.update(output={"withheld": outcomes.CONFLICT}, evidence_status="unverifiable", shows=outcomes.CONFLICT)
     if stored["action"] == "study" and stored["status"] == "ok":
         # The stored word stays as it is, because 0.8 reads the same records.
         result["eval_meaning"] = "provisional_pass says only that the calculation ran to its end. Whether the result met its criteria stands in grade."
-        result.update(blind.notes(db, run_id, stored["output"]))
+        result.update(_study_view(db, stored))
         if opened := readiness.shown(db, stored):
             result["opening"] = opened
         from . import validation  # It imports this module.
         if graded := validation.shown(state or scope.folder(db), run_id):
             result["grade"] = graded
+        from . import revisions
+        folder = state or scope.folder(db)
+        # A direct withdrawal takes precedence over changes to linked studies.
+        if not standing.notes(folder, run_id) and (change := revisions.support(folder, run_id, required=bool(stored["input"].get("prerequisites")))):
+            result["support"] = change
+            if change["status"] == "suspended" and "grade" in result:
+                result["grade"] = revisions.reserved(result["grade"], change)
+        registration, note = exposure.accounting(db, run_id)
+        if registration != "registered":
+            result["registration"] = {"status": registration, "note": note}
+    if result.get("evidence_status") == "unverifiable":
+        # Free text in a review, issue or failed evaluation can quote the result.
+        result.update(eval=None, human_reviews=[], open_issues=[])
     result.update(standing.shown(state or scope.folder(db), run_id))
     if stored["action"] in TRIALS:
         result["trial"] = stored["input"]
@@ -623,7 +748,10 @@ def operate(state, action, *, topic=None, profile=None, revision=None, trace="of
         gate.record(run_id)
     if action == "list-datasets":
         catalog = gate.datasets_shown(datasets.registry(ROOT, bundled_only=bundled_only))
-        return {"datasets": standing.catalog(state, [datasets.metadata(key, entry) for key, entry in catalog.items()])}
+        # Expose only the asset class of an accessible dataset. Keep split metadata and old receipts unchanged.
+        visible = [{**datasets.metadata(key, entry), **({"asset_class": entry["asset_class"]} if "asset_class" in entry else {})}
+                   for key, entry in catalog.items()]
+        return {"datasets": standing.catalog(state, visible)}
     # Omitted options are part of historical journal inputs and their evidence digests.
     if action == "study":
         options = dict(data=None, ledger=None, marks=None, unverified_source=None, partition="training",
@@ -677,6 +805,6 @@ def operate(state, action, *, topic=None, profile=None, revision=None, trace="of
         if action in ("approve", "order") and result["status"] == "ok":
             approved = result["run_id"] if action == "approve" else args.parent
             return {**result, "approval_identity": gate.approval_identity(db.get(approved) if approved else None)}
-        return {**result, **blind.notes(db, result["run_id"], result["output"])} if action == "study" and result["status"] == "ok" else result
+        return {**result, **_study_view(db, db.get(result["run_id"]))} if action == "study" and result["status"] == "ok" else result
     finally:
         db.db.close()

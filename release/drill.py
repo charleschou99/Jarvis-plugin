@@ -8,6 +8,7 @@ opens your journal, registry or policy, and it falls back to no other bundle. Ev
 --limits they are compared with "drill" in a file like the one JARVIS_LIMITS_FILE names. Without, no limit is claimed.
 """
 import argparse
+from collections import Counter
 from contextlib import closing
 import hashlib
 import json
@@ -120,7 +121,7 @@ class Drill(FundCase):
         self.install()
 
     def ordered(self, idea, earlier=0):
-        """``earlier`` is the number of ideas tried before, which an honest evidence plan states."""
+        """Declare all relevant earlier attempts, including distinct questions on the same design."""
         request = json.loads((ROOT / "examples/index-request.json").read_text(encoding="utf-8"))
         request.update(hypothesis=f"The {idea} idea predicts a change.", question=f"What does the {idea} idea show?",
                        validation_criteria={"min_sample_size": 1, "mean_excess_above": "0.1"}, round_trip_cost="0.10")
@@ -150,7 +151,7 @@ class Drill(FundCase):
         study = {"parent": order, "dataset_id": "final", "partition": "holdout"}
         return self.signed("study", study)["output"]["exposure"]["holdout_freshness"]
 
-    def signed(self, action, values):
+    def signed(self, action, values, *, refused_for=None):
         """Run a command and have signed what it asks for. A decision holds once, so a repeat needs new ones."""
         subjects = self.subjects.setdefault((action, json.dumps(values)), [])
         for subject in subjects:
@@ -161,6 +162,10 @@ class Drill(FundCase):
                 break
             subjects.append(self.wanted(text))
             self.decide(subjects[-1])
+        if refused_for is not None:
+            self.assertEqual(code, 1, text)
+            self.assertIn(refused_for, text)
+            return
         self.assertEqual(code, 0, text)
         return json.loads(text)
 
@@ -178,6 +183,50 @@ class Drill(FundCase):
         answer = blind_reference.answer(self.ok("blind-packet", {"run_id": run["run_id"]}))
         return self.ok("blind-compare", answer)["outcome"]
 
+    def snapshot(self):
+        """Check the current commit separately from the rows that must survive."""
+        register = self.root / "register" / "shared.sqlite3"
+        state, shared = dump(self.state), dump(register.parent)
+        head = shared["shared.sqlite3:history_head"]
+        self.assertEqual(len(head), 1)
+        token, revision = head[0]
+        self.assertRegex(token, r"^[0-9a-f]{64}\Z")
+        self.assertRegex(revision, r"^[0-9a-f]{32}\Z")
+        looks = shared["shared.sqlite3:looks"]
+        self.assertTrue(looks)
+        self.assertEqual(sorted(row[0] for row in looks), list(range(1, len(looks) + 1)))
+        seq, look, _, _, part, _ = max(looks)
+        # dump also exposes the configured register as exposure.sqlite3 in both folders.
+        for tables, prefix in ((state, "exposure.sqlite3:"), (shared, "exposure.sqlite3:"), (shared, "shared.sqlite3:")):
+            self.assertEqual(tables.pop(prefix + "history_head"), head)
+            self.assertEqual(tables[prefix + "register_identity"], [[token]])
+            self.assertEqual(tables[prefix + "checkpoint_writer"], [])
+            self.assertCountEqual(tables[prefix + "looks"], looks)
+        latest = register.name + ".latest"
+        for suffix, table, expected in (
+                (".checkpoint", "last_commit", (1, token, seq, look, part, latest, revision)),
+                (".latest", "history_head", (token, revision))):
+            path = register.with_name(register.name + suffix)
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertEqual(db.execute(f"SELECT * FROM {table}").fetchall(), [expected], path.name)
+        return (state, shared), revision
+
+    def check_progress(self, before, after):
+        old_tables, previous = before
+        new_tables, current = after
+        self.assertNotEqual(current, previous, "New reservations did not advance the commit")
+        for old, new in zip(old_tables, new_tables, strict=True):
+            for name, rows in old.items():
+                if not name.endswith(":sqlite_sequence"):
+                    missing = Counter(map(tuple, rows)) - Counter(map(tuple, new[name]))
+                    self.assertFalse(missing, f"{name} lost or changed a row")
+        key = "shared.sqlite3:looks"
+        self.assertGreater(len(new_tables[1][key]), len(old_tables[1][key]))
+        key = "journal.sqlite3:attempts"
+        attempts = len(old_tables[0][key]), len(new_tables[0][key])
+        self.assertGreater(attempts[1], attempts[0])
+        return attempts
+
     def practise(self):
         self.clock = time.perf_counter()
         approved = self.tree = install(self.bundle, self.digest, self.root / "approved")
@@ -193,8 +242,13 @@ class Drill(FundCase):
         frozen = self.ordered("frozen", earlier=1)
         self.freeze(self.studied(frozen, "final"))
         self.assertEqual(self.opened(frozen), "fresh")
+        proposal = {"order_id": frozen, "names": ["final"], "partition": "holdout"}
+        look = self.ok("preflight", proposal)["checks"]["holdout"]["reason"]
+        self.assertIn("was used 1 time(s) before", look)
+        self.assertNotEqual(self.opened(frozen), "fresh")
         self.revoke(who=BEN)
-        self.step("install the approved bundle and work with it", bundle_sha256=self.digest, build=good_build)
+        self.step("install the approved bundle and work with it", bundle_sha256=self.digest, build=good_build,
+                  exploratory_repeat=look)
 
         faulty = self.root / "faulty"
         shutil.copytree(approved, faulty)
@@ -234,7 +288,7 @@ class Drill(FundCase):
         self.assertEqual(self.checked(other), "agreed")
         self.step("unrelated work goes on in the approved build while the incident is open", run=other["run_id"])
 
-        before = dump(self.state), dump(self.root / "register")
+        before = self.snapshot()
         self.tree = install(self.bundle, self.digest, self.root / "restored")
         restored = self.ok("preflight", {"order_id": first, "names": ["fomc"]})
         self.assertEqual((restored["running_build"], restored["may_start"]), (good_build, True))
@@ -254,20 +308,22 @@ class Drill(FundCase):
         self.assertEqual((again["output"]["mean_excess_change"], self.checked(again)), (good["output"]["mean_excess_change"], "agreed"))
         self.step("the faulty build is refused and the same question gives the right result", result=again["output"]["mean_excess_change"])
 
-        look = self.ok("preflight", {"order_id": frozen, "names": ["final"], "partition": "holdout"})["checks"]["holdout"]["reason"]
-        self.assertIn("was used 1 time(s) before", look)
-        self.assertNotEqual(self.opened(frozen), "fresh")
-        self.step("the holdout that was opened before stays used, and its second result is exploratory", check=look)
+        # Restoring the build must retain the earlier looks. Additional
+        # attempts now make that same plan ineligible even for a repeat.
+        previous = self.snapshot()
+        stale = self.ok("preflight", proposal)["checks"]["holdout"]
+        self.assertEqual(stale["status"], "failed")
+        self.assertIn("3 earlier attempts", stale["reason"])
+        self.assertIn("plan states 1", stale["reason"])
+        self.signed("study", {"parent": frozen, "dataset_id": "final", "partition": "holdout"},
+                    refused_for="3 earlier attempts")
+        self.assertEqual(self.snapshot()[0][1]["shared.sqlite3:looks"], previous[0][1]["shared.sqlite3:looks"])
+        self.step("the stale plan cannot open data after additional attempts", check=stale["reason"])
 
         with self.as_user(BEN):
             self.assertIn("Reason code: grant_missing.", self.cli("show", {"run": good["run_id"]})[1])
         self.assertEqual(os.environ["JARVIS_PRINCIPAL"], ANA)
-        after = dump(self.state), dump(self.root / "register")
-        for old, new in zip(before, after):
-            for name, rows in ((name, rows) for name, rows in old.items() if not name.endswith(":sqlite_sequence")):
-                self.assertEqual([row for row in rows if row not in new[name]], [], f"{name} lost or changed a row")
-        attempts = len(before[0]["journal.sqlite3:attempts"]), len(after[0]["journal.sqlite3:attempts"])
-        self.assertGreater(attempts[1], attempts[0])
+        attempts = self.check_progress(before, self.snapshot())
         self.step("the revoked grant stays revoked, and no attempt or look at data was lost", attempts_before=attempts[0], attempts_after=attempts[1])
 
 

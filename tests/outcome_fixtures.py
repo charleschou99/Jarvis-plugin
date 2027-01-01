@@ -45,11 +45,11 @@ def packet_registry(directory):
     return manifest, packets
 
 
-async def packet_studies(session, selections=None, after_first=None):
+async def packet_studies(session, selections=None, after_first=None, *, plan=PLAN):
     """The training reports. ``after_first`` gets the first one before any other panel is studied, so that its holdout is opened as the plan says."""
     example = await call(session, 'jarvis_get_example', {'topic': 'index-options'})
     request = {**example['request'], 'round_trip_cost': '0.30',
-               'event_definition': 'Synthetic one-month ATM index-option events', 'evidence_plan': PLAN}
+               'event_definition': 'Synthetic one-month ATM index-option events', 'evidence_plan': plan}
     draft = await call(session, 'jarvis_frame_brief', {'topic': 'index-options', 'request': request})
     assert draft['output']['readiness'] == 'review', draft
     decision = await call(session, 'jarvis_approve_brief', {'draft_id': draft['run_id'],

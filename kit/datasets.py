@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import re
 
-from . import exposure, scope, validity
+from . import exposure, methods, scope, validity
 from .store import clean, coded, digest, encode, loads, now, read
 
 
@@ -120,9 +120,8 @@ def validate_method_split(method, rule, root):
     module = method.get("module") or ("paired_event_change" if method.get("id") == "paired-event-change" else None)
     if not isinstance(module, str) or not module.isidentifier():
         raise coded("method_missing", "Select an installed analysis method.")
-    path = root / "recipes" / (module + ".py")
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+        tree = ast.parse(methods.source(module, root).decode("utf-8-sig"))
         declarations = [node for node in tree.body if isinstance(node, ast.Assign)
                         and any(isinstance(target, ast.Name) and target.id == "SPLIT_KIND" for target in node.targets)]
         capability = ast.literal_eval(declarations[0].value) if len(declarations) == 1 else "chronological"
@@ -226,11 +225,8 @@ def _out_of_order(label, following, wrong, total):
 def _periods(root, columns, rule):
     """The holding periods in this file that an installed method declares. The split may come before the work order."""
     found = []
-    for path in sorted((root / "recipes").glob("*.json")) if rule["kind"] == "chronological" else ():
-        try:
-            periods = _interval_columns(read(path))
-        except (OSError, ValueError, AttributeError):
-            continue
+    for settings in methods.settings_files(root) if rule["kind"] == "chronological" else ():
+        periods = _interval_columns(settings) if isinstance(settings, dict) else None
         if periods and rule["date_column"] in periods and set(periods) <= set(columns) and periods not in found:
             found.append(periods)
     return found
@@ -345,10 +341,20 @@ def _trainable(identifier, record):
     if "training" not in record["partitions"]:
         raise coded("dataset_used", f"{identifier} was recorded as the data of a confirmation, so it has no training part. Use other data for a new study.")
 
-def require_split(db, catalog, identifier, kind):
+def _registered(catalog, identifier, kind):
     entry = catalog.get(identifier)
     if entry is None or entry["kind"] != kind:
         raise coded("dataset_unknown", f"Unknown {kind} dataset ID: {identifier}.")
+    return entry
+
+def require_registered(catalog, identifiers):
+    """Every named input of a study exists and is of its kind. ``identifiers`` follow ``KINDS``, and None names no input."""
+    for kind, identifier in zip(KINDS, identifiers):
+        if identifier is not None:
+            _registered(catalog, identifier, kind)
+
+def require_split(db, catalog, identifier, kind):
+    entry = _registered(catalog, identifier, kind)
     record = split_record(db, identifier)
     if record is None:
         raise coded("split_missing", f"Record a dataset split before analysis: {identifier}.")
@@ -408,6 +414,17 @@ def _open_rows(catalog, record, frozen):
         raise coded("dataset_changed", "The file no longer gives the recorded holdout.")
     return held
 
+def _misses_periods(db, catalog, record, method):
+    """Whether a split recorded without the holding periods of this method has rows open across its cutoff. ``method`` is that of a brief."""
+    stated = _interval_columns(method)
+    if _crosses(db, catalog, record, stated):
+        return True
+    # A brief can name other columns than the reviewed settings of a private method, and the split may come from a program without its settings.
+    reviewed = _interval_columns(methods.reviewed_settings(method.get("module")) or {})
+    if reviewed in (None, stated) or "training" not in record["partitions"] or not _stored(db, record["partitions"]["training"]):
+        return False
+    return set(reviewed) <= set(_partition_rows(db, record["partitions"]["training"])[0]) and _crosses(db, catalog, record, reviewed)
+
 def _crosses(db, catalog, record, periods):
     """Whether a split recorded without these holding periods has rows open across its cutoff."""
     day, checked = record["rule"].get("date_column"), record.get("intervals", {}).get("columns", ())
@@ -427,7 +444,7 @@ def _crosses(db, catalog, record, periods):
     return set(periods) <= set(rows[0]) and bool(_crossing(list(rows[0]), rows, [periods], cutoff))
 
 def require_intervals(db, catalog, method, record):
-    if _crosses(db, catalog, record, _interval_columns(method)):
+    if _misses_periods(db, catalog, record, method):
         raise coded("holding_periods_unchecked", f"The split of {record['source']['dataset_id']} was recorded without checking holding periods, and some of them "
                                                  "cross its cutoff. Register the same file under a new dataset ID and record the same split, with entry_column if the "
                                                  "start of a holding period has a name of its own. The rows that cross will be left out and listed.")
@@ -439,7 +456,7 @@ def frozen_alias(db, catalog, identifier, method):
             continue
         record = split_record(db, other)
         # A split that holding periods made unusable is replaced under a new ID, unless its holdout was already used.
-        replaced = _crosses(db, catalog, record, _interval_columns(method)) and not any(
+        replaced = _misses_periods(db, catalog, record, method) and not any(
             loads(row["input"]).get("rows") for row in db.db.execute(
                 "SELECT input FROM runs WHERE action='study' AND instr(input, ?)", (record["partitions"]["holdout"]["partition_id"],)))
         if not replaced:
@@ -482,7 +499,7 @@ def _read_ahead(db, provenance, receipt, frozen, method, order, load_catalog, de
             found["rows"][name] = _open_rows(catalog, record, frozen)
             found["texts"][name] = encode(found["rows"][name])
         for record in first:
-            if "custody" not in record["source"] and not _crosses(db, catalog, record, _interval_columns(method)):
+            if "custody" not in record["source"] and not _misses_periods(db, catalog, record, method):
                 found["periods"].add(digest(record))
         if decision:
             rows = {kind: found["rows"].get(part["partition_id"]) or _partition_rows(db, part) for kind, part in ((kind, record["partitions"]["holdout"]) for kind, record in records.items())}
@@ -703,13 +720,13 @@ def _parts(records, rows):
     return {kind: (rows[kind], record["rule"].get("date_column")) for kind, record in records.items()}
 
 def compare(db, records, rows, role, *, look=None, order=None, keys=None):
-    """Compare a study's inputs with every earlier look. Without the register no holdout is used, and training goes on."""
+    """Compare a study's inputs with every earlier look. A study, given with ``look``, stops without the register. Only a question ahead of one is told "unknown"."""
     try:
         return exposure.check(db, records["observations"]["source"]["dataset_id"], role, _parts(records, rows), look=look, order=order, keys=keys)
     except exposure.Unavailable as problem:
-        if role != "training" and look is not None:
-            raise
-        return exposure.unknown(problem)
+        if look is None:
+            return exposure.unknown(problem)
+        raise exposure.Unavailable(exposure.for_training(problem)) if role == "training" else problem
 
 def _text(content):
     return content.decode("utf-16" if content.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig", errors="replace")

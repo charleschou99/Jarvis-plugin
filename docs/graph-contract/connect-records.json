@@ -1,8 +1,8 @@
 {
   "contract": "jarvis.memory/1",
   "build": {
-    "version": "0.8.1",
-    "source_sha256": "351dda73680b65ab797596dc1a506769b572eeebfc888c0539022440e17c4455"
+    "version": "0.8.5",
+    "source_sha256": "204e16546fbbbf5eb0641f92f70714991e603e8ebdab489bb904beeb270eeae9"
   },
   "binding": {
     "owner": "ana",
@@ -13,11 +13,11 @@
   "graph": {
     "nodes": [
       {
-        "id": "study:a962a18efe8a441d81fa28a0b9009b92",
+        "id": "study:b283c131761844f5b733b275a52c7d92",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T03:06:15.286440+00:00",
+        "at": "2026-12-28T12:01:48.848050+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -44,7 +44,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "a962a18efe8a441d81fa28a0b9009b92"
+            "run_id": "b283c131761844f5b733b275a52c7d92"
           }
         },
         "by": {
@@ -58,11 +58,11 @@
         "blind_check": null
       },
       {
-        "id": "decision:d78a5e41005d423f8774108961786692",
+        "id": "decision:a98ec78bb3ba43bbab5dbc0f251d6da4",
         "kind": "decision",
         "label": "Approved: How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "The brief was approved: How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
-        "at": "2026-12-25T03:06:15.117773+00:00",
+        "at": "2026-12-28T12:01:48.528204+00:00",
         "market": null,
         "state": "current",
         "evidence": "none",
@@ -72,7 +72,7 @@
         "source": {
           "tool": "jarvis_get_run",
           "arguments": {
-            "run_id": "d78a5e41005d423f8774108961786692"
+            "run_id": "a98ec78bb3ba43bbab5dbc0f251d6da4"
           }
         },
         "by": {
@@ -86,11 +86,11 @@
         "blind_check": null
       },
       {
-        "id": "study:a8fbe378dee84445842cedc85e585d59",
+        "id": "study:1a27a71a43184049a76c8b6eb09c67b0",
         "kind": "study",
         "label": "Training study (invented data): How did one-month ATM implied volatility change around the published weights and the effective close relative to matched non-event observations?",
         "text": "Its data is invented. It is a demonstration and says nothing about a real market.\nHypothesis: Index membership announcements are associated with a change in one-month ATM implied volatility relative to matched controls.\nMeasure: one-month ATM implied volatility\nRevision 1 of the idea.",
-        "at": "2026-12-25T03:06:15.332797+00:00",
+        "at": "2026-12-28T12:01:48.897886+00:00",
         "market": [
           "listed-options",
           "equity-indexes",
@@ -101,7 +101,7 @@
         "state": "withdrawn",
         "evidence": "recorded",
         "supports_conclusions": false,
-        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run a8fbe378dee84445842cedc85e585d59 is withdrawn (item fda8beeebd644150bd1689a8a1d3fa86).",
+        "why_not": "Something this record depends on is not in good standing. It stays readable as history and cannot be validated, frozen, exported or counted as support. Cause: run 1a27a71a43184049a76c8b6eb09c67b0 is withdrawn (item 69cb156e3a5240fc828359fd6ce46b1c).",
         "numbers": [
           {
             "name": "sample_size",
@@ -117,7 +117,7 @@
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "a8fbe378dee84445842cedc85e585d59"
+            "run_id": "1a27a71a43184049a76c8b6eb09c67b0"
           }
         },
         "by": {
@@ -133,34 +133,34 @@
     ],
     "edges": [
       {
-        "id": "edge:48f2efc513100a1f38c288e0a9e14d5b",
-        "start": "study:a962a18efe8a441d81fa28a0b9009b92",
-        "end": "decision:d78a5e41005d423f8774108961786692",
+        "id": "edge:0e9ade5dab2b6386fa331ffe95776f02",
+        "start": "study:1a27a71a43184049a76c8b6eb09c67b0",
+        "end": "decision:a98ec78bb3ba43bbab5dbc0f251d6da4",
         "relation": "decided_by",
         "basis": "record",
-        "at": "2026-12-25T03:06:15.286440+00:00",
-        "state": "current",
+        "at": "2026-12-28T12:01:48.897886+00:00",
+        "state": "withdrawn",
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "a962a18efe8a441d81fa28a0b9009b92"
+            "run_id": "1a27a71a43184049a76c8b6eb09c67b0"
           }
         },
         "by": null,
         "detail": "The brief that this study ran under."
       },
       {
-        "id": "edge:71b391b907544c6109914f5f7158dea5",
-        "start": "study:a8fbe378dee84445842cedc85e585d59",
-        "end": "decision:d78a5e41005d423f8774108961786692",
+        "id": "edge:94a75c9de98dab2c66709dfbfc6cfeb2",
+        "start": "study:b283c131761844f5b733b275a52c7d92",
+        "end": "decision:a98ec78bb3ba43bbab5dbc0f251d6da4",
         "relation": "decided_by",
         "basis": "record",
-        "at": "2026-12-25T03:06:15.332797+00:00",
-        "state": "withdrawn",
+        "at": "2026-12-28T12:01:48.848050+00:00",
+        "state": "current",
         "source": {
           "tool": "jarvis_recall",
           "arguments": {
-            "run_id": "a8fbe378dee84445842cedc85e585d59"
+            "run_id": "b283c131761844f5b733b275a52c7d92"
           }
         },
         "by": null,
@@ -174,13 +174,13 @@
   "chains": [
     {
       "nodes": [
-        "study:a962a18efe8a441d81fa28a0b9009b92",
-        "decision:d78a5e41005d423f8774108961786692",
-        "study:a8fbe378dee84445842cedc85e585d59"
+        "study:b283c131761844f5b733b275a52c7d92",
+        "decision:a98ec78bb3ba43bbab5dbc0f251d6da4",
+        "study:1a27a71a43184049a76c8b6eb09c67b0"
       ],
       "edges": [
-        "edge:48f2efc513100a1f38c288e0a9e14d5b",
-        "edge:71b391b907544c6109914f5f7158dea5"
+        "edge:94a75c9de98dab2c66709dfbfc6cfeb2",
+        "edge:0e9ade5dab2b6386fa331ffe95776f02"
       ],
       "records_only": true,
       "warnings": [

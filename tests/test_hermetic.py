@@ -6,10 +6,11 @@ import sys
 import unittest
 
 # Everything a host can set for Jarvis, access policy included. test_every_host_setting_is_cleared keeps this complete.
-HOST = ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR", "JARVIS_EXPOSURE_FILE", "JARVIS_POLICY_FILE", "JARVIS_POLICY_SIGNERS",
+HOST = ("JARVIS_DATASETS_FILE", "JARVIS_STATE_DIR", "JARVIS_EXPOSURE_FILE", "JARVIS_EXPOSURE_AUTHORITY", "JARVIS_POLICY_FILE", "JARVIS_POLICY_SIGNERS",
         "JARVIS_PRINCIPAL", "JARVIS_SERVICE", "JARVIS_DESK", "JARVIS_PURPOSE", "JARVIS_WORKSPACE", "JARVIS_WORKSPACE_DATA_CLASS",
         "JARVIS_DESTINATION", "JARVIS_EXPORT_DESTINATION", "JARVIS_DECISIONS_DIR", "JARVIS_EXPORT_DIR",
-        "JARVIS_IMPORT_DIR", "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR")
+        "JARVIS_IMPORT_DIR", "JARVIS_APPROVED_BUILD", "JARVIS_LIMITS_FILE", "JARVIS_ALERT_DIR",
+        "JARVIS_PRIVATE_METHODS", "JARVIS_PRIVATE_METHODS_SHA256", "JARVIS_PORTABLE_LATEST", "JARVIS_HISTORY_ANCHOR")
 # Discovery imports every module before it runs a test, so this also covers the rest of the suite.
 for _name in HOST:
     os.environ.pop(_name, None)
@@ -43,6 +44,20 @@ class Hermetic(unittest.TestCase):
     def test_every_host_setting_is_cleared(self):
         from kit.gate import HOST_NAMES
         self.assertEqual(set(HOST), set(HOST_NAMES) - {"PATH"})
+
+    def test_a_settings_file_cannot_change_the_selected_history_marker(self):
+        from unittest.mock import patch
+        from kit.gate import host_settings
+        name = "JARVIS_PORTABLE_LATEST"
+        with patch.dict(os.environ):
+            for previous in (None, "selected"):
+                if previous is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = previous
+                with host_settings():
+                    os.environ[name] = "from-file"
+                self.assertEqual(os.environ.get(name), previous)
 
 
 if __name__ == "__main__":

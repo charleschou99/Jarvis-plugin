@@ -133,6 +133,16 @@ class Rule(unittest.TestCase):
         self.assertNotIn("did not clearly", " ".join(report.conclude([experiment()], 1)["reasons"]))
         self.assertIn("On 40 days equal values", report.conclude([experiment(counts={"days_without_positions": 0, "days_chosen_by_name": 40})], 1)["reasons"][-1])
 
+    def test_a_passing_search_discloses_drawdown_and_the_last_year_separately(self):
+        result = report.conclude([experiment()], 1)
+        reasons = " ".join(result["reasons"])
+        self.assertEqual(result["outcome"], "worth_review")
+        self.assertIn("2023, the last year tested", reasons)
+        self.assertIn("-0.1 percentage points per day", reasons)
+        self.assertIn("(-44.00%) than the benchmark (-37.00%)", reasons)
+        good = experiment(years=(-0.1, 0.1, 0.1, 0.1), max_drawdown={"strategy": -0.1, "benchmark": -0.2})
+        self.assertEqual(list(report._weak_periods(good)), [])
+
     def test_an_unfinished_search_or_an_uncountable_one_calls_no_candidate(self):
         good, bad = [experiment()], [experiment(t=1)]
         self.assertEqual(report.conclude(good, 1)["outcome"], "worth_review")

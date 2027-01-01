@@ -1,0 +1,11 @@
+{
+  "name": "jarvis",
+  "version": "0.8.5",
+  "description": "Use Jarvis for financial market research from a local ChatGPT thread.",
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "Jarvis",
+    "shortDescription": "Financial market research on your computer"
+  }
+}

@@ -66,7 +66,13 @@ class SharedRegister(Case):
     def test_an_earlier_validated_conclusion_stays(self):
         run = self.desk.holdout("panel")
         self.assertEqual(self.desk.validate(run), "validated")
-        self.own_register()
+        with patch.dict(os.environ):
+            self.own_register()
+            # A missing independent receipt suspends the live claim, keeping the written opinion.
+            missing, = interpretations.recall(self.desk.state, run_id=run["run_id"])["findings"]
+            self.assertEqual(missing["conclusion"], "inconclusive")
+            self.assertIn("validated", str(missing["interpretation_history"]))
+            self.assertEqual(missing["registration"]["status"], "unknown")
         self.label(asset_class=None)
         self.assertEqual(self.conclusion(self.desk, run), "validated")
 

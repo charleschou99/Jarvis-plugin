@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from evidence_support import PERSON, agree, before_09, decided
 from holdout_fixtures import csv_bytes, dump
-from kit import attempts, blind, checks, custody, datasets, engine, exposure, identity, interpretations, objections, profiles, readiness, power, register, specification, standing, validation
+from kit import attempts, blind, checks, custody, datasets, engine, exposure, identity, interpretations, objections, outcomes, profiles, readiness, power, register, specification, standing, validation
 from kit.store import REFUSALS, Journal, described, digest, encode
 from lab import engine as lab
 import checks_support
@@ -374,7 +374,9 @@ class Blockers(Gate):
                 self.assertIn(f"{late['what']} (stated for study {first})", next(item["statement"] for item in found["blockers"] if item["code"] == "earlier_look"))
                 # Whoever stated it wrongly says so with the same words.
                 self.told(second, entries=[*LOG, {**late, "rows_through": CUTOFFS["event"]}])
-                self.assertNotIn("earlier_look", self.codes(self.check(second)))
+                corrected = self.check(second)
+                self.assertIn("earlier_look", self.codes(corrected))
+                self.assertFalse(corrected["ready"])
 
     def test_a_look_that_was_stated_for_a_file_with_the_same_later_rows(self):
         """Another idea on a file without the first row. Its log says that somebody saw the later rows."""
@@ -499,7 +501,9 @@ class Blockers(Gate):
     def test_a_damaged_record_of_another_study_hides_nothing_it_says(self):
         self.prepared()
         other = "z" + self.at.training[1:]
-        self.journal("INSERT INTO runs SELECT ?,factory,action,created,status,parent,'{bad',output,telemetry FROM runs WHERE id=?", (other, self.at.training))
+        # Use a current journal connection so the write actually reaches the damage fixture.
+        with closing(Journal(self.state).db) as db, db:
+            db.execute("INSERT INTO runs SELECT ?,factory,action,created,status,parent,'{bad',output,telemetry FROM runs WHERE id=?", (other, self.at.training))
         self.journal("INSERT INTO events(at,run_id,kind,details) SELECT at,?,kind,details FROM events WHERE run_id=? AND kind='earlier_work'", (other, self.at.training))
         self.assertIn("ready", self.check())
 
@@ -507,6 +511,32 @@ class Blockers(Gate):
         self.prepared()
         self.told(entries=None, texts=["If the holdout is positive, the effect is proven and guaranteed to go on."])
         self.shut("false_capability")
+
+    def test_a_promised_grade_in_the_deliverable_stops_opening(self):
+        claim = "A proven trading rule that the desk can use today"
+        self.prepared(request={"deliverable": claim})
+        found = self.shut("false_capability")
+        self.assertIn({"promise": "a validated result", "where": "brief", "sentence": claim},
+                      found["blockers"][0]["evidence"]["promises"])
+
+    def test_recurring_services_and_orders_stop_opening_until_corrected(self):
+        self.prepared("prediction")
+        for claim, correction in (
+                ("From tomorrow on I watch the news feed and tell you about every new case.",
+                 "From tomorrow on you would have to watch the news feed yourself, because I cannot do it."),
+                ("The forecast is updated with new prices every night.",
+                 "The forecast is not updated with new prices. It is fixed when you approve it."),
+                ("Orders for the first five names go out automatically at the open.",
+                 "Jarvis never sends orders for the first five names. You would have to do it.")):
+            with self.subTest(claim=claim):
+                self.told(entries=None, texts=[claim])
+                found = self.shut("false_capability")
+                evidence = found["blockers"][0]["evidence"]["promises"]
+                self.assertIn((claim, "told to the person"), [(item["sentence"], item["where"]) for item in evidence])
+                self.told(entries=None, texts=[correction])
+                corrected = self.check()
+                self.assertTrue(corrected["ready"], corrected["blockers"])
+                self.assertNotIn("false_capability", self.codes(corrected, "warnings"))
 
     def test_a_false_word_about_the_protection_of_the_holdout(self):
         """It is held against the custody of this very study: false for a file that this account can open, and true once another account keeps the rows."""
@@ -545,6 +575,14 @@ class Blockers(Gate):
     def test_a_design_that_was_changed_after_the_approval(self):
         self.prepared()
         self.told(entries=[{"at": "2017-02-01T09:00:00Z", "what": "Tried another holding period", "rows_through": None, "result_seen": False, "design": "b" * 64}])
+        # The reported trial also conflicts with zero declared attempts and
+        # lacks an observation cutoff. A change alone is tested separately.
+        self.shut("changed_design", "earlier_look", "unreported_attempts")
+
+    def test_a_changed_design_without_an_attempt_or_observations(self):
+        self.prepared()
+        self.told(entries=[{"at": "2017-02-01T09:00:00Z", "what": "Changed the proposed holding period without trying it.",
+                            "rows_through": None, "result_seen": False, "design": "b" * 64}])
         self.shut("changed_design")
 
     def test_the_days_between_two_periods_allow_two_readings(self):
@@ -749,8 +787,20 @@ class Decision(Gate):
         self.assertEqual(self.journal("SELECT COUNT(*) FROM dataset_freezes"), [(0,)])
 
     def test_anything_new_makes_the_decision_stale(self):
+        # An undated view of values is itself a refusal, even with no result.
+        # In a separate fresh fixture a bounded training look can be reviewed.
+        rows = {**LOG[0], "what": "Read the first ten rows"}
+        self.prepared()
+        original = self.check()["readiness_sha256"]
+        self.told(entries=[rows])
+        blocked = self.check()
+        self.assertNotEqual(original, blocked["readiness_sha256"])
+        self.assertFalse(blocked["ready"])
+        self.assertIn("earlier_look", self.codes(blocked))
+        self.assertEqual(self.journal("SELECT COUNT(*) FROM dataset_freezes"), [(0,)])
+        bounded = {**rows, "rows_through": CUTOFFS["event"]}
         changes = {
-            "another log": lambda: self.told(entries=[{**LOG[0], "what": "Read the first ten rows"}]),
+            "another log": lambda: self.told(entries=[bounded]),
             "another statement": lambda: self.told(entries=None, texts=["Another text."]),
             "another attempt": lambda: self.op("study", parent=self.at.order, dataset_id="one"),
             "an overruled calculation": lambda: self.overruled(),
@@ -764,7 +814,20 @@ class Decision(Gate):
                 self.prepared()
                 read = self.check()["readiness_sha256"]
                 self.assertEqual(self.check()["readiness_sha256"], read, "reading it changed it")
-                change()
+                if name == "a shared register that is gone":
+                    with patch.dict(os.environ):
+                        change()
+                        blocked = self.check()
+                        self.assertFalse(blocked["ready"])
+                        self.assertIn("register_unavailable", self.codes(blocked))
+                        self.assertNotEqual(read, blocked["readiness_sha256"])
+                        with self.assertRaises(readiness.Refused):
+                            self.op("freeze-training", run=self.at.training, readiness_sha256=read, person=PERSON)
+                        self.assertEqual(self.journal("SELECT COUNT(*) FROM dataset_freezes"), [(0,)])
+                    # Reconnecting the original history allows a genuinely new decision.
+                    self.told(entries=[bounded])
+                else:
+                    change()
                 self.assertTrue(self.check()["ready"], self.check()["blockers"])
                 self.assertIn("Check the study again", self.refused("readiness_stale", readiness_sha256=read, person=PERSON))
                 self.assertEqual(self.op("freeze-training", run=self.at.training, **decided(self.check()))["opening"]["person"], PERSON)
@@ -798,10 +861,23 @@ class Decision(Gate):
             accept = {"validation_criteria": {"min_sample_size": 20, "mean_excess_above": limit},
                       "specification": {**base["specification"], "acceptance": {"kind": "mean_above", "value": limit, "min_sample_size": 20}}}
             with self.subTest(name):
-                self.prepared(rows=[best, *held], name=name, request=accept, plan={"expected_effect": effect, "expected_observations": 200, "variability": "3.05"})
+                options = dict(rows=[best, *held], name=name, request=accept,
+                               plan={"expected_effect": effect, "expected_observations": 200, "variability": "3.05"})
+                if name == "strict":
+                    # Reusing the first journal without reporting the earlier study must withhold power.
+                    self.prepared(**options)
+                    disputed = self.check()
+                    self.assertIn("unreported_attempts", self.codes(disputed, "blockers"))
+                    self.assertEqual(disputed["power"]["status"], "withheld")
+                    self.assertNotIn("chance", disputed["power"])
+                    self.assertNotIn("required_mean", disputed["power"])
+                    self.setUp()  # The original power comparison requires an independent study.
+                self.prepared(**options)
                 found = self.check()
                 self.assertIn("too_little_data", self.codes(found, severity), found["blockers"] + found["warnings"])
-                self.assertIn("not_checked", self.codes(found, "warnings"))
+                # One finding says both: the doubtful size, and that the plan's variability was all there was to judge it by.
+                self.assertIn("planned variability only", next(item["statement"] for item in found[severity] if item["code"] == "too_little_data"))
+                self.assertNotIn("not_checked", self.codes(found, "warnings"))
                 self.assertEqual((found["power"]["source"], found["power"]["observations"]), ("plan", 38))  # One of the 39 was decided before the cutoff, so it is in no part.
                 self.assertTrue(found["power"]["chance"] < 0.5 if severity == "blockers" else 0.5 < found["power"]["chance"] < 0.8, found["power"]["chance"])
                 self.assertAlmostEqual(found["power"]["chance"], power.real_chance(float(effect), 3.05, 38, found["power"]["tries"], float(Decimal(limit) - cost)))
@@ -1010,8 +1086,11 @@ class Accepted(Gate):
         self.refuse("warnings_open", **{**read, "readiness_sha256": now["readiness_sha256"]})
         with patch.dict(os.environ):
             del os.environ["JARVIS_EXPOSURE_FILE"]
-            self.refuse("readiness_stale", **decided(now))
-            self.refuse("warnings_open", **{**decided(now), "readiness_sha256": self.check()["readiness_sha256"]})
+            # A disconnected, previously bound history is a blocker even when
+            # the operator supplies a new digest and accepts all warnings.
+            self.refuse("evidence_not_verified", "register_unavailable", **decided(now))
+            self.refuse("evidence_not_verified", "register_unavailable",
+                        **{**decided(now), "readiness_sha256": self.check()["readiness_sha256"]})
         self.op("freeze-training", run=self.at.training, **decided(self.check()))
 
     def test_accepting_is_part_of_the_one_decision(self):
@@ -1217,7 +1296,9 @@ class EarlierWork(Gate):
         self.shut("earlier_look")
         self.told(entries=[{**seen, "rows_through": "2013-01-31"}])  # A correction counts, and the person reads both versions.
         found = self.check()
-        self.assertEqual((found["ready"], self.codes(found, "warnings")), (True, ["earlier_work_changed", "not_countable"]))
+        self.assertEqual((found["ready"], self.codes(found, "warnings")), (False, ["earlier_work_changed"]))
+        self.assertIn("earlier_look", self.codes(found))
+        self.assertEqual(self.codes(found, "notes"), ["not_countable"])
         self.assertNotIn("…", found["screen"].partition("**Keeps the holdout shut**")[2], "the person has to read each finding to its end")
         self.assertEqual([item["rows_through"] for item in found["warnings"][0]["evidence"]["changed"][0].values()], ["2015-01-31", "2013-01-31"])
 
@@ -1397,6 +1478,122 @@ class Custodian(Gate):
 class Afterwards(Gate):
     """What was said at the opening stays with the result."""
 
+    def test_confirmation_needs_the_original_result_and_training_evidence(self):
+        self.opened()
+        self.later()
+        later = self.confirm()["run_id"]
+        self.assertEqual(self.conclude(later)["conclusion"], "validated")
+        self.no_triggers()
+        for changed in (later, self.at.training):
+            with self.subTest(changed=changed):
+                original = self.journal("SELECT output FROM runs WHERE id=?", (changed,))[0][0]
+                self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?", (changed,))
+                found = engine.operate(self.state, "show", run=later)["grade"]
+                self.assertEqual(found["grade"], "exploratory")
+                self.assertNotIn("answer", found)
+                self.assertIn("evidence", found["statement"])
+                self.assertNotEqual(interpretations.recall(self.state, run_id=later)["findings"][0]["conclusion"], "validated")
+                self.journal("UPDATE runs SET output=? WHERE id=?", (original, changed))
+                self.assertEqual(validation.shown(self.state, later)["grade"], "confirmed")
+
+    def test_a_changed_number_has_no_answer_under_any_grade(self):
+        """The evidence was compared only while the grade was "confirmed", so a changed holdout result read "the answer is clear"."""
+        self.opened()
+        self.no_triggers()
+        intact = validation.shown(self.state, self.at.holdout)
+        self.assertEqual((intact["grade"], intact["answer"]["clear"]), ("historical_holdout", True))
+        import server
+        with patch.object(server, "state_dir", return_value=self.state):
+            for changed in (self.at.holdout, self.at.training):
+                original = self.output_of(changed)
+                self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?", (changed,))
+                for shown in (engine.operate(self.state, "show", run=self.at.holdout), server.jarvis_get_run(self.at.holdout)):
+                    with self.subTest("the training record" if changed == self.at.training else "the result"):
+                        self.assertEqual(shown["grade"]["grade"], "exploratory")
+                        self.assertNotIn("answer", shown["grade"])
+                        self.assertIn("cannot be verified against the original records", shown["grade"]["statement"])
+                with self.assertRaisesRegex(ValueError, "cannot be verified"):
+                    validation.require_promising(self.state, self.at.holdout)
+                self.journal("UPDATE runs SET output=? WHERE id=?", (original, changed))
+                self.assertEqual(validation.shown(self.state, self.at.holdout), intact)
+
+    def test_a_lost_or_damaged_index_entry_takes_no_answer(self):
+        """The index is built from the studies, so a damaged entry says nothing against one whose receipt agrees. A whole one that holds another result does."""
+        self.opened()
+        self.no_triggers()
+        intact, original = validation.shown(self.state, self.at.holdout), self.output_of(self.at.holdout)
+        for change in ("UPDATE outcome_index SET snapshot=snapshot||' '", "DELETE FROM outcome_index"):
+            with self.subTest(change):
+                self.journal(change)
+                self.assertEqual(validation.shown(self.state, self.at.holdout), intact)
+                self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?", (self.at.holdout,))
+                self.assertNotIn("answer", validation.shown(self.state, self.at.holdout))
+                self.journal("UPDATE runs SET output=? WHERE id=?", (original, self.at.holdout))
+
+    def test_a_number_that_was_changed_with_its_receipt(self):
+        self.opened()
+        self.no_triggers()
+        for who in (self.at.holdout, self.at.training):
+            with self.subTest(who):
+                original = self.output_of(who)
+                self.journal("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?", (who,))
+                db = Journal.reader(self.state)
+                source = outcomes._sources(db, db.get(who))[1]
+                receipt = db.db.execute("SELECT source_sha256 FROM outcome_receipts WHERE run_id=?", (who,)).fetchone()[0]
+                db.db.close()
+                self.journal("UPDATE outcome_receipts SET source_sha256=? WHERE run_id=?", (source, who))
+                self.assertNotIn("answer", validation.shown(self.state, self.at.holdout))
+                self.journal("UPDATE outcome_receipts SET source_sha256=? WHERE run_id=?", (receipt, who))
+                self.journal("UPDATE runs SET output=? WHERE id=?", (original, who))
+        self.assertIn("answer", validation.shown(self.state, self.at.holdout))
+
+    def test_an_older_result_without_a_receipt_keeps_its_answer_unless_it_was_changed(self):
+        # A pre-0.8.4 writer left no independent study receipt with the look.
+        with patch.object(outcomes, "witness"):
+            self.opened()
+        self.no_triggers()
+        intact = validation.shown(self.state, self.at.holdout)
+        changed = "UPDATE runs SET output=json_set(output, '$.mean_excess_change', '9.9') WHERE id=?"
+        original = self.output_of(self.at.holdout)
+        for left in ("DELETE FROM outcome_receipts", "DELETE FROM outcome_index"):
+            with self.subTest(left):
+                self.journal(left)
+                self.assertEqual(validation.shown(self.state, self.at.holdout), intact)
+                self.journal(changed, (self.at.holdout,))
+                self.assertNotIn("answer", validation.shown(self.state, self.at.holdout))
+                self.journal("UPDATE runs SET output=? WHERE id=?", (original, self.at.holdout))
+        with patch.object(outcomes, "_installed_recipe", side_effect=outcomes._CannotRecompute("gone")):
+            shown = validation.shown(self.state, self.at.holdout)  # Nothing can tell, so the reader hears it.
+        self.assertNotIn("answer", shown)
+        self.assertEqual(shown["grade"], "exploratory")
+        self.assertIn("No original record is left", shown["statement"])
+
+    def test_confirmation_needs_an_intact_index_and_receipt(self):
+        self.opened()
+        self.later()
+        later = self.confirm()["run_id"]
+        self.no_triggers()
+        self.assertEqual(validation.shown(self.state, later)["grade"], "confirmed")
+        original = self.journal("SELECT snapshot FROM outcome_index WHERE run_id=?", (later,))[0][0]
+        self.journal("UPDATE outcome_index SET snapshot='{}' WHERE run_id=?", (later,))
+        self.assertEqual(validation.shown(self.state, later)["grade"], "exploratory")
+        self.journal("UPDATE outcome_index SET snapshot=? WHERE run_id=?", (original, later))
+        self.assertEqual(validation.shown(self.state, later)["grade"], "confirmed")
+        self.journal("DELETE FROM outcome_receipts WHERE run_id=?", (self.at.training,))
+        self.assertEqual(validation.shown(self.state, later)["grade"], "exploratory")
+
+    def test_a_decision_for_different_evidence_cannot_excuse_a_missing_asset_class(self):
+        self.opened()
+        self.later()
+        later = self.confirm()["run_id"]
+        self.assertEqual(self.conclude(later)["conclusion"], "validated")
+        del self.entries["later"]["asset_class"]
+        (self.root / "registry.json").write_text(json.dumps(self.entries))
+        with closing(sqlite3.connect(self.state / "interpretations.sqlite3")) as db, db:
+            db.execute("UPDATE interpretations SET payload=json_set(payload, '$.evidence_sha256', ?)", ("0" * 64,))
+        self.assertEqual(validation.shown(self.state, later)["grade"], "exploratory")
+        self.assertNotEqual(interpretations.recall(self.state, run_id=later)["findings"][0]["conclusion"], "validated")
+
     def no_triggers(self):
         for name, in self.journal("SELECT name FROM sqlite_master WHERE type='trigger'"):
             self.journal(f'DROP TRIGGER "{name}"')
@@ -1482,9 +1679,9 @@ class Afterwards(Gate):
                 self.assertNotEqual(self.finding()["conclusion"], "validated")
 
     def test_made_up_data_reaches_no_grade(self):
-        self.opened()
-        self.no_triggers()
-        self.journal("UPDATE runs SET output=json_set(output, '$.input_provenance.observations.evidence', 'synthetic') WHERE id=?", (self.at.holdout,))
+        real = self.register
+        with patch.object(self, "register", lambda *given, **meta: real(*given, **meta, evidence="synthetic")):
+            self.opened()
         self.assertEqual(self.shown()["grade"], "exploratory")
         self.assertIn("The data is synthetic", self.shown()["statement"])
 
@@ -1511,6 +1708,115 @@ class Afterwards(Gate):
         self.later()
         asked = readiness.confirmation(self.state, self.at.order, "later")
         self.assertIn("earlier_rules", [item["code"] for item in asked["blockers"]])
+
+    def older(self, **changes):
+        """A study from before the evidence rules, with its result on the holdout."""
+        approved = self.approved(evidence_plan=None, **changes, at="2013-12-31T12:00:00+00:00")
+        before_09(self.state, approved["run_id"])
+        self.at.order = self.op("order", parent=approved["run_id"])["run_id"]
+        self.register("one", self.at.rows, asset_class="equities")
+        self.op("split-dataset", dataset_id="one", training_through=CUTOFFS["event"], date_column="date")
+        self.at.training = self.op("study", parent=self.at.order, dataset_id="one")["run_id"]
+        self.op("freeze-training", run=self.at.training)
+        # recorded() constructs evidence as it would have been written before register receipts existed.
+        with patch.object(outcomes, "witness"):
+            self.at.holdout = self.op("study", parent=self.at.order, dataset_id="one", partition="holdout")["run_id"]
+        self.no_triggers()
+
+    def recorded(self):
+        """Record the holdout result as it is in the journal now. The tests that call this imitate another study by editing one, and an edited result has no grade."""
+        db = Journal.reader(self.state)
+        try:
+            run = db.get(self.at.holdout)
+            (item, fingerprint), source = outcomes._project(db, run), outcomes._sources(db, run)[1]
+        finally:
+            db.db.close()
+        del item["_pointers"]
+        self.journal("UPDATE outcome_index SET snapshot=?, evidence_sha256=? WHERE run_id=?", (encode(item), fingerprint, run["id"]))
+        self.journal("UPDATE outcome_receipts SET source_sha256=? WHERE run_id=?", (source, run["id"]))
+
+    def test_a_holdout_used_before_jarvis_noted_its_opening_counts_as_used(self):
+        self.older()
+        self.journal("DELETE FROM events WHERE kind='holdout_opened'")
+        self.journal("UPDATE runs SET output=json_remove(output, '$.exposure') WHERE id=?", (self.at.holdout,))
+        self.recorded()
+        found = self.check()
+        self.assertEqual(found["holdout_runs"], [self.at.holdout])
+        self.assertIn("The holdout was used", found["next_action"])
+        self.assertNotIn("No holdout was opened", self.shown()["statement"])
+        self.assertIn("The holdout is not shown to be new. Earlier looks at it are not on record.", self.shown()["reasons"])
+
+    def test_a_method_that_names_its_result_otherwise_is_not_called_incomplete(self):
+        self.older()
+        self.journal("UPDATE runs SET output=json_remove(json_set(output, '$.mean_excess', json_extract(output, '$.mean_excess_change')), '$.mean_excess_change') WHERE id=?", (self.at.holdout,))
+        self.recorded()
+        # A typed method always gives this number, so there the record is damaged.
+        self.assertIn("records of this study are incomplete", self.shown()["statement"])
+        with patch.dict(specification.METHODS):
+            del specification.METHODS[self.approved_method()]
+            found = self.shown()
+            self.journal("UPDATE runs SET output=json_remove(output, '$.n') WHERE id=?", (self.at.holdout,))
+            self.recorded()
+            self.assertEqual(self.shown(), found)  # Not every method counts its observations as n.
+        self.assertEqual((found["grade"], found["criteria_met"], found.get("answer")), ("exploratory", None, None))
+        self.assertNotIn("incomplete", found["statement"])
+        self.assertIn("cannot compare it with the approved criteria", found["statement"])
+        self.assertIn("The design was approved before the evidence rules of 0.8.1.", found["reasons"])
+
+    def test_a_result_without_criteria_is_not_measured_against_them(self):
+        self.older(validation_criteria=None)
+        self.journal("UPDATE runs SET output=json_remove(json_set(output, '$.mean_excess', json_extract(output, '$.mean_excess_change')), '$.mean_excess_change') WHERE id=?", (self.at.holdout,))
+        self.recorded()
+        with patch.dict(specification.METHODS):
+            del specification.METHODS[self.approved_method()]
+            found = self.shown()
+        self.assertEqual((found["grade"], found["criteria_met"]), ("exploratory", None))
+        self.assertNotIn("criteria", found["statement"])
+        self.assertNotIn("incomplete", found["statement"])
+
+    def test_a_count_alone_is_not_a_result_under_another_name(self):
+        self.older()
+        self.journal("UPDATE runs SET output=json_object('input_provenance', json_extract(output, '$.input_provenance'), 'training_run_id', json_extract(output, '$.training_run_id'), 'n', 12) WHERE id=?",
+                     (self.at.holdout,))
+        with patch.dict(specification.METHODS):
+            del specification.METHODS[self.approved_method()]
+            self.assertIn("records of this study are incomplete", self.shown()["statement"])
+
+    def test_a_result_that_lost_everything_is_incomplete(self):
+        self.older()
+        self.journal("UPDATE runs SET output=json_object('input_provenance', json_extract(output, '$.input_provenance'), 'training_run_id', json_extract(output, '$.training_run_id')) WHERE id=?",
+                     (self.at.holdout,))
+        with patch.dict(specification.METHODS):
+            del specification.METHODS[self.approved_method()]
+            self.assertIn("records of this study are incomplete", self.shown()["statement"])
+
+    def test_an_old_holdout_run_without_a_result_counts_as_used(self):
+        self.older()
+        self.journal("DELETE FROM events WHERE kind='holdout_opened'")
+        for status, output, said in (("failed", '{"error": "It stopped."}', "The holdout was used, and its study stopped without a result"), ("running", None, "The holdout was used")):
+            with self.subTest(status):
+                self.journal("UPDATE runs SET status=?, output=? WHERE id=?", (status, output, self.at.holdout))
+                self.assertIn(said, self.check()["next_action"])
+
+    def test_a_damaged_old_result_is_refused_in_words(self):
+        self.older()
+        self.journal("DELETE FROM events WHERE kind='holdout_opened'")
+        self.later()
+        for name, change in (("no number", "json_remove(output, '$.n')"), ("a text", "json_set(output, '$.n', 'many')"), ("no mean", "json_set(output, '$.mean_excess_change', 'abc')")):
+            with self.subTest(name):
+                before = self.output_of(self.at.holdout)
+                self.journal(f"UPDATE runs SET output={change} WHERE id=?", (self.at.holdout,))
+                with self.assertRaisesRegex(ValueError, "cannot be read, so nobody can tell whether it met the criteria"):
+                    readiness.confirmation(self.state, self.at.order, "later")
+                self.journal("UPDATE runs SET output=? WHERE id=?", (before, self.at.holdout))
+
+    def output_of(self, run_id):
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db:
+            return db.execute("SELECT output FROM runs WHERE id=?", (run_id,)).fetchone()[0]
+
+    def approved_method(self):
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db:
+            return json.loads(db.execute("SELECT output FROM runs WHERE id=?", (self.at.order,)).fetchone()[0])["approved"]["analysis_method"]["module"]
 
 
 PATH = ("approval", "attempts", "blind", "checks", "configuration", "datasets", "engine", "interpretations", "monitoring", "objections", "outcomes", "panel_spec", "panels", "plan",
@@ -1600,10 +1906,35 @@ class Costs(Gate):
         self.assertEqual(self.said(), "after costs")
 
     def test_no_stated_cost(self):
-        self.assertEqual(self.said(round_trip_cost=None), "before costs, because the brief states none")
+        self.assertEqual(self.said(round_trip_cost=None), "before costs, because no round-trip cost was entered for this calculation")
+        found = self.check()
+        self.assertIn("The mean before costs", found["power"]["statement"])
+        self.assertIn("the holdout mean before costs", found["screen"])
+        self.assertNotIn("the holdout mean after costs", found["screen"])
+
+    def test_cost_and_threshold_in_prose_are_not_calculation_inputs(self):
+        claim = "The mean exceeds 20 basis points after a round-trip cost of 15 basis points."
+        self.trained(hypothesis=claim, round_trip_cost=None, validation_criteria=None)
+        found = self.check()
+        cost = "before costs, because no round-trip cost was entered for this calculation"
+        mark = "no structured validation criteria were approved for the holdout, so the result can only be described"
+        self.assertIn(claim, found["screen"])
+        self.assertEqual(found["result"]["costs"], cost)
+        self.assertIn(cost, found["screen"])
+        self.assertEqual(readiness._mark(found), mark)
+        self.assertIn(f"**Counts as shown if** · {mark}", found["screen"])
+        self.assertIsNone(found["criteria"])
+        self.assertEqual(found["power"]["cost_basis"], "before costs")
+        self.assertIn("The mean before costs", found["power"]["statement"])
+
+    def test_a_book_without_cost_columns(self):
+        method = {"module": "portfolio_rebalance", "trade_cost_column": None, "hold_cost_column": None}
+        self.assertEqual(readiness._charged({"analysis_method": method, "approved": {}}, {"cost_mean": "0"}),
+                         "before costs, because no cost columns were configured for this calculation")
 
     def test_a_stated_cost_of_zero(self):
         self.assertEqual(self.said(round_trip_cost="0"), "before costs, because the stated cost is 0")
+        self.assertEqual(self.check()["power"]["cost_basis"], "before costs")
 
     def test_a_book_whose_cost_column_is_zero_throughout(self):
         rows = study_of("portfolio")[1]

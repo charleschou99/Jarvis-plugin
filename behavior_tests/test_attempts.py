@@ -12,6 +12,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
+from evidence_support import as_recorded
 from holdout_fixtures import CUTOFF, ROOT, Desk, JournalCase, dump, known
 from test_plan import stated
 from daily import reflection, service
@@ -471,6 +472,7 @@ class Locked(AttemptCase):
 
     def test_an_accepted_gap_is_accepted_up_to_its_size(self):
         self.real("b", known("B", SPRING, NEXT))
+        self.own_register()  # Historical studies before any shared history was connected.
         self.desk.holdout("a")
         self.forget()
         for size, idea in ((1, "second"), (2, "third")):
@@ -671,16 +673,34 @@ class Contradictions(AttemptCase):
         self.assertEqual(self.assess(run)["history"]["by_ending"]["refused"], 1)
         self.assertEqual(self.desk.validate(run), "validated")
 
-    def test_a_holdout_that_was_opened_and_gave_no_result_is_not_evidence(self):
+    def opened_without_result(self, idea):
         self.real("d0", panel(0))
-        order = self.desk.opened("d0")
+        order = self.desk.opened("d0", idea)
         with patch("kit.study.analyze", side_effect=ValueError("planted")):
-            self.desk.refused("study", parent=order, dataset_id="d0", partition="holdout")
+            self.assertEqual(self.desk.refused("study", parent=order, dataset_id="d0", partition="holdout"), "planted")
+        return order
+
+    def test_an_intervening_study_makes_the_original_retry_understated(self):
+        order = self.opened_without_result("first")
         self.real("d1", panel(1))
         run = self.desk.holdout("d1", "second")
+        looks = dump(self.desk.state)["exposure.sqlite3:looks"]
+        retry = engine.operate(self.desk.state, "study", parent=order, dataset_id="d0", partition="holdout")
+        self.assertEqual((retry["status"], retry["output"]["code"]), ("failed", "unreported_attempts"))
+        finding, = retry["output"]["findings"]
+        self.assertEqual((finding["evidence"]["stated"], finding["evidence"]["shown"]), (0, {"log": 0, "register": 1}))
+        self.assertEqual(dump(self.desk.state)["exposure.sqlite3:looks"], looks)
+        self.assertIn("1 more was opened and gave no result", self.assess(run)["statement"])
+
+    def test_a_holdout_that_was_opened_and_gave_no_result_is_not_evidence(self):
+        # The plan for d0 now declares d1 before approval, so an exact retry remains possible.
+        self.real("d1", panel(1))
+        run = self.desk.holdout("d1")
+        order = self.opened_without_result("second")
         self.assertRegex(self.desk.validate(run), "2 attempts used the same design on other data, and that holdout gave no result")
         self.assertIn("1 more was opened and gave no result", self.assess(run)["statement"])
         self.desk.study(order, "d0", "holdout")
+        self.assertEqual(self.assess(run)["history"]["other_holdouts"]["evaluated"], 1)
         self.assertEqual(self.desk.validate(run), "validated")
 
     def test_a_locked_result_shows_what_contradicts_it_everywhere(self):
@@ -1071,7 +1091,9 @@ class Plans(AttemptCase):
         shutil.rmtree(self.desk.state / "research")
         self.assertEqual((self.assess(run)["history"]["by_ending"]["in_research_jobs"], self.gaps(self.assess(run))), (2, {}))
 
-    def test_a_job_that_cannot_be_counted_is_a_gap(self):
+    def test_a_job_that_cannot_be_counted_prevents_opening(self):
+        from kit import readiness
+
         def absent():
             return {"job_id": "f" * 32, "attempt": 1}
 
@@ -1086,10 +1108,34 @@ class Plans(AttemptCase):
         for case in (absent, no_such_attempt, damaged):
             with self.subTest(case.__name__):
                 self.setUp()
-                run = self.desk.holdout("a", evidence_plan=self.planned(search=case()))
-                self.assertEqual(self.gaps(self.assess(run)), {"searches_not_counted": 2})
-                self.assertFalse(attempts.known(self.desk.state, run["run_id"])["counted"])
-                self.assertIn("tries could not be counted", self.desk.validate(run))
+                order = self.desk.order(typed=CUTOFF, evidence_plan=self.planned(search=case()))
+                self.desk.split("a")
+                train = self.desk.study(order, "a")
+                self.assertEqual(self.gaps(self.assess(train)), {"searches_not_counted": 1})
+                self.assertFalse(attempts.known(self.desk.state, train["run_id"])["counted"])
+                with self.assertRaises(readiness.Refused) as refusal:
+                    self.desk.freeze(train)
+                finding, = refusal.exception.findings
+                self.assertEqual(finding["code"], "history_incomplete")
+                gap, = finding["evidence"]["gaps"]
+                self.assertEqual((gap["kind"], gap["count"], gap["attempts"]), ("searches_not_counted", 1, [train["run_id"]]))
+                self.assertEqual(self.raw("SELECT count(*) FROM dataset_freezes"), [(0,)])
+
+    def test_a_job_that_cannot_be_counted_is_a_gap(self):
+        """An older journal can lose the saved job counts on both completed records."""
+        job = self.job("$close")
+        run = self.desk.holdout("a", evidence_plan=self.planned(search={"job_id": job, "attempt": 1}))
+        intact = self.assess(run)
+        self.assertEqual(self.gaps(intact), {})
+        self.assertEqual(intact["history"]["by_ending"]["in_research_jobs"], 1)
+        self.assertTrue(attempts.known(self.desk.state, run["run_id"])["counted"])
+        # Removing the job directory alone leaves the two recorded counts intact.
+        # Simulate lost snapshots only after both studies succeeded normally.
+        self.without_triggers(("UPDATE attempts SET record=json_remove(record, '$.searched') "
+                               "WHERE json_extract(record, '$.plan.search.job_id')=?", (job,)))
+        self.assertEqual(self.gaps(self.assess(run)), {"searches_not_counted": 2})
+        self.assertFalse(attempts.known(self.desk.state, run["run_id"])["counted"])
+        self.assertIn("tries could not be counted", self.desk.validate(run))
 
     def test_a_person_can_accept_a_job_that_is_gone(self):
         gap = {"kind": "searches_not_counted", "count": 2, "reason": "The computer of the search was replaced."}
@@ -1189,6 +1235,9 @@ class RecordedSeries(AttemptCase):
         super().setUp()
         self.real("a", known("A"))
         self.enterContext(patch.object(scope, "capabilities", lambda module: {"study_type": self.kind, "grades": ["confirmed"], "why": "Test."}))
+        # A synthetic pre-witness portfolio. The series below stand in for
+        # values returned at calculation time, not an edit to live evidence.
+        self.enterContext(patch("kit.outcomes.witness"))
         self.kind = "event"
         rule = lock("a", returns=self.SETTINGS, trial_budget=20)
         self.desk.split("a")
@@ -1209,6 +1258,7 @@ class RecordedSeries(AttemptCase):
 
     def record(self, run, series):
         self.raw("UPDATE runs SET output=json_set(output, '$.return_series', json(?)) WHERE id=?", (json.dumps(series), run["run_id"]))
+        as_recorded(self.desk.state, run["run_id"])
 
     def diagnostics(self, **options):
         return attempts.assess(self.desk.state, run_id=self.run_["run_id"], **options)
@@ -1296,8 +1346,14 @@ class Confirmations(AttemptCase):
                 self.assertEqual(len(history.holdouts), 1 + historical)
 
     def test_a_historical_holdout_that_missed_speaks_against_it(self):
-        run = self.confirmed(True)
+        # This fixture represents a historical writer with no independent study witness.
+        with patch("kit.outcomes.witness"):
+            run = self.confirmed(True)
         self.raw("UPDATE runs SET output=json_set(output, '$.mean_excess_change', '-1') WHERE id=?", (self.first["run_id"],))
+        self.assertEqual([item["kind"] for item in self.problems(run)], ["not_judged"])  # Edited, and so neither a miss nor a success.
+        self.raw("DELETE FROM outcome_receipts WHERE run_id=?", (self.first["run_id"],))
+        self.assertEqual([item["kind"] for item in self.problems(run)], ["not_judged"])  # The index still knows what it was.
+        as_recorded(self.desk.state, self.first["run_id"])
         self.assertEqual([item["kind"] for item in self.problems(run)], ["contradicted"])
 
 

@@ -145,7 +145,7 @@ def _registry():
         ("cli:", study, "study"),
         # verify-trace runs a downloaded tool against an outside trace service.
         ("cli:", never, "engineering recipe-review verify-trace remove-policy-mark"),
-        ("server:", read, "review configuration"),
+        ("server:", read, "review configuration private-methods"),
         ("server:", write, "approve review-ui"),
         ("server:", never, "prepare-recipe"),
         ("engine:", read, "list-datasets show approval-request"),

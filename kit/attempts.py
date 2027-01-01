@@ -562,7 +562,7 @@ class History:
 
     def __init__(self, state, counts_only=False):
         from . import gate, scope
-        self.state = state
+        self.state, self.checked = state, {}
         with closing(Journal.reader(state).db) as connection:
             connection.execute("BEGIN")
             self.db = db = Journal.__new__(Journal)
@@ -651,8 +651,8 @@ class History:
             self._add_unregistered(db, state)
             self.doubtful = {seq for seq, row in self.rows.items() if row[2] == "study" and row[0] in self.runs
                              and self.ended(seq)[1]["ending"] not in _TOGETHER.get(self.runs[row[0]]["status"], ())}
-            # Where the two disagree, a holdout counts as evaluated if either says so.
-            self.holdouts = {seq: (self.unit(record), self._outcome(db, self.rows[seq][0], self.ended(seq)[1]["ending"])) for seq, record in self.holdouts.items()
+            # Keep disputed holdouts in the attempt count, outside verified successes and misses.
+            self.holdouts = {seq: (self.unit(record), self.ended(seq)[1]["ending"]) for seq, record in self.holdouts.items()
                              if self.ended(seq)[1]["ending"] != "refused" or seq in self.doubtful}
             self._read_looks(db, scope)
             self._read_calls(db)
@@ -774,29 +774,51 @@ class History:
             # The plan names the chosen attempt by its number, which stands for the tries up to it. Only the later ones are stated in attempts_elsewhere.
             max(0, tries - (chosen["attempt"] if job == chosen.get("job_id") else 0)) for job, tries in ((searched or {}).get("before_approval") or {}).items())
 
-    def _outcome(self, db, run_id, ending):
-        """Whether a holdout met the criteria of its own brief: met, missed, no_criteria or no_result."""
-        row = db.db.execute("SELECT r.status, json_extract(r.output, '$.n'), json_extract(r.output, '$.mean_excess_change'), "
-                            "json_extract(o.output, '$.approved.validation_criteria'), json_extract(o.output, '$.approved.round_trip_cost'), json_extract(o.output, '$.approved.analysis_method.module') "
-                            "FROM runs r LEFT JOIN runs o ON o.id=r.parent WHERE r.id=?", (run_id,)).fetchone()
-        if row is None or row[0] != "ok" and ending != "completed":
-            return "no_result"
-        if row[1] is None or row[2] is None or row[3] is None:
-            return "no_criteria"
-        from .validation import meets
-        try:
-            return "met" if meets(row[1], row[2], loads(row[3]), row[4], row[5]) else "missed"
-        except (ValueError, KeyError, TypeError, ArithmeticError):
-            return "no_criteria"
+    def _reviewed(self, run_id):
+        """Reconcile one family member at first use. The initial count needs no observations."""
+        if self.runs.get(run_id, {}).get("status") != "ok":
+            return "unverifiable"
+        if run_id not in self.checked:
+            from . import outcomes, validation
+            with closing(Journal.reader(self.state).db) as connection:
+                db = Journal.__new__(Journal)
+                db.db, db.deadline = connection, None
+                try:
+                    run = db.get(run_id)
+                    if outcomes.refused(db, run) is not None:
+                        decision = "unverifiable"
+                    else:
+                        brief = db.get(run["parent"])["output"]["approved"]
+                        output = run["output"]
+                        if not brief.get("validation_criteria") or output.get("n") is None or output.get("mean_excess_change") is None:
+                            decision = "no_criteria"
+                        else:
+                            decision = "met" if validation.study_meets(brief, run) else "missed"
+                except (ValueError, KeyError, AttributeError, TypeError, ArithmeticError):
+                    decision = "unverifiable"
+                self.checked[run_id] = decision
+        return self.checked[run_id]
+
+    def unsound(self, run_id):
+        """Whether recall or the calculation refuses a completed result."""
+        return self._reviewed(run_id) == "unverifiable"
 
     def outcomes(self, members):
-        """{unit: outcome} for the holdouts of a family. A miss outweighs a repeat that met, and a result outweighs a failed run."""
+        """{unit: outcome} for the holdouts of a family. A miss outweighs a repeat that met, and a result outweighs a failed run.
+        A result that recall refuses is unverifiable: nobody knows whether it met or missed."""
         found = {}
         for seq in members:
             if seq in self.holdouts:
-                unit, outcome = self.holdouts[seq]
+                unit, ending = self.holdouts[seq]
+                run_id = self.rows[seq][0]
+                if seq in self.doubtful:
+                    outcome = "unverifiable"
+                elif ending != "completed" and self.runs.get(run_id, {}).get("status") != "ok":
+                    outcome = "no_result"
+                else:
+                    outcome = self._reviewed(run_id)
                 found.setdefault(unit or seq, set()).add(outcome)
-        return {unit: next(name for name in ("missed", "met", "no_criteria", "no_result") if name in seen) for unit, seen in found.items()}
+        return {unit: next(name for name in ("missed", "unverifiable", "met", "no_criteria", "no_result") if name in seen) for unit, seen in found.items()}
 
     def _read_looks(self, db, scope):
         """Looks in the exposure register that no study in this journal and no research job of this folder made."""
@@ -810,7 +832,7 @@ class History:
                     self.looks_problem = "The exposure register is missing, although studies were given data."
                 return
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)) as register:
-                looks = register.execute("SELECT look, role, data FROM looks").fetchall()
+                looks = register.execute(f"SELECT look, role, data FROM looks WHERE {exposure._LOOK}").fetchall()
                 if exposure.damaged(register):
                     self.looks_problem = "An entry of the exposure register cannot be read."
         except (exposure.Unavailable, sqlite3.Error, OSError):
@@ -926,7 +948,7 @@ class History:
         gap("missing_runs", len(lost), "Registered attempts whose study is no longer in the journal.", lost)
         doubtful = [self.rows[seq][0] for seq in members if seq in self.doubtful]
         gap("doubtful_endings", len(doubtful), "Studies whose status in the journal is unknown or does not fit the recorded ending of their attempt. They are counted, "
-            "and a holdout counts as evaluated if either record says so.", doubtful)
+            "and a disputed holdout is neither a success nor a failure.", doubtful)
         data = {key[5:] for seq in members for key in self.keys.get(seq, ()) if key.startswith("data:")}
         # Another journal can use the shared register for other research. In a register of its own every look is this journal's.
         looks = [look for look in self.strange_looks if not self.shared_looks or look[1] in data]
@@ -958,7 +980,9 @@ def _tally(history, members, subject_seq):
     # A count stored before research jobs were counted has no such line, so it is left out where there is nothing to count.
     return gaps, {"raw_attempts": sum(endings.values()) + searched, "by_ending": {**{name: endings[name] for name in ENDINGS}, **({"in_research_jobs": searched} if searched else {})},
                   "other_holdouts": {"evaluated": others["met"] + others["missed"] + others["no_criteria"], "did_not_meet_their_criteria": others["missed"],
-                                     "had_no_criteria": others["no_criteria"], "gave_no_result": others["no_result"]},
+                                     "had_no_criteria": others["no_criteria"], "gave_no_result": others["no_result"],
+                                     # Left out where there is none, so that a count that was stored before stays the same.
+                                     **({"unverifiable": others["unverifiable"]} if others["unverifiable"] else {})},
                   "declared_and_not_verifiable": endings["declared"], **({"stated_and_on_record": recorded} if recorded else {})}
 
 
@@ -1050,7 +1074,9 @@ def _lock(history, members, attempts, subject, subject_seq):
             f"{tries} formula{' was' if tries == 1 else 's were'} tried in research jobs"] * bool(tries)
         if problems:
             what = "; ".join([f"{item['what']} ({_names(item['attempts'])})" for item in search] + problems[len(search):])
-            reasons.append(f"This result was picked from a search, or other evidence contradicts it: {what}. Only a trial budget and limits that a person "
+            reason = ("Check whether this result was picked from a search or conflicts with another study. " + what[:1].upper() + what[1:]
+                      if search else "Earlier work counts toward the trial budget because " + what)
+            reasons.append(f"{reason}. Only a trial budget and limits that a person "
                            "locked can judge that. Lock a protocol in a new profile revision, approve its brief and test it on a final holdout nobody has seen.")
         return {"status": "none", "note": "No protocol was locked, so no limit exists to judge the number of attempts.",
                 "search": [{**item, "attempts": item["attempts"][:SHOWN]} for item in search],
@@ -1177,12 +1203,13 @@ def _recorded(history, attempts, subject, output):
     A search picks among training results, so the training series are what a deflated Sharpe ratio is about: the one behind this result against
     every other on the same dates. An attempt on other dates cannot be compared and stays in the raw count without a series.
     """
-    from . import validity
+    from . import standing, validity
     measure = _measure(subject)
     if validity.return_ratio_applicability(measure)["status"] != "ok":
         return None
     chosen = subject["attempt_id"] if subject.get("partition") == "training" else output.get("training_run_id")
     found = {item["attempt_id"]: series for item in attempts if item.get("partition") == "training" and item["ending"] == "completed" and _measure(item) == measure
+             and not history.unsound(item["attempt_id"]) and not standing.notes(history.state, item["attempt_id"])
              and (series := _series((history.run(item["attempt_id"]) or {}).get("output") or {}))}
     if chosen not in found:
         return None
@@ -1249,12 +1276,16 @@ def _cutoff(attempts, subject, protocol, rows):
 def _holdouts(found):
     """The evidence of the other holdouts in words."""
     count, missed, open_ended = found["evaluated"], found["did_not_meet_their_criteria"], found["had_no_criteria"]
-    words = " No other holdout of this family was evaluated." if not count else (
+    words = ("" if found.get("unverifiable") or found.get("set_aside") else " No other holdout of this family was evaluated.") if not count else (
         f" {count} other holdout{' of this family was' if count == 1 else 's of this family were'} evaluated: "
         f"{missed} did not meet the criteria of {'its' if count == 1 else 'their'} own brief, {count - missed - open_ended} did"
         + (f", {open_ended} had none" if open_ended else "") + ".")
     if found["gave_no_result"]:
         words += f" {found['gave_no_result']} more {'was' if found['gave_no_result'] == 1 else 'were'} opened and gave no result."
+    if doubt := found.get("unverifiable"):
+        words += f" {doubt} other holdout{' of this family has a result' if doubt == 1 else 's of this family have results'} that cannot be verified. {'It counts' if doubt == 1 else 'They count'} as tried, and neither as met nor as missed."
+    if removed := found.get("set_aside"):
+        words += f" {removed} other holdout{' is' if removed == 1 else 's are'} no longer in good standing. The attempts still count. Their original results are excluded from current support."
     return words
 
 
@@ -1321,6 +1352,11 @@ def _judge(history, members, subject_seq, run, returns=None):
     output = (run or {}).get("output") or {}
     completed = subject.get("ending") == "completed"
     held = completed and subject.get("partition") in HELD
+    from . import standing
+    unsound = held and (subject_seq in history.doubtful or history.unsound(subject["attempt_id"])
+                        or bool(standing.notes(history.state, subject["attempt_id"])))
+    if unsound:
+        output = {}
     lock, lock_reasons = _lock(history, members, attempts, subject, subject_seq) if subject else (
         {"status": "none", "note": _no_study(), "problems": []}, [])
     own = _recorded(history, attempts, subject, output) if subject else None
@@ -1336,11 +1372,14 @@ def _judge(history, members, subject_seq, run, returns=None):
                         and ((history.run(item["attempt_id"]) or {}).get("output") or {}).get("training_run_id") in own["series"] for item in attempts)
     diagnostics = {
         "raw_attempts": {"status": "ok", "value": totals["raw_attempts"]},
-        "holdout_sample": {"status": "ok", "value": output.get("n")} if held else {"status": "insufficient", "reason": "The holdout has not been evaluated."},
-        "mean_excess_change": {"status": "ok", "value": float(output["mean_excess_change"])} if held and "mean_excess_change" in output else {
-            "status": "insufficient", "reason": "There is no holdout mean."},
+        "holdout_sample": {"status": "ok", "value": output.get("n")} if held and not unsound else {
+            "status": "insufficient", "reason": "The result of this holdout cannot be verified." if unsound else "The holdout has not been evaluated."},
+        "mean_excess_change": {"status": "ok", "value": float(output["mean_excess_change"])} if held and not unsound and "mean_excess_change" in output else {
+            "status": "insufficient", "reason": "The result of this holdout cannot be verified." if unsound else "There is no holdout mean."},
         **return_diagnostics(returns, totals["raw_attempts"], protocol, _measure(subject), expected)}
     limits, reasons = {}, []
+    if unsound:
+        reasons.append("The original holdout is no longer available as verified evidence.")
     if protocol:
         limits = {"raw_attempts": {"maximum": protocol["trial_budget"]} if protocol["trial_budget"] else {},
                   "holdout_sample": {"minimum": protocol["minimum_sample"]} if protocol["minimum_sample"] else {}, **(protocol["limits"] or {})}
@@ -1397,6 +1436,53 @@ def _related(history, members, subject, subject_seq):
         + gate.limited("", " The ideas and their attempts are those that this request may use. Others may exist."))}
 
 
+def _active_counts(history, members, subject_seq, totals):
+    """Exclude withdrawn outcomes from present support. Preserve the historical attempt budget."""
+    from . import standing
+    own = history.holdouts[subject_seq][0] if subject_seq in history.holdouts else None
+    results = history.outcomes(members)
+    units = {history.rows[seq][0]: unit or seq for seq in members if seq in history.holdouts
+             for unit, outcome in [history.holdouts[seq]] if outcome != "no_result" and (own is None or unit != own)
+             and results.get(unit or seq) in ("met", "missed", "no_criteria")}
+    if not units:
+        return
+    with standing.Standing(history.state) as reader:
+        aside = {unit for rid, unit in units.items() if reader.notes(rid)}
+    if aside:
+        removed = Counter(results[unit] for unit in aside)
+        kept = totals["other_holdouts"]
+        totals["historical_other_holdouts"] = kept.copy()
+        kept["set_aside"] = len(aside)
+        kept["evaluated"] -= len(aside)
+        kept["did_not_meet_their_criteria"] -= removed["missed"]
+        kept["had_no_criteria"] -= removed["no_criteria"]
+
+
+def _current_basis(state, attempts, run, decision):
+    """An old criterion can still be met while its recommendation has lost support."""
+    from . import interpretations, revisions
+    try:
+        stored = interpretations._stored(state)
+    except (OSError, sqlite3.Error):
+        stored = None
+    current = {}
+    for item in attempts:
+        if item["source"] != "study" or item["ending"] != "completed":
+            continue
+        rid = item["attempt_id"]
+        subject = run is not None and rid == run["id"]
+        required = subject and bool(run["input"].get("prerequisites"))
+        if not required and (stored is None or rid not in stored[0]):
+            continue
+        change = revisions.support(state, rid, stored=stored, required=required)
+        if change and change["status"] in ("suspended", "refreshed"):
+            current[rid] = item["support"] = change
+            if subject and change["status"] == "suspended":
+                decision["decision"] = "HOLD"
+                decision["reasons"].append(change["reason"])
+    return current
+
+
 def assess(state, *, profile_id=None, run_id=None, returns=None, shown=SHOWN):
     """How much was tried in one research family, what is missing from that history, and whether the locked limits are met."""
     from . import gate, outcomes, profiles
@@ -1415,28 +1501,37 @@ def assess(state, *, profile_id=None, run_id=None, returns=None, shown=SHOWN):
     subject_seq = _subject(history, members, run_id)
     run = history.run(history.rows[subject_seq][0]) if subject_seq is not None else None
     found = _judge(history, members, subject_seq, run, returns)
-    attempts, decision = found["attempts"], found["assessment"]
+    attempts, decision, shows = found["attempts"], found["assessment"], None
+    _active_counts(history, members, subject_seq, found["totals"])
     if run is not None and run["status"] == "ok":
         finding = next(iter(outcomes.findings(state, run_id=run["id"])), {})
+        shows = finding.get("shows")
         if finding.get("evidence_status") != "verified":
             decision["reasons"].append((finding.get("standing") or {}).get("note") or "The stored result of this study could not be verified again, so nothing can rest on it.")
             decision["decision"] = "HOLD"
     _mark_use(history, members, attempts)
+    updates = _current_basis(state, attempts, run, decision)
     ideas = {item["idea"].get("profile_id") for item in attempts} - {None}
     untried = sorted(name for name in history.related_ideas(ideas | ({profile_id} - {None})) if gate.idea_open(name) and name not in {
         item["idea"].get("profile_id") for item in attempts if item["source"] == "study"})
     calls_on_record = gate.readable(history.calls, lambda name: [name])
     calls = {call["run_id"] for item in attempts for call in item.get("models") or ()}
     related = _related(history, members, found["subject"], subject_seq) if found["subject"] else {"status": "not checked", "ideas": [], "note": _no_study()}
+    text = statement(found["totals"], found["gaps"], found["lock"]["status"] == "locked", decision["decision"], related["ideas"])
+    if updates:
+        text += " These counts describe the original calculations. Check the revised support before relying on a recommendation."
+        for rid, update in list(updates.items())[-shown:]:
+            text += f" Study {rid} has {update['status']} support. {update['reason']}"
     return {
         "family": {"family_id": _family_name(attempts[0]["attempt_id"]) if attempts else None, "ideas": sorted(ideas), "ideas_without_an_attempt": untried,
                    "names": sorted({item["protocol"]["family"] for item in attempts if (item.get("protocol") or {}).get("family")})},
         "assessed_attempt": found["subject"].get("attempt_id"),
+        **({"shows": shows} if shows else {}),
         "history": {"status": "incomplete" if found["gaps"] else "complete as far as Jarvis can tell", **found["totals"], "gaps": found["gaps"],
                     "gaps_not_accepted": [gap["kind"] for gap in found["unaccepted_gaps"]],
                     "model_calls": {"behind_these_attempts": len(calls), "that_led_to_no_attempt_here": sum(name not in calls for name in calls_on_record)},
                     "note": "Work outside Jarvis that nobody declared is not visible here. " + UNVERIFIED},
-        "statement": statement(found["totals"], found["gaps"], found["lock"]["status"] == "locked", decision["decision"], related["ideas"]),
+        "statement": text,
         "related_ideas": related, "protocol": {key: value for key, value in found["lock"].items() if key != "problems"}, "diagnostics": found["diagnostics"],
         **({"returns_note": "The return series are those that Jarvis recorded for the training studies of this family on the same dates.", "return_series_of": found["recorded_series"]}
            if found["recorded_series"] else {} if returns is None else {"returns_note": "The return series were supplied by the caller. Jarvis checked their form and did not calculate them."}),
@@ -1513,25 +1608,38 @@ def require_counted(state, run_id):
 
 
 def not_judged(state, run_id, *, dataset_id=None):
-    """Why no result of this study could be recorded as validated, whatever it shows: the reasons that lie in the protocol, or its absence.
+    """The reasons of ``unjudged``."""
+    return unjudged(state, run_id, dataset_id=dataset_id)[0]
+
+
+def unjudged(state, run_id, *, dataset_id=None):
+    """(reasons, counted): why no result of this study could be recorded as validated, whatever it shows: the reasons that lie in the protocol, or its absence.
 
     A study that runs right now has shown nothing yet, so it is left out. It counts as soon as a result is judged. ``dataset_id`` is later data for
     the same design: a study of it that stopped before it was given rows is the same try, and one that was given rows used its only one.
+    ``counted`` is true if the only reason is that other things were tried and no protocol was locked. Each of them then stands in the number of
+    attempts and raises the mark. It is false if a limit was broken, or if another result speaks against this one: also a holdout of the same idea that missed its criteria or had none, however small the difference in design.
     """
     history = History(state)
     seq = next((seq for seq, row in history.rows.items() if row[0] == run_id), None)
     if seq is None or seq < 0:
-        return []
+        return [], False
     members = history.members(run_id=run_id)
     if history.closed_to(members):
-        return []  # ``known`` says that it may not be counted.
+        return [], False  # ``known`` says that it may not be counted.
     attempts, _, totals = _counted(history, members, seq)
     budget = (attempts[members.index(seq)].get("protocol") or {}).get("trial_budget")
     # The study this is asked for is one more attempt. If it is running already, it is among them.
     number = totals["raw_attempts"] - totals["by_ending"]["unfinished"] + 1
     over = [f"The locked protocol allows {_number(budget)} for this family, and this would be number {number}."] if budget and number > budget else []
-    ended = [(other, item) for other, item in zip(members, attempts) if other == seq or item["ending"] != "unfinished" and (dataset_id is None or dataset_id not in item["datasets"])]
-    return over + _lock(history, *map(list, zip(*ended)), attempts[members.index(seq)], seq)[1]
+    # Declarations belong to the idea, with no dataset of their own.
+    # A damaged record has no reliable membership. Keep both for review.
+    ended = [(other, item) for other, item in zip(members, attempts)
+             if other == seq or item["ending"] != "unfinished" and
+              (dataset_id is None or item.get("unreadable") or item["source"] == "declared" or dataset_id not in item["datasets"])]
+    report, reasons = _lock(history, *map(list, zip(*ended)), attempts[members.index(seq)], seq)
+    counted = report["status"] == "none" and len(reasons) == 1 and "other attempts ran under a locked protocol" not in report["problems"] and all(item["kind"] == "another_design" for item in report["search"]) and not (totals["other_holdouts"]["did_not_meet_their_criteria"] or totals["other_holdouts"]["had_no_criteria"] or totals["other_holdouts"].get("unverifiable"))
+    return over + reasons, bool(counted and not over)
 
 
 def _tries(history, members, seq, records):
@@ -1590,6 +1698,25 @@ def _weighed_with(state, history, members, seq):
               for unit, outcome in [history.holdouts[other]] if (own is None or unit != own) and outcome != "no_result"}
     found = standing.weighed_with(state, others) if others else None
     return found and (" " + found[0], found[1])
+
+
+def disputed_history(state, run_id, recorded):
+    """Did a registered study present for this decision disappear or change status?
+
+    Keep a protocol's accepted gaps and disregard work registered after the
+    count. A missing study still occupies an attempt slot, so comparing just
+    the before/after totals cannot detect this loss.
+    """
+    when = recorded.get("counted_at")
+    if not isinstance(when, str) or not when:
+        return False  # Older summaries lack this point of comparison.
+    history = History(state, counts_only=True)
+    family = history.members(run_id=run_id)
+    prior = [seq for seq in family if seq > 0 and history.rows[seq][2] == "study" and history.rows[seq][1] <= when]
+    absent = sum(history.rows[seq][0] not in history.runs for seq in prior)
+    doubtful = sum(seq in history.doubtful for seq in prior)
+    allowed = recorded.get("gaps", {})
+    return absent > allowed.get("missing_runs", 0) or doubtful > allowed.get("doubtful_endings", 0)
 
 
 def weighed_now(state, run_id):

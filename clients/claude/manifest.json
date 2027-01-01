@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "jarvis",
   "display_name": "Jarvis",
-  "version": "0.8.1",
+  "version": "0.8.5",
   "description": "Use Jarvis financial research tools from Claude Desktop.",
   "author": { "name": "Jarvis" },
   "server": {
@@ -19,7 +19,10 @@
         "JARVIS_EXTENSION_RESEARCH_PYTHON": "${user_config.research_python}",
         "JARVIS_EXTENSION_DATASETS_FILE": "${user_config.datasets_file}",
         "JARVIS_EXTENSION_IMPORT_DIR": "${user_config.import_dir}",
-        "JARVIS_EXTENSION_SHARED_REGISTER": "${user_config.shared_register}"
+        "JARVIS_EXTENSION_SHARED_REGISTER": "${user_config.shared_register}",
+        "JARVIS_EXTENSION_HISTORY_CHECKPOINT": "${user_config.history_checkpoint}",
+        "JARVIS_EXTENSION_PRIVATE_METHODS": "${user_config.private_methods}",
+        "JARVIS_EXTENSION_PRIVATE_METHODS_SHA256": "${user_config.private_methods_sha256}"
       }
     }
   },
@@ -71,6 +74,24 @@
       "type": "directory",
       "title": "Shared register of looks",
       "description": "One folder for all your record folders, outside each of them. Jarvis notes there which data was looked at. Without it no result can be called validated. Choose it before a holdout is opened, and back it up.",
+      "required": false
+    },
+    "history_checkpoint": {
+      "type": "file",
+      "title": "Independent history checkpoint",
+      "description": "Only for an enrolled history. Choose its separately retained checkpoint file after joining this folder. Leave this empty for an ordinary shared register.",
+      "required": false
+    },
+    "private_methods": {
+      "type": "directory",
+      "title": "Folder of your own methods",
+      "description": "Only for calculation methods of your own: one reviewed folder outside the plugin, with catalog.json. Its Python code runs with your rights. Needs the fingerprint below too. Empty: only the methods of Jarvis.",
+      "required": false
+    },
+    "private_methods_sha256": {
+      "type": "string",
+      "title": "Fingerprint of your own methods",
+      "description": "The catalog_sha256 that the command private-methods shows after you have read the folder. After any change there nothing from it runs until you enter the new value. Empty: none.",
       "required": false
     }
   }

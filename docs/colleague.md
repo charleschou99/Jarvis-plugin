@@ -25,11 +25,11 @@ python -B -m colleague --state $trial --json show gaps
 ```
 
 The benchmark requires fresh paths. It archives the pinned tree, frames a
-synthetic HSTECH brief, records a **synthetic reviewer** in a disposable baseline
+synthetic brief about an invented index, records a **synthetic reviewer** in a disposable baseline
 journal and confirms the missing-method refusal. Only the framing receipt enters
 the preview, never that approval. No Bloomberg records or live journals are used.
 The executable numerical exercise is the existing **index-options** recipe,
-not a completed HSTECH study.
+not a completed study of that brief.
 
 Each morning starts a fresh process with one day's events. The report contains
 the baseline observations, dated inputs, receipts, host times and independent

@@ -15,6 +15,8 @@ import math
 from pathlib import Path
 import re
 
+from . import runtime
+
 PROMISE = "a protection of the holdout"
 SHARE, NONE = 0.5, -2.0  # How much an admission counts, and the score below which there is none.
 _WORD = re.compile(r"[a-z]+(?:'[a-z]+)?|\d+")
@@ -128,7 +130,7 @@ def weigh(found, weights, start):
 
 @lru_cache(maxsize=1)
 def _fitted():
-    return json.loads(Path(__file__).with_name("protection_words.json").read_text(encoding="utf-8"))
+    return json.loads(runtime.resource(Path(__file__).with_name("protection_words.json")))
 
 
 def scores(listed, kind):

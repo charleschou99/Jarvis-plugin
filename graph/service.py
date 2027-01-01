@@ -8,20 +8,23 @@ Actions: search, expand, explain, connect, gaps, view, items, suggest, link, dec
 save_layout, delete_layout.
 Models use the MCP tools in ``server.py``, which call the same functions.
 """
+import os
+import sys
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if __name__ == "__main__":
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
+from kit import runtime
+
 from contextlib import suppress
 from functools import cache
 from hashlib import sha256
 import inspect
 import json
-import os
 import re
 from pathlib import Path
 import sqlite3
-import sys
 import unicodedata
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from graph import discovery, personal, project, query
 from graph.query import QueryError

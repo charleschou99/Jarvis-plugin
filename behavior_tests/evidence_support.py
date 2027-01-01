@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import blind_reference
 import panel_reference
-from kit import blind, readiness, validation
+from kit import blind, outcomes, readiness, validation
 from kit.store import Journal, encode
 from test_plan import stated
 
@@ -75,6 +75,21 @@ def before_09(state, approval_id):
             del stored[name]
         db.execute("UPDATE runs SET output=? WHERE id=?", (encode(stored), approval_id))
     return approval_id
+
+
+def as_recorded(state, run_id):
+    """Take the result of a study as it stands in the journal now for the one that was recorded. For a test that makes another study by editing one: a result that
+    was only edited is refused."""
+    db = Journal.reader(state)
+    try:
+        run = db.get(run_id)
+        (item, fingerprint), source = outcomes._project(db, run), outcomes._sources(db, run)[1]
+    finally:
+        db.db.close()
+    del item["_pointers"]
+    with closing(sqlite3.connect(Path(state) / "journal.sqlite3")) as db, db:
+        db.execute("UPDATE outcome_index SET snapshot=?, evidence_sha256=? WHERE run_id=?", (encode(item), fingerprint, run_id))
+        db.execute("UPDATE outcome_receipts SET source_sha256=? WHERE run_id=?", (source, run_id))
 
 
 @contextmanager

@@ -1,8 +1,8 @@
 {
   "contract": "jarvis.research/1",
   "build": {
-    "version": "0.8.1",
-    "source_sha256": "a3c2b0bdaa240af663b6293071bf0d10ac767cd21cbf044e5373f2ef5ead6980"
+    "version": "0.8.5",
+    "source_sha256": "90144168f92eeb7abd6e2a25b349d56d52002852b8da88d67dfb62462006b4a4"
   },
   "binding": {
     "owner": "ana",
@@ -14,11 +14,11 @@
     "replayed": false
   },
   "job": {
-    "job_id": "e3716fb4d34b4c0dbb0dfee97125bd7d",
+    "job_id": "eae3a0d78804465eb73b8aface519137",
     "objective": "Search for slow trends while I am away.",
     "status": "waiting",
-    "created_at": "2026-12-25T03:06:17+00:00",
-    "updated_at": "2026-12-25T03:06:18+00:00",
+    "created_at": "2026-12-28T12:01:51+00:00",
+    "updated_at": "2026-12-28T12:01:52+00:00",
     "synthetic": true,
     "started_by": {
       "client": "chatgpt",
@@ -79,7 +79,7 @@
         {
           "name": "Scenario, checks, evaluator, decision and limits. No code is generated",
           "origin": "jarvis",
-          "version": "0.8.1"
+          "version": "0.8.5"
         },
         {
           "name": "Language model: a stand-in with written answers, no evidence of research quality",
@@ -87,13 +87,13 @@
           "version": "scripted-model"
         }
       ],
-      "last_event_at": "2026-12-25T03:06:18+00:00"
+      "last_event_at": "2026-12-28T12:01:52+00:00"
     },
     "experiments": [
       {
         "number": 1,
-        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/1",
-        "proposed_at": "2026-12-25T03:06:17+00:00",
+        "evidence_id": "eae3a0d78804465eb73b8aface519137/1",
+        "proposed_at": "2026-12-28T12:01:51+00:00",
         "hypothesis": "Scripted idea 1. Wrong if the mean is not above 0.",
         "formula": "(($close/Ref($close,30))-1)",
         "status": "ok",
@@ -138,8 +138,8 @@
       },
       {
         "number": 2,
-        "evidence_id": "e3716fb4d34b4c0dbb0dfee97125bd7d/2",
-        "proposed_at": "2026-12-25T03:06:17+00:00",
+        "evidence_id": "eae3a0d78804465eb73b8aface519137/2",
+        "proposed_at": "2026-12-28T12:01:51+00:00",
         "hypothesis": "Scripted idea 2. Wrong if the mean is not above 0.",
         "formula": "(($close/Mean($close,40))-1)",
         "status": "ok",
@@ -188,7 +188,7 @@
       {
         "action": "pause",
         "reason": "I need the computer.",
-        "at": "2026-12-25T03:06:17+00:00",
+        "at": "2026-12-28T12:01:51+00:00",
         "by": {
           "client": "chatgpt",
           "model": "scripted-model",
@@ -198,7 +198,7 @@
       {
         "action": "resume",
         "reason": "",
-        "at": "2026-12-25T03:06:18+00:00",
+        "at": "2026-12-28T12:01:52+00:00",
         "by": {
           "client": "chatgpt",
           "model": "scripted-model",
@@ -207,7 +207,7 @@
       }
     ],
     "evidence": {
-      "record_sha256": "105024736308ed72fcfd4eeeb6b4cfd4e2e544e7c39edac0854f89d5aa05599f",
+      "record_sha256": "7e7a74cb144b336f730f5894d5ccf241489adbe2d26b1ab8e7c048c49dc72808",
       "lines": 5,
       "inputs": {
         "data/train/panel.csv": "0000000000000000000000000000000000000000000000000000000000000000"

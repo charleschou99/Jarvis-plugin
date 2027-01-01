@@ -10,7 +10,7 @@ lessons, reflections, briefings and exports, and model configuration -> discover
 
 Each entry leaves a mark in the exposure register: a digest of the journal and an ID. When an older journal is put
 back, the marks show that entries are missing, and nothing in it counts as support until a person repeats them.
-Known limit: an older copy of both files together looks complete.
+Without an independently retained exposure checkpoint, restoring both files together can still look complete.
 """
 from contextlib import closing, suppress
 import csv
@@ -23,7 +23,7 @@ import sqlite3
 import unicodedata
 import uuid
 
-from . import archive, authority, exposure, gate, warm
+from . import archive, authority, exposure, gate, history, methods, warm
 from .store import MALFORMED, Journal, Unreadable, clean, coded, digest, encode, loads, now
 
 SCHEMA = """
@@ -206,7 +206,8 @@ def _lost(db, found):
     try:
         path, shared = exposure._location(db)
         if path.is_file():
-            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)) as register:
+            reader = exposure._reading(path, db=db) if history.configured() else closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15))
+            with reader as register:
                 if not register.execute("SELECT 1 FROM sqlite_master WHERE name='standing_marks'").fetchone():
                     return []
                 try:
@@ -283,11 +284,17 @@ class Standing:
             self.db = Journal.reader(state)
         if self.db is None:
             return
-        everything, self.items, self.damaged = withdrawn(self.db.db)
-        lost = _lost(self.db, everything)
-        self.lost, self.unmarked = sorted({*(lost or ()), *self.damaged}), lost is None
-        if self.items:
-            self._prepare()
+        try:
+            everything, self.items, self.damaged = withdrawn(self.db.db)
+            lost = _lost(self.db, everything)
+            self.lost, self.unmarked = sorted({*(lost or ()), *self.damaged}), lost is None
+            if self.items:
+                self._prepare()
+        except BaseException:
+            # Failure precedes __enter__. A damaged journal must still be replaceable on Windows.
+            if self.own:
+                self.db.db.close()
+            raise
 
     def __enter__(self):
         return self
@@ -461,9 +468,8 @@ class Standing:
         wanted = {item["subject"]: item for item in self.items if item["kind"] == "method"}
         method = method if wanted and isinstance(method, dict) else {}
         module, present = method.get("module"), {method.get("module"), method.get("implementation_sha256")}
-        path = archive.ROOT / "recipes" / f"{module}.py"
-        if isinstance(module, str) and module.isidentifier() and path.is_file():
-            files = archive.closure(module, archive._normal(path.read_bytes()))
+        if source := methods.installed(module, archive.ROOT):
+            files = archive.closure(module, source)
             present |= {sha256(source).hexdigest() for source in files.values()} | {Path(name).stem for name in files if name.startswith("recipes/")}
         return [item for name, item in wanted.items() if name in present]
 
@@ -657,12 +663,18 @@ def marked(state, value):
                 noted = {"standing": outcome["standing"]}
                 if "research_status" in result:
                     result["research_status"] = outcome["standing"]["state"]
+                    result["next_step"] = "Do not rely on this result. Review its standing before considering further work."
             if noted is None and isinstance(item.get("profile_id"), str):
                 # An idea that would run a withdrawn method now can have an older study that ran another one.
                 recorded = any(isinstance(item.get(key), str) for key in _KEYS)
                 noted = found.idea(item["profile_id"], item if isinstance(item.get("research"), dict) and "revision" in item else None, method=not recorded) or None
             if noted:
                 claims = {key: noted["standing"]["state"] for key in _CLAIMS if key in result}
+                if "evidence_status" in claims and "conclusion" in claims:
+                    result.setdefault("recorded_evidence_status", (result.get("when_saved") or result)["evidence_status"])
+                    result.pop("rationale", None)
+                    if "revisit" in result:
+                        result["revisit"] = None
                 if claims.get("conclusion", result.get("conclusion")) != result.get("conclusion"):
                     result.setdefault("recorded_conclusion", result["conclusion"])
                 result.update(claims, **noted)

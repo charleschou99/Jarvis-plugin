@@ -310,15 +310,33 @@ class ReaderTests(StandingCase):
         self.assertEqual((code, target.exists()), (1, False), text)
 
     def test_a_used_holdout_stays_used_and_counts_do_not_fall(self):
+        def snapshot():
+            tables = {name: rows for name, rows in dump(self.state).items()
+                      if name.startswith("exposure.sqlite3:") or name.endswith((":runs", ":attempts", ":attempt_events", ":events"))}
+            (token, revision), = tables.pop("exposure.sqlite3:history_head")
+            self.assertEqual(tables["exposure.sqlite3:register_identity"], [[token]])
+            self.assertRegex(revision, r"^[0-9a-f]{32}\Z")
+            seq, look, _, _, part, _ = max(tables["exposure.sqlite3:looks"])
+            register = self.root / "register" / "shared.sqlite3"
+            for suffix, table, expected in (
+                    (".checkpoint", "last_commit", (1, token, seq, look, part, register.name + ".latest", revision)),
+                    (".latest", "history_head", (token, revision))):
+                path = register.with_name(register.name + suffix)
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                    self.assertEqual(db.execute(f"SELECT * FROM {table}").fetchall(), [expected], path.name)
+            return tables, revision
+
         run_id = self.desk.holdout("one")["run_id"]
-        register = self.state / "exposure.sqlite3"
-        before = dump(self.state)
+        before, previous = snapshot()
+        self.assertFalse(before.get("exposure.sqlite3:standing_marks"))
         item = standing.withdraw(self.state, "dataset", "one", **WHY)["item"]["item_id"]
+        # A withdrawal adds one external mark and advances the commit. A lift is journal-only.
+        marked, current = snapshot()
+        self.assertNotEqual(current, previous)
+        journal = store.digest(["standing", before["journal.sqlite3:runs"][0][0]])
+        self.assertEqual(marked, {**before, "exposure.sqlite3:standing_marks": [[item, journal]]})
         standing.lift(self.state, item, reason="Checked.", by="Lea Brandt")
-        after = dump(self.state)
-        for name, rows in before.items():
-            if name.startswith(register.name) or name.endswith((":runs", ":attempts", ":attempt_events", ":events")):
-                self.assertEqual(after[name], rows, name)
+        self.assertEqual(snapshot(), (marked, current))
         rows = known("AAA")
         self.real("later", [*known("ZZZ")[:3], *rows[3:]])
         again = self.desk.holdout("later", "second", claim="estimate")  # A plan that claims to confirm keeps a used holdout shut.

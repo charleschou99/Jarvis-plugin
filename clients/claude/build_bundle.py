@@ -24,9 +24,10 @@ ALLOW = tuple(sorted((
     "factories.json", "manifest.json", "pyproject.toml", "review_http.py", "review_queue.py", "server.py",
     *(f"daily/{name}" for name in (
         "__init__.py", "agenda.py", "feasibility.py", "lessons.py", "memory.py", "reflection.py", "service.py")),
+    *(f"kit/{name}" for name in ("charges.py", "history.py", "period_execution.py", "profit_identity.py", "revisions.py", "research_cycle.py")),
     *(f"kit/{name}" for name in (
         "__init__.py", "answer.py", "approval.py", "archive.py", "attempts.py", "authority.py", "blind.py", "calculations.py", "checks.py", "cli_output.py", "configuration.py", "cost_words.py", "custody.py", "datasets.py", "design.py", "engine.py", "exposure.py", "extension.py", "gate.py", "grades.py",
-        "identity.py", "interpretations.py", "lesson_experiment.py", "model.py", "monitoring.py", "objections.py", "outcomes.py", "panel_spec.py", "panels.py", "plain_words.py", "plan.py", "power.py", "profiles.py", "protection_words.json", "protection_words.py", "protocol.py", "readiness.py", "register.py", "research.py", "retrieval.py", "scope.py", "specification.py", "standing.py", "store.py",
+        "identity.py", "interpretations.py", "lesson_experiment.py", "methods.py", "model.py", "monitoring.py", "objections.py", "outcomes.py", "panel_spec.py", "panels.py", "plain_words.py", "plan.py", "power.py", "profiles.py", "protection_words.json", "protection_words.py", "protocol.py", "readiness.py", "register.py", "research.py", "retrieval.py", "runtime.py", "scope.py", "specification.py", "standing.py", "store.py",
         "study.py", "telemetry.py", "validation.py", "validity.py", "views.py", "warm.py")),
     *(f"graph/{name}" for name in ("__init__.py", "discovery.py", "discovery_format.py", "personal.py", "project.py", "query.py", "service.py")),
     *(f"lab/{name}" for name in ("__init__.py", "engine.py", "evaluate.py", "formula.py", "panel.py", "panel_formula.py", "rd_worker.py", "report.py", "service.py", "store.py", "worker.py")),

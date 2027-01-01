@@ -917,6 +917,25 @@ class RetrievalPropertyTests(unittest.TestCase):
 
 
 class ProbeRetrievalTests(unittest.TestCase):
+    def test_contract_indexation_and_permit_banking_are_not_policy_releases(self):
+        policy = _idea("policy", "How do equities react to a central bank rate decision?",
+                       design={"event_definition": "interest rate decision", "universe": "equities"})
+        prices = _idea("prices", "How do currencies react to inflation surprises?",
+                       design={"event_definition": "inflation surprise", "universe": "currencies"})
+        for query in ("Can permit banking lower the cost of insurance?", "Is farmland a good hedge for inflation-indexed debt?"):
+            self.assertEqual(_search_pool(query, [policy, prices])["match_class"], "new")
+        self.assertNotEqual(_search_pool("How do currencies react to inflation releases?", [prices])["match_class"], "new")
+
+    def test_one_unnamed_event_with_several_controls_needs_clarification(self):
+        event = {"universe": "US equities", "event_definition": "all overnight gaps", "window": "next close"}
+        first = _idea("peer", "Do overnight US stock gaps persist relative to matched controls?",
+                      design={**event, "benchmark": {"kind": "matched_control", "name": "peers", "column": "sector_change"}})
+        second = _idea("zero", "Do overnight US stock gaps persist relative to zero?",
+                       design={**event, "benchmark": {"kind": "zero"}})
+        prompt = "Recall our overnight stock idea."
+        self.assertEqual(_search_pool(prompt, [first])["match_class"], "related")
+        self.assertEqual(_search_pool(prompt, [first, second])["match_class"], "ambiguous")
+
     def test_review_queries_are_not_false_equivalents(self):
         matched = {'kind': 'matched_control', 'name': 'matched peers', 'column': 'sector_change'}
         macro = _idea('macro', 'How do markets react to central bank interest-rate announcements?', design={

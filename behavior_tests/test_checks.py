@@ -689,25 +689,27 @@ class Attempts(Checks):
         self.assertNotIn("unreported_attempts", self.blocked(study, log=[self.entry()], plan=plan))
         found = self.one(study, "unreported_attempts", log=[self.entry(), self.entry(design="v2"), self.entry(), self.entry(False)], plan=plan)
         self.assertEqual((found["severity"], found["evidence"]["stated"], found["evidence"]["shown"], found["evidence"]["different_designs"], found["evidence"]["merged_by_label"]),
-                         (checks.BLOCKER, 1, {"log": 2, "register": 0}, 2, 1))
-        self.assertIn("Only the label says", found["statement"])
-        # The label alone made it fit, so that is shown and does not block. With every run stated nothing depends on the label.
+                         (checks.BLOCKER, 1, {"log": 3, "register": 0}, 2, 0))
+        self.assertIn("does not establish when", found["statement"])
+        # Same label on separate reported steps cannot establish a retry.
         found = self.one(study, "unreported_attempts", log=[self.entry()] * 3, plan=plan)
-        self.assertEqual((found["severity"], found["evidence"]["merged_by_label"]), (checks.WARNING, 2))
+        self.assertEqual((found["severity"], found["evidence"]["merged_by_label"], found["evidence"]["shown"]["log"]), (checks.BLOCKER, 0, 3))
         self.assertEqual(self.findings(study, log=[self.entry()] * 3, plan={"attempts_elsewhere": {"count": 3, "note": "Three runs."}}), self.findings(study, log=[self.entry()], plan={"attempts_elsewhere": {"count": 3, "note": "Three runs."}}))
 
     def test_a_label_that_says_nothing_merges_nothing(self):
         study, plan = support.events(24), {"attempts_elsewhere": {"count": 1, "note": "One."}}
         for labels in ((None, None), ("", ""), (" ", " "), ("v1", "V1"), ("v1", None), (3, 3)):
             self.assertIn("unreported_attempts", self.blocked(study, log=[self.entry(design=label) for label in labels], plan=plan), labels)
-        self.assertNotIn("unreported_attempts", self.blocked(study, log=[self.entry(design="v1"), self.entry(design="v1 ")], plan=plan))
+        self.assertIn("unreported_attempts", self.blocked(study, log=[self.entry(design="v1"), self.entry(design="v1 ")], plan=plan))
+        self.assertNotIn("unreported_attempts", self.blocked(study, log=[self.entry(design="v1"), self.entry(design="v1 ")], plan={"attempts_elsewhere": {"count": 2}}))
 
     def test_the_approved_design_on_the_day_of_its_approval(self):
         study, approved = support.events(24), "2026-11-18T09:00:00+00:00"
         designs = {"approved": support.APPROVED, "run": support.APPROVED, "approved_at": approved}
-        for at, attempt in (("2026-11-18", False), ("2026-11-19", False), ("2026-11-18T09:00:01Z", False), ("2026-11-18T10:30:00-05:00", False), ("2026-11-17", True), ("2026-11-18T08:59:00+00:00", True),
+        for at, attempt in (("2026-11-18", True), ("2026-11-19", True), ("2026-11-18T09:00:01Z", True), ("2026-11-18T10:30:00-05:00", True), ("2026-11-17", True), ("2026-11-18T08:59:00+00:00", True),
                             ("2026-11-18T10:30:00+02:00", True), ("2026-11-18T10:00:00", True)):  # The last one names no zone, so it cannot be compared.
             self.assertEqual("unreported_attempts" in self.blocked(study, log=[{**self.entry(design=support.APPROVED), "at": at}], designs=designs), attempt, at)
+            self.assertNotIn("unreported_attempts", self.blocked(study, log=[{**self.entry(design=support.APPROVED), "at": at}], designs=designs, plan={"attempts_elsewhere": {"count": 1}}))
 
     def test_the_register_counts_without_this_run_and_the_two_are_not_added(self):
         study = support.events(24)
@@ -909,6 +911,18 @@ class Promises(Checks):
             with self.subTest(text):
                 self.assertEqual(checks.promises(text, self.GRADES), [])
 
+    def test_a_deliverable_can_name_a_result_and_qualify_its_use(self):
+        for text in ("A proven trading rule that our desk can deploy.", "A validated signal for immediate use.",
+                     "A proven strategy, which we can implement today.", "A proven rule that is not sensitive to fees."):
+            self.assertIn({"promise": "a validated result", "sentence": text}, checks.promises(text, self.GRADES))
+        for text in ("No proven trading rule that our desk can deploy.", "A candidate signal for further testing.",
+                     "A proven rule that we can deploy?", "The vendor advertises “a proven rule for use today”.",
+                     "A proven rule would require more evidence.", "An estimate, not a proven strategy for clients.",
+                     "Reject proven rules that fail the benchmark.", "A proven rule for stocks is not what we promised.",
+                     "A proven rule for futures would require another study.",
+                     "A validated signal only if it passes on observations from after approval."):
+            self.assertEqual(checks.promises(text, self.GRADES), [], text)
+
     def test_a_grade_that_the_method_cannot_reach(self):
         later_data = "Only if events from after the approval pass can this be recorded as validated."
         self.assertEqual(checks.promises(later_data, ["exploratory", "historical_holdout"])[0]["promise"], "a validated result")
@@ -970,6 +984,23 @@ class PickedByOutcome(Checks):
 
 class Acts(Checks):
     GRADES = Promises.GRADES
+
+    def test_service_claims_and_research_descriptions(self):
+        for text in ("From now on I monitor the wire for announcements.",
+                     "Our forecasts are recalculated with fresh observations every day.",
+                     "An order goes out by itself at the close."):
+            self.assertTrue(checks.promises(text, self.GRADES), text)
+        for text in ("Must I watch the news every hour?", "Your vendor says I watch the feed daily.",
+                     "I watched the news every day last year.", "The forecast is updated with new prices on request.",
+                     "I track daily observations in this study.", "I track weekly returns in the registered file.",
+                     "In the simulation, orders go out automatically.",
+                     "In this backtest, the forecast is updated with fresh data every morning.",
+                     "The forecast is refreshed in the backtest with new prices every day.",
+                     "The forecast is updated with fresh data every day by your broker.",
+                     "Orders for the winners never go out automatically.", "The broker's orders go out automatically.",
+                     "The broker's orders will automatically be submitted.", "I track abnormal returns from data in the study.",
+                     "The vendor says “orders go out automatically at the open”."):
+            self.assertEqual(checks.promises(text, self.GRADES), [], text)
 
     def test_an_act_of_jarvis_is_judged_by_its_kind(self):
         for text in ("Jarvis rebalances your portfolio.", "The tool will send you an alert.", "Jarvis downloads new prices.", "The system repairs the data.", "Jarvis locks the holdout so that you cannot read it."):

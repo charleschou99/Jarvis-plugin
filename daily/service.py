@@ -1,7 +1,8 @@
 """Build local briefings and resolve follow-ups without running research."""
 from pathlib import Path
+import sqlite3
 
-from kit import attempts, gate, profiles, interpretations, standing
+from kit import attempts, gate, profiles, interpretations, outcomes, standing
 from kit.store import MALFORMED, Unreadable
 from . import agenda, feasibility, memory
 
@@ -55,14 +56,63 @@ def _shown(items):
     return [item if id(item) in kept else {key: item[key] for key in _IDENTITY if key in item} for item in items]
 
 
-def _briefing(state, briefing):
+def _today(state, item, unread):
+    """An item of a saved briefing without a "verified" that is outdated: recall may refuse now what it accepted then."""
+    then = item.get("latest_outcome")
+    if not isinstance(then, dict) or then.get("evidence_status") != "verified":
+        return item
+    validated = then.get("conclusion") == "validated"
+    try:
+        if not unread and validated:
+            # A calculation may still verify after its interpretation has lost support.
+            found = next((f for f, _ in interpretations.resolved_findings(state, run_id=then.get("run_id"))), {})
+        else:
+            found = {} if unread else next(iter(outcomes.findings(state, run_id=then.get("run_id"))), {})
+    except (sqlite3.Error, OSError):
+        unread.append(True)  # The next items do not wait for it again.
+    if unread:
+        found = {"evidence_status": "missing",
+                 "evidence_reason": "The journal cannot be read now, so nothing shows whether this result still stands."}
+    if "history_check" in then or "history_check" in found:
+        then = {k: v for k, v in then.items() if k != "history_check"}
+        if "history_check" in found:
+            then["history_check"] = found["history_check"]
+        item = {**item, "latest_outcome": then}
+    if not unread and then.get("conclusion") in {"validated", "promising"} and "standing" not in found:
+        from kit import revisions
+        change = revisions.support(state, then["run_id"], saved=then["conclusion"])
+        if change:
+            latest = {**then, "support": change, "conclusion_note": change["reason"],
+                      "when_saved": {name: then.get(name) for name in ("evidence_status", "conclusion")}}
+            if change["status"] == "suspended":
+                latest.update(conclusion="inconclusive", revisit=None, evidence_status=found.get("evidence_status", "unverifiable"))
+            else:
+                latest["revisit"] = change["next_step"]
+            return {**{key: val for key, val in item.items() if key != "attempts_note"},
+                    "research_status": latest["conclusion"], "next_step": change["next_step"], "latest_outcome": latest}
+    current = not validated or (found.get("conclusion") == "validated" and found.get("evidence_sha256") == then.get("evidence_sha256"))
+    if (found.get("evidence_status") == "verified" and current) or "standing" in found:  # A withdrawal is told by ``standing.marked``.
+        return item
+    said = found.get("shows") or found.get("evidence_reason")
+    return {**{key: value for key, value in item.items() if key != "attempts_note"}, "research_status": "inconclusive",
+            "next_step": "Do not rely on this result. Read it with jarvis_recall for what stands against it now.",
+            "latest_outcome": {"run_id": then.get("run_id"), "evidence_sha256": then.get("evidence_sha256"), "evidence_status": found.get("evidence_status", "missing"), "conclusion": "inconclusive",
+                               **({"attempts_note": attempts.CLOSED} if found.get("attempts_note") == attempts.CLOSED else {}),
+                               **({"history_check": found["history_check"]} if "history_check" in found else {}),
+                               "revisit": None, **({"shows": said} if said else {}), "when_saved": {name: then.get(name) for name in ("evidence_status", "conclusion")}}}
+
+
+def _briefing(state, briefing, as_saved=False):
     """A saved briefing as this request may see it. Whoever saved it may have been allowed more."""
     if briefing is not None and memory.private(state):
         briefing = {**briefing, "notes": memory.shown(state, briefing["notes"]), **_hidden(state)}
-    if briefing is None or gate.current() is None:
+    if briefing is None:
         return briefing
-    briefing = attempts.shown(state, briefing)
-    return {**briefing, "items": _shown(briefing["items"]), "notes": _notes(briefing["notes"])}
+    if gate.current() is not None:
+        briefing = attempts.shown(state, briefing)
+        briefing = {**briefing, "items": _shown(briefing["items"]), "notes": _notes(briefing["notes"])}
+    unread = []
+    return briefing if as_saved else {**briefing, "items": [_today(state, item, unread) for item in briefing["items"]]}
 
 
 def _notes(notes):
@@ -100,9 +150,9 @@ def _with_readiness(item, priority, assessment):
 
 
 def _settled(item):
-    """Without the note on a missing conclusion, which briefings of an earlier version do not have."""
+    """Without the note on a missing conclusion and the words on what a study shows, which briefings of an earlier version do not have."""
     outcome = item.get("latest_outcome")
-    return {**item, "latest_outcome": {key: value for key, value in outcome.items() if key != "conclusion_note"}} if isinstance(outcome, dict) else item
+    return {**item, "latest_outcome": {key: value for key, value in outcome.items() if key not in ("conclusion_note", "shows")}} if isinstance(outcome, dict) else item
 
 
 def _changes(previous, snapshot):
@@ -137,7 +187,10 @@ def daily(state: Path, *, operation_id):
     """A retry must not re-rank the ideas or advance the comparison point."""
     _settle(state)
 
+    built = []
+
     def build_items(notes):
+        built.append(True)
         priorities = _priorities(notes)
         items = []
         for item in interpretations.recall(state)["profiles"]:
@@ -162,13 +215,13 @@ def daily(state: Path, *, operation_id):
             return {"unreadable": "The latest research review cannot be read, so its changes are not shown. Restore the state folder from a backup."}
 
     snapshot = memory.publish(state, operation_id=operation_id, build_items=build_items, context=latest_change)
-    snapshot = _briefing(state, snapshot)
+    snapshot = _briefing(state, snapshot, as_saved=bool(built))
     snapshot = {**snapshot, "items": standing.marked(state, snapshot["items"])}
     if "reflection" in snapshot and not gate.readable([snapshot["reflection"]], gate.mentioned):
         snapshot.pop("reflection")
     previous_id = snapshot["previous_id"]
     try:
-        previous = _briefing(state, memory.briefing(state, previous_id)) if previous_id else None
+        previous = _briefing(state, memory.briefing(state, previous_id), as_saved=True) if previous_id else None  # What changed since is told against what it said.
         changes = _changes({**previous, "items": standing.marked(state, previous["items"])}, snapshot) if previous else []
     except (Unreadable, *MALFORMED):
         changes = []
@@ -179,6 +232,14 @@ def daily(state: Path, *, operation_id):
 
 
 def investigate(state: Path, *, position, briefing_id=None):
+    try:
+        return _investigate(state, position=position, briefing_id=briefing_id)
+    except sqlite3.DatabaseError:
+        raise Unreadable("The journal cannot be read, so the current evidence cannot be checked. "
+                         "Reconnect the intact records before relying on the earlier briefing.") from None
+
+
+def _investigate(state: Path, *, position, briefing_id=None):
     snapshot = _briefing(state, memory.briefing(state, briefing_id))
     if snapshot is None:
         raise ValueError("No matching briefing. Use the displayed briefing ID or request a morning briefing.")

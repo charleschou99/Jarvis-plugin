@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.8.5 (release candidate)
+
+- Keep the hosted comparison and the historical benchmark separate. Require independent replay of the original evidence and four matching platform verdicts before release.
+
+- Recheck prior access and attempts before using protected observations, including repeat requests under an earlier decision. Withhold the current power estimate and pass mark when reports disagree on the number of attempts. Free text can reveal a conflict but cannot establish a complete history.
+- Check the saved observations, ledger, independent marks and currency before showing profit and loss, including in short and historical records. A modeled execution estimate supplies no evidence of an actual fill.
+- Use the original signed payments for portfolio and paired-event cost comparisons, concentration and leave-one-out decisions. Keep small differences visible near decision thresholds. Apply the approved fee once when reviewing a corrected study.
+- Restore the held-book warning for a partial training summary. A missing input cannot supply prospective power.
+- Rehearse recovery with a repeat while the plan is current and a refusal after additional attempts. Keep the existing register and independently retained history reference.
+
+## 0.8.4
+
+- Added typed costs and search counts, dataset-based finance scope, independent study receipts, linked corrections and an optional daily research plan.
+- Added interruption recovery, history reconciliation and trade overlap checks. Keep the shared register, `.checkpoint` and `.latest` together. An independent checkpoint can keep its latest marker outside the backup. Newly disclosed reuse withdraws earlier claims of independence. See the [history and upgrade guide](docs/history.md).
+- Retained the historical display of withdrawn observations while separating it from their current standing. Removed unverified diagnostic claims from the result summary.
+- Added operator-approved training experiments with exact inputs, expiry, revocation and a durable claim before execution. The plugin schedules no work.
+
+## 0.8.3
+
+- **Added:** [calculation methods of your own](docs/private-methods.md) from one folder outside the plugin, so that everybody can run the same version of Jarvis. Two settings of the computer name the folder and the fingerprint of what you reviewed: `JARVIS_PRIVATE_METHODS` and `JARVIS_PRIVATE_METHODS_SHA256`. Only exactly this code runs. A file that changed, a link, a second copy in the plugin or a name that a method of Jarvis has is refused with the reason, and the other methods go on. All rules for approval, holdout, grades, withdrawal and replay are the same. Without the two settings nothing changes.
+- **Added:** `python server.py private-methods` shows the methods in the folder, what is wrong with them and their fingerprint. It runs none of their code. `prepare-recipe` reviews a method in that folder too.
+- **Added:** a method of your own can report [period returns with costs](docs/study-path.md#period-returns-with-costs) that differ between periods. Jarvis calculates the costs again from the reported positions. No 95% interval is available for these returns, so none of them is called clear or confirmed.
+- **Added:** `jarvis_memory_settings` shows [which code a client runs](docs/study-path.md#which-code-a-client-runs) and the fingerprint of your own methods, so that two clients can be compared. When the files of Jarvis change under a running program, it starts no research until it is opened again (`restart_needed`).
+- **Fixed:** naming another column as the instrument could make a used holdout look new. Rows whose instrument only the brief names are now not called new while another look covers the same days or records none, as looks of earlier versions do.
+- **Fixed:** a trade that was used before is found again when other trades were added to it, and so is data of a research job whose instrument column was renamed. Equal profits on the same days under other trade IDs count only when they agree more often than chance. A study or research job of an earlier version no longer keeps every new study with a ledger or daily marks from being called new: in its own records folder at once, in others after `run.py add-looks` ran once for that folder.
+- **Fixed:** an input of the wrong kind is refused as an unknown dataset (`dataset_unknown`) before any rule about another input. An input that is not registered stops at the check before the study, as before (`preflight_failed`, "Unknown dataset ID"). Nothing is used in either case.
+- **Fixed:** a holdout that was frozen without the checks and your decision, for example by 0.8.0 on the same records, could still be run. It stays shut now (`opening_missing`).
+- **Fixed:** a result that was changed in the journal after it was recorded could still be shown with a clear answer, unless its grade was `confirmed`. Now no grade shows an answer when the result or its training record was changed.
+- **Fixed:** a brief could leave out the period costs that a method of your own declares and so switch off their check. It is refused now, and a recipe review compares the costs too.
+- **Fixed:** a method with period costs of its own could put a gain before costs first and call it "profit after all costs", above the loss that Jarvis had recalculated. The approved mean after costs now comes first in every view, and every other figure of the method says that Jarvis did not check it.
+- **Fixed:** a study does not open a holdout for a method whose installed code is not the approved one. `jarvis_check_study` and `run.py preflight` say so, also for a study that is already frozen, and freezing is refused before anything is recorded.
+- **Fixed:** a stored holdout result that Jarvis no longer accepts, for example because its costs do not agree with its rows, was still counted among the other holdouts of its family as if it had met its criteria. It counts as tried and as `unverifiable` now, never as met or missed. A saved briefing no longer calls such a result verified.
+- **Fixed:** in ChatGPT the settings of the computer did not reach Jarvis, although the guide said so. Jarvis there had no datasets of yours and used no shared register of looks. It gets them now by name, and no key. See [what that means for records you have](docs/chatgpt.md#the-same-records-as-in-claude).
+- **Changed:** a training study stops before it is given a row when the register of looks cannot be opened or written, and says how to repair the register. Before, it went on with a warning, and its data was on no record until the next study. Earlier studies stay readable without it.
+- **Fixed:** in ChatGPT a new version could fail to start on a computer with Smart App Control, although `UV_PYTHON` named a Python that Windows allows. The setting now reaches `uv`.
+- **Fixed:** a file of Jarvis that was saved while Jarvis started could run although `running` named another version. Each file is now read once, and what was read is what runs. A program that began with another version does not start and says `restart_needed`.
+- **Changed:** an `.env` file cannot name code that would run, with or without an access policy.
+- **Note:** 0.8.2 can use the same records folder. It reads and checks studies of your own methods, and it cannot continue them. See [going back](docs/study-path.md#going-back-to-082).
+
+## 0.8.2
+
+- **Fixed:** the four previously missed promises now block opening a holdout. They concern monitoring a news feed, delivering a proven rule, refreshing a forecast each night and sending orders automatically. Each case now has to pass the release checks. The English wording checks still miss some paraphrases.
+- **Fixed:** Jarvis checks the evidence plan when drafting and again when approving. A pending draft that claims profit from a ranking or confirmation from later revisions must be corrected before approval.
+- **Fixed:** a new result cannot say confirmed when its dataset has lost its asset class or no longer matches the catalogue. Jarvis checks both the training and result records against their original receipts and index before showing confirmation. A count alone in an older record no longer passes for a result.
+- **Added:** a study states what its result is about with `result_type` in the evidence plan. A claim that the method cannot show, such as a profit from a prediction study, is refused when the brief is drafted, with what to do instead. Accepting a warning does not get around it. For an event study the words of its measure decide whether it is a return.
+- **Added:** every result, evidence view, report, saved conclusion and search answer of a prediction study says that it shows a ranking and that a profit was not tested. This holds for earlier studies too. Their records stay as they are.
+- **Added:** a study states which version of its data it uses with `data_version`. Values that were revised later and are used as if they had been known at the time can confirm nothing, and an estimate from them stays exploratory. "Not known" stops nothing and is shown on the screen of the second decision, in the result and in later answers.
+- **Changed:** findings that change no decision are shown as information and need no acceptance (`notes` in `jarvis_check_study`). Two of them did before: tries that you stated yourself, without a locked protocol and with no other holdout that speaks against the result (`not_countable`), and a low chance beside the warning that the holdout is shorter than the criteria ask for (`too_little_data`), if as many as they ask for would make a clear answer likely. No blocker became weaker.
+- **Fixed:** a prediction study that called itself profitable "even when transaction costs are not negligible" got no warning, because the "not" about the costs was read as a denial of the profit.
+- **Fixed:** a result that was picked from a search was called confirmed in its own statement, although it could not be recorded as validated. A conclusion that was recorded stays as it is, whatever is tried afterwards. The screen says when a holdout is too short for its criteria and what that means for later data.
+- **Fixed:** the report of a research job on a ranking spoke of a mean "after costs", and a ranking charges none.
+- **Fixed:** three untrue sentences about studies from older versions. A result that its method gives under a name of its own was said to have incomplete records. A holdout that was used before Jarvis noted such openings was said to be open still, or never opened.
+- **Note:** 0.8.1 and 0.8.2 read each other's records, except that 0.8.1 cannot use a study whose plan states one of the two new fields, see [going back](docs/study-path.md#going-back-to-081). A plan from before 0.8.2 stays valid with its approval and hash. What it does not state is shown as "not stated".
+
 ## 0.8.1
 
 - **Changed:** a study needs two decisions from you, and your assistant does the work between them. You approve the design. Later you open the holdout, on one screen with the result so far, the attempts, every warning and the best grade it can reach. See [From a question to a verdict](docs/study-path.md).
@@ -36,7 +90,7 @@
 - **Added:** costs in ordinary words, such as "4 basis points on every order" or "8 basis points for getting in and out", are read as an amount for one side or for a round trip. If a statement can mean both and the study is right under one reading only, the finding is a warning that names both.
 - **Added:** a warning before the second decision when the idea has a newer design that nobody approved. An old approval that cannot be carried over is refused with all reasons at once.
 - **Added:** two questions before the second decision: a log entry that describes more variants than the plan states, and a score that was scaled once over all dates.
-- **Note:** 0.8.0 can use the same records folder again and changes nothing in it, but it cannot check results of 0.8.1. See [Going back to 0.8.0](docs/study-path.md#going-back-to-080).
+- **Note:** 0.8.0 can read the same records folder again, but it cannot check results of 0.8.1, and some actions there damage records. See [Going back to 0.8.0](docs/study-path.md#going-back-to-080).
 - **Fixed:** a holdout was often called used although nobody had seen it, because rounded values agree by chance. What chance explains no longer counts. A holdout that was used as a whole is still recognised, also with other dates, names or columns. A few copied rows with changed dates and coarse values can now go unnoticed, and the answer says how many such rows there are.
 - **Fixed:** two clients that save the same idea at the same moment no longer save it twice.
 - **Known limits:** in a last exam of 48 made-up studies that the builders had not seen, this version judged 37 correctly, and 0.8.0 judged 12. It opened 26 of 28 good studies. It named and blocked 10 of 19 faults that a fixed rule could detect: 10 of the 12 that show in the data, the log or the design, and none of the 7 that stand only in what somebody wrote. The checks of free text are rules for English words and miss most new wording. These numbers are from the version before a last change after an outside review: a sentence about the protection of the holdout became a warning, a prediction study that claims a profit gets a warning, and the screen says that nobody checks who decides. The warning has a price. In all 362 exam studies that exist, 20 false sentences about the protection of the holdout no longer keep it closed. All 20 are still named, so read what the warning says before you accept it. Read the brief, the log and the texts yourself before you open a holdout.

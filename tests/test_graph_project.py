@@ -934,6 +934,12 @@ class Compared(Case):
         self.conclude(run, "unsupported", key="b")
         found = {node["label"].partition(":")[0]: node["state"] for node in self.kinds(self.graph(), "conclusion")}
         self.assertEqual(found, {"promising": "superseded", "unsupported": "current"})
+        graph = self.graph()
+        links = [e for e in graph["edges"].values() if e["relation"] == "concluded"]
+        self.assertEqual({e["state"] for e in links}, {"superseded", "current"})
+        for edge in links:
+            self.assertEqual(edge["state"], graph["nodes"][edge["end"]]["state"])
+            self.assertNotEqual(edge["detail"], "promising")
         self.conclude(run, "superseded", key="c")
         self.assertEqual(self.graph()["nodes"][f"study:{run}"]["state"], "superseded")
 

@@ -334,7 +334,7 @@ function sendInitialize() {
     method: "ui/initialize",
     params: {
       protocolVersion: PROTOCOL,
-      appInfo: {name: "Jarvis Research Evidence", version: "0.8.1"},
+      appInfo: {name: "Jarvis Research Evidence", version: "0.8.5"},
       appCapabilities: {}
     }
   });
@@ -506,6 +506,15 @@ function metric(value) {
   return text.startsWith("+") && rounded !== "0" ? "+" + rounded : rounded;
 }
 
+function meanText(row, key = "mean_excess_change") {
+  return row.comparison_mean || metric(row[key]);
+}
+
+function costText(row, precise = false) {
+  if (row.round_trip_cost == null) return "unavailable";
+  return precise || row.comparison_mean ? row.round_trip_cost : metric(row.round_trip_cost);
+}
+
 function chartLabel(row) {
   if (row.missing || row.value == null) {
     const note = row.note || "Missing / N/A";
@@ -515,6 +524,7 @@ function chartLabel(row) {
     const note = String(row.value);
     return {text: clipChars(note, 8), title: note, missing: true};
   }
+  if (row.comparison_mean) return {text: clipChars(row.comparison_mean, 10), title: row.comparison_mean, missing: false};
   const text = metric(row.value);
   return {text: text, title: text, missing: false};
 }
@@ -522,7 +532,7 @@ function chartLabel(row) {
 function clears(value) {
   if (value === true) return "clears cost";
   if (value === false) return "does not clear cost";
-  return "cost not recorded";
+  return "cost comparison unavailable";
 }
 
 function chartWidth() {
@@ -581,13 +591,13 @@ function drawBars(model) {
   body += '<text x="' + (zero + 3) + '" y="' + (height - 2) + '" font-size="11">0</text>';
   if (referenceNumber != null) {
     const rx = xOf(referenceNumber);
-    body += '<line x1="' + rx + '" y1="' + top + '" x2="' + rx + '" y2="' + (height - 14) + '" stroke="currentColor" stroke-width="1.5"><title>Full sample ' + esc(metric(model.reference)) + "</title></line>";
+    body += '<line x1="' + rx + '" y1="' + top + '" x2="' + rx + '" y2="' + (height - 14) + '" stroke="currentColor" stroke-width="1.5"><title>Full sample ' + esc(model.referenceText || metric(model.reference)) + "</title></line>";
   }
   if (costNumber != null) {
     const cx = xOf(costNumber);
-    const cost = esc(metric(model.cost));
+    const cost = esc(model.costText || metric(model.cost));
     body += '<line class="cost-line" x1="' + cx + '" y1="' + (top - 6) + '" x2="' + cx + '" y2="' + (height - 14) + '" stroke-width="1.5" stroke-dasharray="4 3"><title>Round-trip cost ' + cost + "</title></line>";
-    body += '<text class="cost-label" x="' + clamp(cx, plotL + 28, plotR - 28) + '" y="16" text-anchor="middle" font-size="11">cost ' + cost + "</text>";
+    body += '<text class="cost-label" x="' + clamp(cx, plotL + 28, plotR - 28) + '" y="16" text-anchor="middle" font-size="11">cost ' + esc(clipChars(model.costText || metric(model.cost), 10)) + "</text>";
   }
   rows.forEach((row, index) => {
     const y = top + index * rowH;
@@ -701,8 +711,10 @@ function runButton(run) {
 function genericPanel(view) {
   let html = "";
   view.runs.forEach((run) => {
-    html += '<div class="card"><h2>' + esc(run.partition ? run.partition.charAt(0).toUpperCase() + run.partition.slice(1) + " partition" : "Verified metrics") + '</h2><p>' + esc(run.dataset_id || "Dataset unavailable") + ' · ' + esc(run.provenance || "provenance unavailable") + ' · n = ' + esc(run.n) + '</p>';
-    html += table(["Metric", "Value", "Unit"], run.metrics.map(item => ({cells: [item.label, metric(item.value), item.unit]})));
+    html += '<div class="card"><h2>' + esc(run.partition ? run.partition.charAt(0).toUpperCase() + run.partition.slice(1) + " partition" : "Metrics") + '</h2><p>' + esc(run.dataset_id || "Dataset unavailable") + ' · ' + esc(run.provenance || "provenance unavailable") + ' · n = ' + esc(run.n) + '</p>';
+    html += table(["Metric", "Value", "Unit"], run.metrics.map(item => ({
+      cells: [item.label, run.unrounded?.includes(item.key) ? item.value : metric(item.value), item.unit]
+    })));
     const groups = Object.entries(run.groups || {});
     if (groups.length) {
       const rows = groups.map(([name, group]) => ({name: name + (name === run.control ? " (control)" : " (treatment)"), value: group.conversion_rate, detail: group.conversions + " / " + group.count + " conversions"}));
@@ -719,16 +731,19 @@ function genericPanel(view) {
 function historicalPanel(view) {
   const rows = [view.original, view.revised].map((run) => ({
     name: run.dataset_id || run.label || run.run_id,
-    value: run.mean_excess_change,
+    value: run.comparison_mean || run.mean_excess_change, comparison_mean: run.comparison_mean,
     detail: [run.partition, run.provenance, run.sample_size == null ? "" : "n = " + run.sample_size,
              clears(run.clears_cost)].filter(Boolean).join(" · ")
   }));
-  const aria = "Historical comparison. Original mean " + metric(view.original_mean) + ". Revised mean " + metric(view.revised_mean) + ". Delta " + metric(view.delta) + ". Cost " + metric(view.round_trip_cost) + ".";
+  const cost = costText(view, view.round_trip_cost && (view.original.comparison_mean || view.revised.comparison_mean));
+  const aria = "Historical comparison. Original mean " + meanText(view.original) + ". Revised mean " + meanText(view.revised) + ". Delta " + metric(view.delta) + ". Cost " + cost + ".";
   let html = '<div class="hero"><div class="card"><h2>Historical comparison</h2>';
-  html += '<p class="legend"><i class="swatch cost"></i> Dashed cost ' + esc(metric(view.round_trip_cost)) + " " + esc(view.unit || "") + "</p>";
-  html += '<div class="chart" data-chart="historical">' + drawBars({aria, cost: view.round_trip_cost, unit: view.unit, rows, pattern: "hatch-hist"}) + "</div>";
+  if (view.round_trip_cost != null) {
+    html += '<p class="legend"><i class="swatch cost"></i> Dashed cost ' + esc(cost) + " " + esc(view.unit || "") + "</p>";
+  }
+  html += '<div class="chart" data-chart="historical">' + drawBars({aria, cost: view.round_trip_cost, costText: cost, unit: view.unit, rows, pattern: "hatch-hist"}) + "</div>";
   html += table(["Run", "Mean", "n", "Clears cost", "Partition", "Provenance"], [view.original, view.revised].map((run) => ({
-    cells: [run.dataset_id, metric(run.mean_excess_change), run.sample_size, clears(run.clears_cost), run.partition, run.provenance]
+    cells: [run.dataset_id, meanText(run), run.sample_size, clears(run.clears_cost), run.partition, run.provenance]
   })));
   html += "</div><div class=\"card delta\"><span>Revised minus original</span><strong>" + esc(metric(view.delta)) + "</strong><em>" + esc(view.unit || "") + "</em>";
   if (view.explained_label) html += "<p>Changed event explains " + esc(view.explained_label) + " of the move.</p>";
@@ -761,9 +776,9 @@ function cohortPanel(view) {
     }));
     const aria = run.cohorts.map((row) => row.cohort + " events " + row.events + " mean " + metric(row.mean_excess_change)).join("; ");
     html += '<div class="card"><h2>' + esc(run.dataset_id || run.run_id) + "</h2>";
-    html += '<div class="chart">' + drawBars({aria: "Cohort breakdown. " + aria, cost: run.round_trip_cost, unit: run.unit, rows, pattern: "hatch-cohort-" + index}) + "</div>";
+    html += '<div class="chart">' + drawBars({aria: "Cohort breakdown. " + aria, cost: run.round_trip_cost, costText: costText(run, run.overall.comparison_mean), unit: run.unit, rows, pattern: "hatch-cohort-" + index}) + "</div>";
     html += table(["Cohort", "Events", "Mean excess", "Unit", "Missing", "Status"], run.cohorts.concat([run.overall]).map((row) => ({
-      cells: [row.cohort, row.events, row.mean_excess_change == null ? (row.label || "0 eligible events — no mean") : metric(row.mean_excess_change), row.unit, row.missing_count, row.status]
+      cells: [row.cohort, row.events, row.mean_excess_change == null ? (row.label || "0 eligible events — no mean") : meanText(row), row.unit, row.missing_count, row.status]
     })));
     html += "</div>";
   });
@@ -795,18 +810,25 @@ function eventPanel(view) {
 function sensitivityPanel(view, spec) {
   let html = "";
   view.runs.forEach((run, index) => {
+    const full = meanText(run, "full_mean");
+    const precise = run.leave_one_out.some(row => row.comparison_mean);
+    const cost = costText(run, precise);
+    const compared = run.round_trip_cost != null && run.any_removal_crosses_cost != null;
     const rows = run.leave_one_out.map((row) => ({
-      name: "drop " + row.event_id, value: row.mean_excess_change,
-      detail: ["Full sample " + metric(run.full_mean),
-               row.crosses_cost ? "Crosses cost threshold" : "No cost threshold crossing"].join(" · ")
+      name: "drop " + row.event_id, value: row.comparison_mean || row.mean_excess_change, comparison_mean: row.comparison_mean,
+      detail: ["Full sample " + full,
+               !compared || row.crosses_cost == null ? "Cost comparison unavailable" :
+                 row.crosses_cost ? "Crosses cost threshold" : "No cost threshold crossing"].join(" · ")
     }));
-    const aria = "Leave-one-out. Full mean " + metric(run.full_mean) + ". Range " + metric(run.min_mean) + " to " + metric(run.max_mean) + ".";
+    const aria = "Leave-one-out. Full mean " + full + "." + (precise ? "" : " Range " + metric(run.min_mean) + " to " + metric(run.max_mean) + ".");
     html += '<div class="card"><h2>Sensitivity · ' + esc(run.dataset_id || run.run_id) + "</h2>";
-    html += '<p class="legend"><i class="swatch full"></i> Full sample ' + esc(metric(run.full_mean)) + ' <i class="swatch cost"></i> Cost ' + esc(metric(run.round_trip_cost)) + "</p>";
-    html += "<p>" + (run.any_removal_crosses_cost ? "Removing one event crosses the cost." : "No single removal crosses the cost.") + "</p>";
-    html += '<div class="chart">' + drawBars({aria, cost: run.round_trip_cost, reference: run.full_mean, unit: spec.unit, rows, pattern: "hatch-loo-" + index}) + "</div>";
+    html += '<p class="legend"><i class="swatch full"></i> Full sample ' + esc(full) +
+      (compared ? ' <i class="swatch cost"></i> Cost ' + esc(cost) : "") + "</p>";
+    html += "<p>" + (!compared ? "Cost comparison unavailable." :
+      run.any_removal_crosses_cost ? "Removing one event crosses the cost." : "No single removal crosses the cost.") + "</p>";
+    html += '<div class="chart">' + drawBars({aria, cost: run.round_trip_cost, costText: cost, reference: run.comparison_mean || run.full_mean, referenceText: full, unit: spec.unit, rows, pattern: "hatch-loo-" + index}) + "</div>";
     html += table(["Removed event", "Leave-one-out mean", "Crosses cost"], run.leave_one_out.map((row) => ({
-      cells: [row.event_id, metric(row.mean_excess_change), row.crosses_cost === true ? "yes" : "no"]
+      cells: [row.event_id, meanText(row), !compared || row.crosses_cost == null ? "unavailable" : row.crosses_cost ? "yes" : "no"]
     })));
     html += "</div>";
   });
@@ -882,6 +904,7 @@ function renderView(payload) {
   if (data.preliminary || spec.preliminary) html += '<p class="preliminary">' + esc((spec.idea_card && spec.idea_card.headline) || "Preliminary evidence — no verified study run") + "</p>";
   if (warning) html += '<p class="warn" data-openui-warning>OpenUI layout unavailable. Showing the structured record. ' + esc(warning) + "</p>";
   if (data.coverage_note) html += '<p class="muted">' + esc(data.coverage_note) + "</p>";
+  if (spec.precision_note) html += '<p class="muted">' + esc(spec.precision_note) + "</p>";
   html += '<div role="tablist" aria-label="Evidence views" class="tablist">';
   tabs.forEach((tab) => {
     const label = tab === "text_fallback" ? "Text / Table Fallback" : String(tab).replaceAll("_", " ");

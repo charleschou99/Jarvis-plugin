@@ -1,8 +1,8 @@
 {
   "contract": "jarvis.memory/2",
   "build": {
-    "version": "0.8.1",
-    "source_sha256": "351dda73680b65ab797596dc1a506769b572eeebfc888c0539022440e17c4455"
+    "version": "0.8.5",
+    "source_sha256": "204e16546fbbbf5eb0641f92f70714991e603e8ebdab489bb904beeb270eeae9"
   },
   "binding": {
     "owner": "ana",

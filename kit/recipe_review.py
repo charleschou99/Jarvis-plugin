@@ -3,7 +3,7 @@ from functools import partial
 from hashlib import sha256
 import re
 
-from . import datasets, engine, engineering, profiles, scope, study
+from . import checks, datasets, engine, engineering, methods, plan, profiles, scope, study
 from .store import coded, digest, read
 
 
@@ -15,10 +15,7 @@ def prepare(root, db, profile, recipe_path, dataset_id, files, check):
         raise coded("open_questions", "Resolve the research choices before generating a recipe: "
                                       + " ".join(draft["brief"]["open_questions"]))
 
-    recipe_dir = root / "recipes"
-    path = (recipe_dir / recipe_path).resolve()
-    if path.parent != recipe_dir or path.suffix != ".json":
-        raise coded("file_invalid", "Select a recipe JSON file under recipes.")
+    recipe_dir, path = methods.candidate(recipe_path, root)
     configuration_text = path.read_text(encoding="utf-8")
     config = read(path)
     if not isinstance(config, dict) or not re.fullmatch(r"[a-z][a-z0-9_-]*", str(config.get("id", ""))):
@@ -48,11 +45,16 @@ def prepare(root, db, profile, recipe_path, dataset_id, files, check):
                        "question": brief["question"], "unit": spec["unit"], "risk": spec["risk"],
                        "data_decisions": ["Synthetic training verification"]}
     result = study.analyze(synthetic_order, rows, input_provenance={"observations": datasets.partition_provenance(record, "training")})
+    checks.require_reconciled(synthetic_order, rows, result)
+    if plan.no_interval(method):
+        result = checks.period_result(synthetic_order, rows, result)
 
-    repo = root
-    selected = [path.relative_to(repo).as_posix(), module.relative_to(repo).as_posix(), *files]
+    # A private method is reviewed in the Git folder that holds it, together with the catalog that pins it.
+    own = recipe_dir != root / "recipes"
+    repo = recipe_dir if own else root
+    selected = [path.relative_to(repo).as_posix(), module.relative_to(repo).as_posix(), *([methods.CATALOG] if own else []), *files]
     change = engineering.collect_change(repo, selected, check, partial(datasets.require_no_sealed_rows, db, catalog))
-    verified = engineering.verify_change(repo, change)
+    verified = engineering.verify_change(repo, change, methods.check_settings if own else None)
     if path.read_text(encoding="utf-8") != configuration_text or module.read_bytes().replace(b"\r\n", b"\n").decode("utf-8") != source:
         raise coded("method_changed", "The recipe changed during verification. Review the current recipe.")
     return {**verified, "profile_id": profile["profile_id"], "revision": profile["revision"],

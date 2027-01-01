@@ -1137,7 +1137,7 @@ function sendInitialize() {
     post({jsonrpc: "2.0", method: "ui/notifications/initialized"});
     notifySize();
   });
-  post({jsonrpc: "2.0", id, method: "ui/initialize", params: {protocolVersion: PROTOCOL, appInfo: {name: "Jarvis Research Graph", version: "0.8.1"}, appCapabilities: {}}});
+  post({jsonrpc: "2.0", id, method: "ui/initialize", params: {protocolVersion: PROTOCOL, appInfo: {name: "Jarvis Research Graph", version: "0.8.5"}, appCapabilities: {}}});
 }
 
 function applyHost(context) {

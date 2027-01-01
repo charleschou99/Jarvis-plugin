@@ -2,7 +2,7 @@
 
 The rules behind them are tested in behavior_tests/. tests/test_study_mcp.py drives whole studies through the server.
 """
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, closing, redirect_stderr, redirect_stdout
 from hashlib import sha256
 from http.client import HTTPConnection
 import io
@@ -21,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.append(str(ROOT / "behavior_tests"))  # After tests, where a module of the same name exists.
 from daily.feasibility import assess  # noqa: E402
-from evidence_support import PERSON, before_09, reference  # noqa: E402
-from kit import blind, objections, plan, profiles  # noqa: E402
+from evidence_support import PERSON, before_09, decided, reference  # noqa: E402
+from kit import blind, datasets, engine, gate, monitoring, objections, plan, profiles, readiness  # noqa: E402
 from kit.store import Journal  # noqa: E402
 import panel_support  # noqa: E402
 import readiness_support  # noqa: E402
@@ -228,14 +228,78 @@ class Carried(Desk):
 
 
 class Older(Desk):
+    def test_damaged_observations_refuse_freeze_and_leave_an_audit_record(self):
+        run_id = self.prepared()
+        choice = decided(self.check())
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db:
+            for count, damaged in enumerate((None, {}, {"rows": []}, {"rows": [None]}, {"rows": {}}), 1):
+                with self.subTest(damaged=damaged), patch.object(datasets, "_snapshot", side_effect=AssertionError("data access")):
+                    with db:
+                        db.execute("UPDATE runs SET input=? WHERE id=?", (json.dumps(damaged), run_id))
+                    with self.assertRaises(ValueError) as check:
+                        self.check()
+                    self.assertEqual(check.exception.code, "record_unreadable")
+                    with self.assertRaises(ValueError) as refused:
+                        self.op("freeze-training", run=run_id, **choice)
+                    self.assertEqual(refused.exception.code, "record_unreadable")
+                    events = list(db.execute("SELECT details FROM events WHERE run_id=? AND kind=?", (run_id, readiness.REFUSED)))
+                    self.assertEqual(len(events), count)
+                    self.assertEqual(json.loads(events[-1][0])["codes"], ["record_unreadable"])
+                    self.assertFalse(db.execute("SELECT 1 FROM events WHERE kind=?", (readiness.OPENING,)).fetchone())
+
+    def test_confirmation_of_a_corrupt_training_record_never_loads_later_rows(self):
+        run_id = self.prepared()
+        self.op("freeze-training", run=run_id, **decided(self.check()))
+        with closing(sqlite3.connect(self.state / "journal.sqlite3")) as db, db:
+            db.execute("UPDATE runs SET input=json_remove(input,'$.rows') WHERE id=?", (run_id,))
+        with patch.object(readiness, "_later_rows", side_effect=AssertionError("later observations")):
+            found = readiness.confirmation(self.state, self.at.order, "fresh")
+        self.assertFalse(found["ready"])
+        self.assertIsNone(found["power"])
+        self.assertEqual([item["code"] for item in found["blockers"]], ["record_unreadable"])
+
     def test_each_step_of_a_study_that_was_approved_before_the_rules_names_the_next_tool(self):
-        run_id = self.trained()
-        before_09(self.state, self.at.approval)
-        self.assertEqual(server.jarvis_check_study(run_id)["next_tool"], "jarvis_freeze_training")
+        approval = self.approved()["run_id"]
+        before_09(self.state, approval)
+        self.at.order = self.op("order", parent=approval)["run_id"]
+        self.register("one", self.at.rows, asset_class="equities")
+        self.op("split-dataset", dataset_id="one", training_through=CUTOFFS["event"], date_column="date")
+        run_id = self.op("study", parent=self.at.order, dataset_id="one")["run_id"]
+        check = server.jarvis_check_study(run_id)
+        self.assertEqual(check["highest_grade"]["holdout"], "exploratory")
+        self.assertEqual(check["next_tool"], "jarvis_freeze_training")
         self.op("freeze-training", run=run_id)
         self.assertEqual(server.jarvis_check_study(run_id)["next_tool"], "jarvis_run_study")
         self.op("study", parent=self.at.order, dataset_id="one", partition="holdout")
         self.assertEqual(server.jarvis_check_study(run_id)["next_tool"], "jarvis_record_conclusion")
+
+    def test_removing_the_rules_after_training_cannot_authorize_a_freeze_or_reuse(self):
+        for opened in (False, True):
+            with self.subTest(opened=opened), ExitStack() as stack:
+                if opened:
+                    self.setUp()
+                run_id = self.prepared() if opened else self.trained()
+                if opened:
+                    self.op("freeze-training", run=run_id, **decided(self.check()))
+                # Deliberately contradict the approval already bound to the study receipt.
+                before_09(self.state, self.at.approval)
+                guards = [stack.enter_context(patch.object(owner, name, side_effect=AssertionError(name)))
+                          for owner, name in ((gate, "release_freeze"), (gate, "release_holdout"), (monitoring, "_source"),
+                                              (datasets, "_snapshot"), (datasets, "_open_rows"), (datasets, "_partition_rows"),
+                                              (datasets, "partition_rows"),
+                                              (readiness, "_about_held_rows"))]
+                with self.assertRaises(ValueError) as check:
+                    self.check()
+                self.assertEqual(check.exception.code, "record_unreadable" if opened else "training_changed")
+                guards.append(stack.enter_context(patch.object(gate, "rows", side_effect=AssertionError("rows"))))
+                with self.assertRaises(ValueError) as freeze:
+                    self.op("freeze-training", run=run_id)
+                self.assertEqual(freeze.exception.code, "training_changed")
+                self.assertFalse(monitoring.preflight(self.state, self.at.order, ["one"], "holdout")["may_start"])
+                result = engine.operate(self.state, "study", parent=self.at.order, dataset_id="one", partition="holdout")
+                self.assertEqual(result["output"]["code"], "record_unreadable" if opened else "not_frozen")
+                for guard in guards:
+                    guard.assert_not_called()
 
 
 class Example(Desk):

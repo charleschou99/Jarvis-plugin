@@ -152,7 +152,8 @@ def review_page(data, csrf, canonical, reviewer, error=None):
             return f"<dt>{label}</dt><dd><p>{display(value)}</p><dl>{''.join(details)}</dl></dd>"
         if key in ("specification", "evidence_plan", "protocol") and isinstance(value, dict):
             stated = {"specification": specification, "evidence_plan": plan, "protocol": protocol}[key]
-            clauses = "".join(f"<dt>{escape(name)}</dt><dd>{escape(words)}</dd>" for name, words in stated.lines(value))
+            about = (value, brief) if key == "evidence_plan" and plan.no_interval(brief.get("analysis_method")) else (value,)
+            clauses = "".join(f"<dt>{escape(name)}</dt><dd>{escape(words)}</dd>" for name, words in stated.lines(*about))
             return f"<dt>{label}</dt><dd><dl>{clauses}</dl></dd>"
         if key == "analysis_method" and isinstance(value, dict):
             # Jarvis writes an installed method's name and description from the module that runs.

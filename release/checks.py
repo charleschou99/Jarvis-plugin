@@ -15,6 +15,8 @@ else:
     from view_evidence import view
 
 SUITES = {"plugin": "tests", "behavior": "behavior_tests", "benchmark": "benchmark/tests"}
+AUTHORITY_KEYS = ("JARVIS_EXTERNAL_CAPTURE", "JARVIS_EXTERNAL_AUTHORITY",
+                  "JARVIS_EXTERNAL_AUTHORITY_SHA256")
 
 PLUGIN = Path(__file__).resolve().parents[1]
 PIN = PLUGIN / "release/benchmark.sha256"
@@ -78,6 +80,7 @@ def made_from():
     """What a report of a test run belongs to. Another commit, a changed file, another bundle or another run of the workflow gives another answer."""
     return {"candidate": git(PLUGIN, "rev-parse", "HEAD"), "changed_files": bool(git(PLUGIN, "status", "--porcelain", "--untracked-files=all")),
             "bundle_sha256": hashlib.sha256((PLUGIN / "clients/claude/jarvis.mcpb").read_bytes()).hexdigest(),
+            "platform": sys.platform, "python": sys.version,
             "run": "/".join(os.environ.get(name, "") for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")).strip("/") or None}
 
 
@@ -148,7 +151,8 @@ def validate_suite(directory, report):
     gaps = report.get("known_gaps", [])
     require(isinstance(gaps, list) and gaps == sorted(set(gaps)) and not set(gaps).intersection([*ids, *(not_run or ())]) and all(gap.endswith(GAP) for gap in gaps)
             and set(gaps) <= required_ids(directory) and not any(test.endswith(GAP) for test in ids), f"Invalid list of known gaps: {directory}")
-    require(isinstance(not_run, dict) and not set(not_run).intersection(ids) and all(allowed.get(test) == reason for test, reason in not_run.items()),
+    require(isinstance(not_run, dict) and not set(not_run).intersection(ids)
+            and all(test in allowed and allowed[test] == reason for test, reason in not_run.items()),
             f"Tests were skipped that may not be: {directory}")
     missing = required_ids(directory).difference(ids, gaps)
     require(not missing, f"Missing mandatory tests in {directory}: {sorted(missing)}")
@@ -190,13 +194,33 @@ def suite(directory):
     return report
 
 
-def verify_retrieval(evaluator, report):
+def verify_benchmark_reports(evaluator, report):
     evaluator = evaluator.resolve()
     verify_pin(evaluator)
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     subprocess.run([sys.executable, "-B", "-m", "benchmark.retrieval", "--verify-report",
                     str(report.resolve())], cwd=evaluator, env=env, check=True)
+    # The protected evaluator captures its own historical inputs. Its two source
+    # identities are deliberately different from the hosting job's git comparison.
+    capture = report.resolve().parent
+    if any(name in env for name in AUTHORITY_KEYS):
+        require(all(env.get(key) for key in AUTHORITY_KEYS), "Incomplete external benchmark authority")
+        capture = Path(env["JARVIS_EXTERNAL_CAPTURE"]).resolve(strict=True)
+        authority_path = Path(env["JARVIS_EXTERNAL_AUTHORITY"]).resolve(strict=True)
+        require(not authority_path.is_relative_to(capture) and not authority_path.is_relative_to(PLUGIN),
+                "The producer cannot issue its own benchmark authority")
+        require(capture != report.resolve().parent and not capture.is_relative_to(PLUGIN),
+                "The historical capture must be separate from the ordinary comparison and product")
+        raw = authority_path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == env["JARVIS_EXTERNAL_AUTHORITY_SHA256"],
+                "External benchmark authority changed")
+        authority = json.loads(raw)
+        for key in ("BENCH_RUN_ID", "BENCH_RECEIPT_SHA256"):
+            require(isinstance(authority.get(key), str) and authority[key].strip(), "Missing external benchmark identity")
+            env[key] = authority[key]
+    subprocess.run([sys.executable, "-I", "-B", str(PLUGIN / "release/benchmark_evidence.py"),
+                    str(capture)], cwd=evaluator, env=env, check=True)
 
 
 def evidence(directory, base, candidate, evaluator):
@@ -211,12 +235,12 @@ def evidence(directory, base, candidate, evaluator):
     require(read("identity.json") == identity(), "Candidate or bundle changed during verification")
     view(read("view.json"))
     require(read("contracts.json")["tools"], "Missing source tool contracts")
-    verify_retrieval(evaluator, directory / "retrieval.json")
+    verify_benchmark_reports(evaluator, directory / "retrieval.json")
     comparison = read("compare.json")
     faults = comparison["seeded_faults"]["faults"]
     require(comparison["base_revision"] == base and comparison["candidate_revision"] == candidate
             and comparison["candidate_matches_independent_gold"] is True
-            and comparison["deterministic_rerun"] == "match" and not comparison["critical_failures"]
+            and comparison["deterministic_rerun"] == "match" and comparison["critical_failures"] == []
             and comparison["seeded_faults"]["detected"] is True
             and {f["fault"] for f in faults} == {"reversed_benchmark_sign", "lookahead_future_filing", "blanket_refusal"}
             and all(f["detected"] is True and f["fault"] in f["reasons"] for f in faults),
@@ -261,6 +285,9 @@ def main():
         if args.action == "evidence":
             require(args.base and re.fullmatch("[0-9a-f]{40}", args.base), "Expected a base commit")
             require(args.evaluator, "Expected a pinned evaluator checkout")
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                require(all(os.environ.get(key) for key in AUTHORITY_KEYS),
+                        "Hosted checks require independent historical evidence")
             evidence(args.path, args.base, result["candidate"], args.evaluator)
             result["base"] = args.base
     print(json.dumps(result))

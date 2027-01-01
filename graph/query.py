@@ -11,6 +11,8 @@ import os
 import re
 import unicodedata
 
+from kit.plan import unsaid
+
 PERSONAL = {"related_to", "may_explain", "may_contradict", "question_about", "follow_up_of", "note_about"}
 RECORDS = {"tested_by", "uses_data", "uses_method", "holdout_of", "decided_by", "concluded", "learned_from", "in_market", "tried", "uses_formula", "repeats", "contradicts"}
 RELATIONS = RECORDS | PERSONAL
@@ -328,7 +330,7 @@ def search(graph, text="", kinds=None, market=None, since=None, until=None, stat
         if not wanted:
             ranked[graph.place(name)][0].append((0, *graph.order(name)))
             continue
-        content = words(f"{node['label'] or ''}\n{node['text'] or ''}")
+        content = words(unsaid(f"{node['label'] or ''}\n{node['text'] or ''}"))
         # A number is no fragment of another number or of an ID.
         own = [part for part in words(name) if len(part) >= 8 or not part.isdecimal()]
         present, joined = {*content, *own}, " ".join(content)

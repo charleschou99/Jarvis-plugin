@@ -109,12 +109,19 @@ def describe(values, open_windows=1):
     """Mean, spread, both t-statistics and the interval of one number per period. What cannot be computed is None."""
     count = len(values)
     with exact():
-        values = [decimal(value) for value in values]
-        mean = sum(values) / count
+        # Equal allocations can be recurring fractions. Centre those payments
+        # before Decimal conversion so an exact cancellation stays zero.
+        if isinstance(values[0], Fraction):
+            centre = sum(values) / count
+            mean = decimal(centre)
+            apart = [decimal(value - centre) for value in values]
+        else:
+            values = [decimal(value) for value in values]
+            mean = sum(values) / count
+            apart = [value - mean for value in values]
         found = {"n": count, "mean": mean, **dict.fromkeys(("standard_deviation", "t_statistic", "t_statistic_careful", "interval_95", "newey_west_lag", "degrees_of_freedom"))}
         if count < 2:
             return found
-        apart = [value - mean for value in values]
         spread = sum(one * one for one in apart) if min(values) != max(values) else Decimal(0)
         lag, degrees = freedom(count, open_windows)
         found.update(standard_deviation=(spread / (count - 1)).sqrt(), newey_west_lag=lag, degrees_of_freedom=degrees)
@@ -282,6 +289,8 @@ def by_year(ordered, values):
 
 def mean(values):
     with exact():
+        if isinstance(values[0], Fraction):
+            return decimal(sum(values) / len(values))
         return sum(map(decimal, values)) / len(values)
 
 
@@ -305,8 +314,16 @@ def notes(facts):
 # --- The parts of a result that both methods name alike -----------------------------------------
 
 def statistics(found):
+    bounds = found["interval_95"]
+    interval = [text(value) for value in bounds] if bounds else None
+    if interval:
+        centre = Decimal(text(found["mean"]))
+        if not Decimal(interval[0]) < centre < Decimal(interval[1]):
+            # Do not print a point as a range. Retain the working precision if
+            # the published centre still falls inside those limits.
+            interval = [format(value, "f") for value in bounds] if bounds[0] < centre < bounds[1] else None
     return {**{key: text(found[key]) for key in ("standard_deviation", "t_statistic", "t_statistic_careful")},
-            "interval_95": [text(value) for value in found["interval_95"]] if found["interval_95"] else None,
+            "interval_95": interval,
             "newey_west": {"rule": LAG_RULE, "lag": found["newey_west_lag"], "degrees_of_freedom": found["degrees_of_freedom"]}}
 
 

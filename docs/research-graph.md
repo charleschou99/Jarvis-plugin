@@ -2,7 +2,7 @@
 
 Ask what is known about a subject, what contradicts it and what is still open, and get records with IDs. Note a question, draw a connection, keep an excerpt of a chat, correct it, and forget it. This is contract `jarvis.memory/1`.
 
-- **Research** is made again from the stored records for every answer. It says `recorded`, never `verified`, and runs no stored code. `jarvis_recall` does the full check. A study on invented data says so in its label and its text, and so do its conclusions and gaps. `supports_conclusions` only says that the record is in order, not that the data is real.
+- **Research** is made again from the stored records for every answer. It says `recorded`, never `verified`, and runs no stored code. For modeled portfolio execution costs, the reader checks the saved inputs with the bundled calculation and withholds unsupported amounts. `jarvis_recall` does the full check. A study on invented data says so in its label and its text, and so do its conclusions and gaps. `supports_conclusions` describes whether the record is in order. It cannot establish whether the data is real.
 - **Personal** items belong to one owner and workspace. They are read fresh for every answer and lie in no index or log.
 
 Two people with the same research records see the same research and only their own items.
@@ -51,7 +51,7 @@ Every answer has all of these fields. What does not apply is null.
 | `error` | `code` and `message` |
 | `note` | What a reader has to know about this answer |
 
-[graph-contract](graph-contract) holds examples, made by the real service from synthetic data. Refuse a contract with another number, see `incompatible.json`.
+In the source checkout, `docs/graph-contract` holds examples, made by the real service from synthetic data. Refuse a contract with another number, see `incompatible.json`.
 
 **Nodes** have a `kind` (`idea`, `study`, `decision`, `conclusion`, `lesson`, `dataset`, `method`, `market`, `job`, `experiment`, `formula`, `memory`), a `state`, an `evidence` value, `supports_conclusions` with `why_not`, and a `source`: the call that opens the original record. `role` is `training`, `holdout` or null for a study; null means unknown and counts as held out. A confirmation study has the role `holdout` and says "Confirmation study" in its label. A study with an open or accepted objection of a [reviewer](study-path.md#the-reviewer) says so and does not support conclusions. The text of the objection is not shown. A conclusion recorded as validated names its [grade](study-path.md#grades). `outcome` says how a study, job or experiment ended: `ok`, `failed`, `interrupted`, `running`, `refused` or null. `ok` for a job does not mean that it found a candidate. `blind_check` says what came of an independent calculation of a study: `agreed`, `disagreed`, `accept_primary` or `reject_primary` if a person decided, `unreadable`, or null if there was none.
 

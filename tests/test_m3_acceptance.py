@@ -685,7 +685,8 @@ class Records(Case):
                 nothing = await ana.raw("jarvis_graph_explain", id="study:" + "0" * 32)
                 for name, found in {**await ana.reads(self.idea["first"]), "refused": ana.body(nothing)}.items():
                     if name != "view":
-                        self.assertEqual(set(found), ENVELOPE, name)
+                        # Reading the settings also says which code runs, and no other answer does.
+                        self.assertEqual(set(found), ENVELOPE | ({"running"} if name == "settings" else set()), name)
                         self.assertEqual((found["contract"], found["binding"]), ("jarvis.memory/1", {"owner": "ana", "workspace": "lab"}))
                 self.assertIsNotNone(ana.body(nothing)["error"])
                 short = (await ana.get("jarvis_graph_search", limit=2))["graph"]
@@ -1621,7 +1622,7 @@ class Archive(Case):
 # What 0.8.1 added on purpose, beside the graph: nine tools between the two decisions, and more to say or to pass in these twelve. Nothing was taken away.
 V09_TOOLS = {"jarvis_attach_log", "jarvis_blind_compare", "jarvis_blind_packet", "jarvis_blind_resolve", "jarvis_check_study", "jarvis_register_dataset", "jarvis_resolve_objection", "jarvis_review_packet", "jarvis_submit_objections"}
 V09_ARGUMENTS = {"jarvis_approve_brief": {"carries"}, "jarvis_create_profile": set(), "jarvis_frame_brief": set(), "jarvis_freeze_training": {"accepted_warnings", "person", "readiness_sha256"},
-                 "jarvis_get_example": {"whole_study"}, "jarvis_propose_experiment": set(), "jarvis_record_conclusion": set(), "jarvis_research_report": set(), "jarvis_review_recipe": {"first_character", "part"},
+                 "jarvis_daily": {"include_plan"}, "jarvis_get_example": {"whole_study"}, "jarvis_list_datasets": set(), "jarvis_propose_experiment": set(), "jarvis_record_conclusion": {"depends_on", "replacement"}, "jarvis_research_report": set(), "jarvis_review_recipe": {"first_character", "part"},
                  "jarvis_run_study": {"accepted_warnings", "person", "readiness_sha256"}, "jarvis_split_dataset": {"entry_column"}, "jarvis_start_research": {"study"}}
 
 

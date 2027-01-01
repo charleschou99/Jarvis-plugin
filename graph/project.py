@@ -1,7 +1,8 @@
 """The research records as one graph of nodes and edges, made again from the stored records for every answer.
 
-It only reads, and it runs no method: neither an installed one nor archived code. So it says ``recorded`` where the stored hashes fit,
-and never ``verified``. ``jarvis_recall`` calculates a study again.
+It reads saved records without running archived or private methods. For a portfolio with
+period costs it also checks the saved inputs against the bundled calculation. A match
+still means ``recorded``. ``jarvis_recall`` is the separate study replay.
 
 What never comes in: rows of a dataset, a number of a holdout or of a study that was given out for an independent calculation, the later
 periods of a search, the reason of a withdrawal, what a reviewer objected, and words from chats, corrections and daily reviews. A lesson from a daily review shows its words only if they are Jarvis's own.
@@ -21,7 +22,7 @@ import sqlite3
 
 from daily import lessons, memory, reflection
 from graph.query import INVENTED
-from kit import archive, blind, datasets, gate, identity, interpretations, objections, outcomes, profiles, scope, standing
+from kit import archive, blind, datasets, gate, identity, interpretations, objections, outcomes, period_execution, plan, profiles, scope, standing
 from kit.store import Journal, digest, encode, loads
 from lab import report, service
 from lab.engine import Evaluator, Job, Lab
@@ -146,6 +147,10 @@ class Records(Journal):
             raise
         self.known, self.sealed, self.parts, self.spans, self.events, self.broken = {}, {}, {}, {}, {}, set()
         self.archive = archive.Archive(self)
+        # Later events are outside the study receipt. Even those whose words
+        # are never projected must be readable before showing the study.
+        self.damaged_events = {row[0] for row in self.rows("events", "SELECT DISTINCT run_id FROM events WHERE "
+                                                         "CASE WHEN json_valid(details) THEN json_type(details) != 'object' ELSE 1 END")}
         for row in self.rows("events", "SELECT seq, at, run_id, kind, details FROM events WHERE kind IN ('eval','blind_packet','blind_comparison','blind_resolution','review_objections','review_resolution') ORDER BY seq"):
             self.events.setdefault(row["run_id"], []).append(row)
         self.receipts = dict(map(tuple, self.rows("outcome_receipts", "SELECT run_id, source_sha256 FROM outcome_receipts")))
@@ -260,6 +265,8 @@ class Records(Journal):
 
     def judged(self, row):
         """(evidence, whether it is damaged, finding, run, reason) of a study by its stored hashes, as ``outcomes`` judges it before it calculates."""
+        if row["id"] in self.damaged_events:
+            raise ValueError("A journal event cannot be read.")
         if found := self.quickly(row):
             return ("recorded", False, *found, None)
         run = {**dict(row), **{name: loads(row[name]) if row[name] else None for name in ("input", "output", "telemetry")}}
@@ -317,6 +324,12 @@ class _Projection:
         for edge in self.edges.values():
             states = {self.nodes[edge[end]]["state"] for end in ("start", "end")}
             edge["state"] = next((name for name in WORST if name in states), "current")
+            if edge["relation"] == "concluded":
+                opinion = self.nodes[edge["end"]]
+                if edge["state"] == "current" and opinion["state"] in ("outdated", "superseded"):
+                    edge["state"] = opinion["state"]
+                if edge["state"] != "current":
+                    edge["detail"] = opinion.get("why_not") or "This is a historical interpretation."
             if edge["relation"] == "tested_by":
                 now, then = self.revisions.get(edge["start"]), self.studies.get(edge["end"].partition(":")[2], {}).get("revision")
                 if None not in (now, then) and now != then:
@@ -511,6 +524,11 @@ class _Projection:
         arguments = given.get("arguments") if isinstance(given.get("arguments"), dict) else {}
         provenance = finding["input_provenance"] if isinstance(finding["input_provenance"], dict) else {}
         roles = {item.get("role") for item in provenance.values() if isinstance(item, dict)} | {arguments.get("partition")} - {None}
+        if evidence != "recorded":
+            # Keep a conflicting role restrictive, but never label a dataset
+            # with an identifier copied from a discredited output.
+            provenance = given.get("input_provenance") or {}
+            roles.update(item.get("role") for item in provenance.values() if isinstance(item, dict))
         training = output.get("training_run_id") or given.get("training_run_id")
         # Anything that is not surely training counts as held out.
         closed = roles != {"training"} or bool(training)
@@ -524,7 +542,8 @@ class _Projection:
         except Exception:
             reviewed = "unreadable"
         ok = run["status"] == "ok"
-        numbers = headline(output) if ok and evidence == "recorded" else []
+        public = outcomes.readable(self.records, run)
+        numbers = headline(public) if ok and evidence == "recorded" else []
         named = [*(item.get("dataset_id") for item in provenance.values() if isinstance(item, dict)), *(arguments.get(name) for name in ("dataset_id", "ledger_dataset_id", "marks_dataset_id"))]
         idea = finding["profile_id"] if isinstance(finding["profile_id"], str) else None
         study = {"id": run_id, "at": run["created"], "idea": idea, "revision": finding["revision"], "snapshot": given.get("profile_snapshot"), "partition": finding["partition"], "closed": closed,
@@ -534,15 +553,30 @@ class _Projection:
                  "datasets": list(dict.fromkeys(name for name in named if isinstance(name, str)))}
         pinned = {kind: item["partition_sha256"] for kind, item in provenance.items() if isinstance(item, dict) and isinstance(item.get("partition_sha256"), str)}
         settings, rule, method = self.brief(run["parent"])
-        study.update(rows=set(pinned.values()) | (self.held_rows(run_id) if broken else set()), main=main_result(output) if numbers else None, threshold=rule,
+        study.update(rows=set(pinned.values()) | (self.held_rows(run_id) if broken else set()), main=main_result(public) if numbers else None, threshold=rule,
                      **{name: digest([part, pinned, given.get("fitted_parameters")]) if part and pinned and len(pinned) == len(provenance) else None for name, part in (("same", settings), ("alike", method))})
         self.chain(run["parent"])
         # The label says it too: conclusions, gaps, chains and the page show nothing else of a study.
         invented = any(isinstance(item, dict) and item.get("evidence") == "synthetic" for item in provenance.values())
         lines = [INVENTED if invented else None, f"Hypothesis: {text(finding['hypothesis'])}" if finding["hypothesis"] else None, f"Measure: {text(finding['metric'])}" if finding["metric"] else None,
                  f"Revision {finding['revision']} of the idea." if finding["revision"] else None]
+        study["shows"] = outcomes.left_open(self.records, run)
+        unverified = bool(study["shows"]) and study["shows"].startswith(plan.COSTS_UNVERIFIED)
+        if isinstance(public, dict) and "withheld" in public:
+            evidence, reason = "unverified", reason or public["withheld"]
+        if unverified:  # First, where no limit of length cuts it off, and it takes the numbers away.
+            lines.insert(0, plan.COSTS_UNVERIFIED)
+            evidence, reason = "unverified", reason or plan.COSTS_UNVERIFIED
+            lines.append(study["shows"][len(plan.COSTS_UNVERIFIED):].strip())
+        elif (study["shows"] or "").startswith(period_execution.NOTICE):
+            # Compact graph answers keep the numbers and only the first 500
+            # characters. Keep both fixed notices ahead of the hypothesis.
+            lines.insert(1, period_execution.NOTICE)
+            lines.append(study["shows"][len(period_execution.NOTICE):].strip())
+        else:
+            lines.append(study["shows"])
         if run["status"] == "failed":
-            lines.append("It failed. The error is in the record." if closed else f"It failed: {text(output.get('error'), 500) or 'no reason was recorded'}")
+            lines.append("It failed. The error is in the record." if closed or evidence != "recorded" else f"It failed: {text(output.get('error'), 500) or 'no reason was recorded'}")
             reason = reason or "This study failed, so it says nothing about the idea."
         elif not ok:
             reason = reason or "This study has no result."
@@ -778,6 +812,7 @@ class _Projection:
         return not study or study["private"] or at >= opened.get(study["idea"] or study["order"], "~")
 
     def conclusions(self):
+        from kit import revisions
         path = self.state / "interpretations.sqlite3"
         if not path.is_file():
             return
@@ -807,16 +842,19 @@ class _Projection:
                 if word not in interpretations._CONCLUSIONS:
                     raise ValueError
                 fits = bool(study) and study["evidence"] == "recorded" and study["fingerprint"] == made["evidence_sha256"]
-                words = f"Verdict: {word}, recorded on {text(at)[:10]}. {WITHHELD}" if self.withheld(run_id, at, opened) else "\n".join([text(made["rationale"]), f"Look again: {text(made['revisit'])}"])
+                hidden = WITHHELD if fits else "The reasons are withheld because the original evidence cannot be verified."
+                words = f"Verdict: {word}, recorded on {text(at)[:10]}. {hidden}" if not fits or self.withheld(run_id, at, opened) else "\n".join([text(made["rationale"]), f"Look again: {text(made['revisit'])}"])
                 if isinstance(made.get("grade"), dict):
                     words += f"\nGrade: {text(made['grade'].get('grade'), 40)}."
+                words = "\n".join(filter(None, [words, study and study["shows"]]))
                 question = self.nodes[f"study:{run_id}"]["label"] if study else f"study {run_id}"
                 state, why = self.of_run(run_id) or (("current", None) if fits else ("outdated", "The study is not here, or it holds other evidence than this conclusion was written for."))
-                name = self.node("conclusion", key, f"{word}: {question}", words, at=at, state=state, evidence="recorded" if fits else "unverified", why=why, source=source, by=said("unknown"))
+                title = "Recorded validation" if word == "validated" else word
+                name = self.node("conclusion", key, f"{title}: {question}", words, at=at, state=state, evidence="recorded" if fits else "unverified", why=why, source=source, by=said("unknown"))
                 self.edge(f"study:{run_id}", "concluded", name, source, at=at, detail=word)
                 if fits and word == "validated":
                     node = self.nodes[name]
-                    node.update(evidence="unverified", why_not=node["why_not"] if state != "current" else "Whether this validation still holds is not checked here. jarvis_recall checks it.")
+                    node.update(evidence="unverified", why_not=node["why_not"] if state != "current" else "This is a recorded verdict. jarvis_recall checks it against the selected history only.")
                 if fits:
                     before = latest.get(run_id)
                     if before and self.nodes[before[0]]["state"] == "current":
@@ -828,6 +866,14 @@ class _Projection:
             self.miss(f"{self.lost_conclusions} recorded conclusion{'s are' if self.lost_conclusions > 1 else ' is'} gone or cannot be read, and nobody can tell which study {'they were' if self.lost_conclusions > 1 else 'it was'} about. "
                       "So no conclusion from before is used. Record the conclusions concerned again.")
         for run_id, (name, word) in latest.items():
+            if (word not in ("superseded", "unsupported") and self.nodes[name]["state"] == "current"
+                    and self.nodes[f"study:{run_id}"]["state"] == "current" and (change := revisions.support(self.state, run_id))):
+                self.nodes[name].update(text=text(change["reason"]))
+                if change["status"] == "suspended":
+                    self.nodes[name].update(label="Reassessment required: " + self.nodes[f"study:{run_id}"]["label"],
+                                            state="outdated", supports_conclusions=False, why_not=change["reason"])
+                    self.nodes[f"study:{run_id}"].update(supports_conclusions=False, why_not=change["reason"])
+                    word = "inconclusive"
             self.studies[run_id]["conclusion"] = word
             node = self.nodes[f"study:{run_id}"]
             if word == "superseded" and node["state"] == "current":

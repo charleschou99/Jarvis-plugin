@@ -17,10 +17,11 @@ import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from fractions import Fraction
 from itertools import groupby
 from pathlib import Path
 
-from . import gate, interpretations, profiles, specification
+from . import checks, gate, interpretations, plan, profiles, specification
 from .store import Journal, loads
 from .study import number
 
@@ -76,6 +77,10 @@ def build_view(state, *, profile_id=None, run_ids=None, view="auto", query=None)
     active_profile = profile_id or (profile or {}).get("profile_id") or (status or {}).get("profile_id")
     priority = _priority(state, active_profile)
     models = _models_from_findings(state, findings, warnings)
+    # A previously available chart may have lost its only series. Give the reason instead of an unavailable-view error.
+    if (view == "generic_metrics" and not any(model["plot"] for model in models)
+            and any((item.get("shows") or "").startswith(plan.COSTS_UNVERIFIED) for item in findings)):
+        view = "idea_card"
     return _assemble(models, view=view, profile=profile, status=status, priority=priority, warnings=warnings, stored_rows=True)
 
 
@@ -345,10 +350,18 @@ def _generic_projection(finding, source):
         # Arbitrary recipes can report different group schemas. Their metrics
         # remain available; do not present an unrecognized table as conversion.
         groups = {}
+    # The text and browser use the same decision about which decimals must stay intact.
+    unrounded = []
+    if plan.no_interval(method):
+        cutoff = Decimal(str((finding.get("validation_criteria") or {}).get("mean_excess_above", 0)))
+        unrounded = [m["key"] for m in metrics
+                     if not checks.can_round_mean(Decimal(m["value"]), Decimal(_metric(m["value"])), (0, cutoff))]
     return {"run_id": finding.get("run_id"), "dataset_id": finding.get("dataset_id"),
+            **({"unrounded": unrounded} if unrounded else {}),
             "evidence_sha256": finding.get("evidence_sha256"),
             "partition": finding.get("partition") or _provenance(finding).get("partition"),
             "n": result["n"], "provenance": _provenance(finding).get("evidence"),
+            "basis": "rows" if is_conversion else "ledger" if plan.no_interval(method) else "method",
             "metrics": copy.deepcopy(metrics), "groups": copy.deepcopy(groups),
             "control": benchmark.get("control"), "treatment": benchmark.get("treatment"),
             "limitations": [*_caveats(finding), *_texts(result.get("limitations"))]}
@@ -369,6 +382,7 @@ def _model_from_record(record, index, unit, cost, declared_cohorts, horizons, wa
         "unit": record.get("unit") or unit,
         "round_trip_cost": record.get("round_trip_cost") if "round_trip_cost" in record else cost,
         "conclusion": record.get("conclusion"),
+        **({"support": record["support"]} if "support" in record else {}),
         "rationale": record.get("rationale"),
         "revisit": record.get("revisit"),
         "limitations": record.get("limitations"),
@@ -431,7 +445,13 @@ def _result_from_measured(measured, pnl, unit, limitations):
 
 def _caveats(finding):
     """The number of attempts, a missing specification and any independent comparison come before the method's own limitations."""
-    return _texts([finding.get("attempts_note"), finding.get("shared_rows"), finding.get("notice"), (finding.get("blind_check") or {}).get("message")])
+    method, shows = finding.get("method"), finding.get("shows") or ""
+    # Where the ledger agreed, which figures that covers.
+    recalculated = (plan.RECALCULATED.format(series=plan.series_reference(plan.stored_contract(method)))
+                    if plan.no_interval(method) and finding.get("status", "ok") == "ok" and not shows.startswith(plan.COSTS_UNVERIFIED) else None)
+    return _texts([finding.get("shows"), (finding.get("support") or {}).get("reason"),
+                   (finding.get("history_check") or {}).get("statement"), recalculated, finding.get("attempts_note"),
+                   finding.get("shared_rows"), finding.get("notice"), (finding.get("blind_check") or {}).get("message")])
 
 
 def _texts(value):
@@ -463,11 +483,21 @@ def _plotted(finding, measured, pnl):
     cost = finding.get("round_trip_cost")
     cost = cost if isinstance(cost, str) and cost.strip() else None
     mean = measured["mean"]
-    clears = None
+    # Keep the recipe's Decimal record for replay. Decisions use the components
+    # before either of the two subtractions or the running sum was rounded.
+    gross = {}
+    exact = None
     if mean is not None and cost is not None:
-        clears = Decimal(mean) > Decimal(cost)
+        amount = checks._period_amount
+        gross = {item["event_id"]: amount(item["after"]) - amount(item["before"]) - amount(item["control_change"])
+                 for item in measured["events"] if not item["missing"]}
+        exact = sum(gross.values()) / len(gross)
+    clears = None if exact is None else exact > Decimal(cost)
     unit = measured.get("unit") or finding.get("unit")
-    sensitivity = _sensitivity(measured["events"], cost, unit) if measured["n"] >= 2 else None
+    sensitivity = _sensitivity(measured["events"], cost, unit, gross)
+    summary = _summary(finding, mean=mean, n=measured["n"], unit=unit, cost=cost, clears=clears, plotted=True)
+    precision = _comparison(mean, exact, cost)
+    summary.update(precision)
     return {
         "plot": True,
         "finding": finding,
@@ -477,10 +507,10 @@ def _plotted(finding, measured, pnl):
         "cost": cost,
         "events": measured["events"],
         "cohorts": measured["cohorts"],
-        "overall": measured["overall"],
+        "overall": {**measured["overall"], **precision},
         "sensitivity": sensitivity,
         "pnl": pnl,
-        "summary": _summary(finding, mean=mean, n=measured["n"], unit=unit, cost=cost, clears=clears, plotted=True),
+        "summary": summary,
     }
 
 
@@ -503,8 +533,10 @@ def _summary(finding, *, mean, n, unit, cost, clears, plotted):
         "round_trip_cost": cost if plotted else None,
         "clears_cost": clears if plotted else None,
         "conclusion": finding.get("conclusion"),
+        **({"history_check": finding["history_check"]} if "history_check" in finding else {}),
+        **({"support": finding["support"]} if "support" in finding else {}),
         **({"attempts_note": finding["attempts_note"]} if "attempts_note" in finding else {}),
-        "limitations": [*_caveats(finding), *_texts(finding.get("limitations"))] if plotted else [],
+        "limitations": [*_caveats(finding), *(_texts(finding.get("limitations")) if plotted else [])],
         "revisit": finding.get("revisit") if plotted else None,
         "rationale": finding.get("rationale") if plotted else None,
         "plotted": plotted,
@@ -698,7 +730,18 @@ def _require_same(measured, result, run_id):
         raise ValueError(f"Run {run_id} cohort means do not match the verified result. {got!r} != {stored!r}")
 
 
-def _sensitivity(events, cost, unit):
+def _comparison(reported, exact, cost):
+    """Supply extra digits only when the displayed mean would imply a wrong decision."""
+    if exact is None:
+        return {}
+    fee = checks._period_amount(cost)
+    shown = Decimal(_metric(reported))
+    if _side(shown, Decimal(_metric(cost))) == _side(exact, fee) == _side(shown, fee):
+        return {}
+    return {"comparison_mean": checks._period_decimal(exact, (fee,))}
+
+
+def _sensitivity(events, cost, unit, gross):
     eligible = [item for item in events if item["excess_change"] is not None]
     n = len(eligible)
     if n < 2:
@@ -706,26 +749,31 @@ def _sensitivity(events, cost, unit):
     total = sum((Decimal(item["excess_change"]) for item in eligible), Decimal(0))
     full = total / n
     cost_value = Decimal(cost) if cost is not None else None
+    exact_total = sum(gross.values())
+    exact_full = exact_total / n if gross else None
     rows = []
     for item in eligible:
         loo = (total - Decimal(item["excess_change"])) / (n - 1)
+        exact = (exact_total - gross[item["event_id"]]) / (n - 1) if gross else None
         rows.append({
             "event_id": item["event_id"],
             "removed_excess_change": item["excess_change"],
             "mean_excess_change": str(loo),
-            "clears_cost": None if cost_value is None else loo > cost_value,
-            "crosses_cost": None if cost_value is None else _side(loo, cost_value) != _side(full, cost_value),
+            "clears_cost": None if exact is None else exact > cost_value,
+            "crosses_cost": None if exact is None else _side(exact, cost_value) != _side(exact_full, cost_value),
+            **_comparison(loo, exact, cost),
         })
     means = [Decimal(row["mean_excess_change"]) for row in rows]
     return {
         "n": n,
         "unit": unit,
         "full_mean": str(full),
+        **_comparison(full, exact_full, cost),
         "round_trip_cost": cost,
         "leave_one_out": rows,
         "min_mean": str(min(means)),
         "max_mean": str(max(means)),
-        "any_removal_crosses_cost": any(row["crosses_cost"] for row in rows),
+        "any_removal_crosses_cost": None if exact_full is None else any(row["crosses_cost"] for row in rows),
     }
 
 
@@ -834,6 +882,11 @@ def _assemble(models, *, view, profile, status, priority, warnings, stored_rows)
         "pnl_drawdown": built["pnl_drawdown"],
         "idea_card": built["idea_card"],
     }
+    if (any("comparison_mean" in run for run in runs)
+            or any("comparison_mean" in row for model in plotted
+                   for row in (model["sensitivity"] or {}).get("leave_one_out", []))):
+        view_spec["precision_note"] = ("Cost decisions use the original event values. Extra digits show where "
+                                       "rounding would hide the result of a comparison.")
     openui_lang = _openui(view_spec)
     text_fallback = _text(view_spec, warnings)
     reconciliation = _reconcile(view_spec, models, openui_lang, text_fallback, stored_rows=stored_rows)
@@ -1254,6 +1307,8 @@ def _text(spec, warnings):
     if partitions:
         lines.append("Partition: " + ", ".join(partitions))
     lines.append(f"Selected view: {spec['selected_view']}")
+    if spec.get("precision_note"):
+        lines.append(spec["precision_note"])
     lines.append("")
     lines.append("## Runs")
     lines.append("")
@@ -1274,13 +1329,14 @@ def _text(spec, warnings):
         if historical.get("comparison_note"):
             lines.append(historical["comparison_note"])
         lines.append(
-            f"Original mean {_metric(historical['original_mean'])} {unit}. "
-            f"Revised mean {_metric(historical['revised_mean'])} {unit}. "
+            f"Original mean {_mean_text(historical['original'])} {unit}. "
+            f"Revised mean {_mean_text(historical['revised'])} {unit}. "
             f"Delta {_metric(historical['delta'])} {unit}."
         )
         if historical.get("round_trip_cost") is not None:
+            precise = any("comparison_mean" in historical[key] for key in ("original", "revised"))
             lines.append(
-                f"Round-trip cost {_metric(historical['round_trip_cost'])} {unit}. "
+                f"Round-trip cost {_cost_text(historical, precise)} {unit}. "
                 "A run clears cost only when its mean is strictly greater than the cost."
             )
             lines.append(
@@ -1298,7 +1354,7 @@ def _text(spec, warnings):
             )
             if historical.get("explained_label"):
                 lines.append(
-                    f"That impact is the full move from {_metric(historical['original_mean'])} to {_metric(historical['revised_mean'])} "
+                    f"That impact is the full move from {_mean_text(historical['original'])} to {_mean_text(historical['revised'])} "
                     f"(share {historical['explained_share']}, {historical['explained_label']})."
                 )
         lines.extend(["", "| Event | Changed | Own original | Own revised | Control original | Control revised | Excess original | Excess revised | Delta excess | Impact on mean |",
@@ -1332,7 +1388,7 @@ def _text(spec, warnings):
                     lines.append(
                         f"{label} partition, dataset {_shown(row.get('dataset_id'))}, "
                         f"n {_shown(row.get('sample_size'))}, "
-                        f"mean excess {_metric(row.get('mean_excess_change'))} {_shown(row.get('unit'), missing='')}. "
+                        f"mean excess {_mean_text(row)} {_shown(row.get('unit'), missing='')}. "
                         f"Run {row.get('run_id')}."
                     )
     cohorts = spec.get("cohort_breakdown")
@@ -1347,7 +1403,7 @@ def _text(spec, warnings):
                     _cell(run.get("dataset_id") or run.get("run_id")),
                     _cell(row["cohort"]),
                     str(row["events"]),
-                    _metric(row["mean_excess_change"]),
+                    _mean_text(row),
                     _cell(row["unit"]),
                     str(row["missing_count"]),
                     label,
@@ -1377,15 +1433,15 @@ def _text(spec, warnings):
     if sensitivity:
         lines.extend(["", "## Sensitivity", ""])
         for run in sensitivity["runs"]:
-            lines.append(
-                f"Run {run['run_id']} full mean {_metric(run['full_mean'])} {run.get('unit') or ''}. "
-                f"Leave-one-out range {_metric(run['min_mean'])} to {_metric(run['max_mean'])}."
-            )
+            precise = any("comparison_mean" in row for row in run["leave_one_out"])
+            limits = ("Leave-one-out means are listed below." if precise else
+                      f"Leave-one-out range {_metric(run['min_mean'])} to {_metric(run['max_mean'])}.")
+            lines.append(f"Run {run['run_id']} full mean {_mean_text(run, 'full_mean')} {run.get('unit') or ''}. {limits}")
             if run.get("round_trip_cost") is not None:
                 crossed = "A single removal crosses the cost." if run["any_removal_crosses_cost"] else "No single removal crosses the cost."
-                lines.append(f"Round-trip cost {_metric(run['round_trip_cost'])}. {crossed}")
+                lines.append(f"Round-trip cost {_cost_text(run, precise)}. {crossed}")
             for row in run["leave_one_out"]:
-                lines.append(f"Remove {row['event_id']}: mean {_metric(row['mean_excess_change'])}.")
+                lines.append(f"Remove {row['event_id']}: mean {_mean_text(row)}.")
     pnl = spec.get("pnl_drawdown")
     if pnl:
         lines.extend(["", "## Cumulative P&L and drawdown", ""])
@@ -1439,18 +1495,35 @@ def _shown(value, missing="missing"):
 
 
 
+def _generic_heading(generic):
+    """Only figures that were all calculated again from the rows are called verified."""
+    return "## Verified metrics" if all(run["basis"] == "rows" for run in generic["runs"]) else "## Metrics"
+
+
 def _generic_text_lines(generic):
-    lines = ["", "## Verified metrics", ""]
+    lines = ["", _generic_heading(generic), ""]
     for run in generic["runs"]:
         lines.append(f"Run {_cell(run['run_id'])} — partition {_cell(run['partition'])}, provenance {_cell(run['provenance'])}, n {_cell(run['n'])}.")
         for item in run["metrics"]:
-            lines.append(f"{item['label']}: {_metric(item['value'])} {item['unit']}.")
+            value = item["value"] if item["key"] in run.get("unrounded", ()) else _metric(item["value"])
+            lines.append(f"{item['label']}: {value} {item['unit']}.")
+        if run["basis"] == "method":
+            lines.append("The method itself reports these figures. Jarvis calculated them again with the code of the method, and not in a second way.")
         for name, group in run["groups"].items():
             role = "control" if name == run["control"] else "treatment"
             lines.append(f"{role.title()} {name}: {group['conversions']} conversions / {group['count']} users; rate {_metric(group['conversion_rate'])}.")
         for limitation in run["limitations"]:
             lines.append(f"Limitation: {limitation}")
     return lines
+
+def _mean_text(row, key="mean_excess_change"):
+    return row.get("comparison_mean") or _metric(row.get(key))
+
+
+def _cost_text(row, precise=False):
+    cost = row.get("round_trip_cost")
+    return cost if precise or "comparison_mean" in row else _metric(cost)
+
 
 def _finance_runs_text(lines, runs):
     lines.append("| Dataset | Status | n | Mean excess | Unit | Cost | Clears cost | Partition | Provenance | run_id | evidence_sha256 |")
@@ -1460,9 +1533,9 @@ def _finance_runs_text(lines, runs):
             _cell(run.get("dataset_id")),
             _cell(run.get("evidence_status")),
             _cell(run.get("sample_size")),
-            _metric(run.get("mean_excess_change")),
+            _mean_text(run),
             _cell(run.get("unit")),
-            _metric(run.get("round_trip_cost")),
+            _cost_text(run),
             _cell(_clears_word(run.get("clears_cost"))),
             _cell(run.get("partition")),
             _cell(run.get("provenance")),
@@ -1518,6 +1591,13 @@ class _Audit:
         self.checked = 0
         self.discrepancies = []
         self.allowed = set()
+        self.precise = set()
+
+    def comparison(self, path, displayed, source, cost):
+        expected = source.get("comparison_mean")
+        self.eq(path + ".comparison_mean", displayed.get("comparison_mean"), expected)
+        if expected is not None:
+            self.precise.update((expected, cost))
 
     def eq(self, path, plotted, source):
         self.checked += 1
@@ -1588,8 +1668,8 @@ def _audit_signed(value):
     return text
 
 
-def _audit_rows(rows, method):
-    """Second Decimal path. It does not call measure() or read a measured object."""
+def _audit_rows(rows, method, cost=None):
+    """Replay the stored Decimal record and independently sum exact margins over cost."""
     if not isinstance(method, dict):
         raise ValueError("The stored analysis method is missing.")
     rule = method.get("benchmark") or {}
@@ -1601,6 +1681,8 @@ def _audit_rows(rows, method):
     column = rule.get("column")
     events = []
     values = []
+    fee = Fraction(Decimal(cost)) if cost is not None else None
+    margins = {}
     cohorts = {}
     order = []
     missed = defaultdict(int)
@@ -1635,9 +1717,13 @@ def _audit_rows(rows, method):
         else:
             cohorts[cohort].append(excess)
             values.append(excess)
+            if fee is not None:
+                margins[event_id] = Fraction(after) - (Fraction(before) + Fraction(control) + fee)
     count = len(values)
     total = sum(values, Decimal(0))
     mean = None if count == 0 else str(total / count)
+    margin = sum(margins.values()) if margins else None
+    exact = None if margin is None else fee + margin / count
     cohort_rows = []
     for name in order:
         bucket = cohorts[name]
@@ -1664,10 +1750,16 @@ def _audit_rows(rows, method):
             if item["excess_change"] is None:
                 continue
             loo = (total - Decimal(item["excess_change"])) / (count - 1)
+            remaining = None if margin is None else margin - margins[item["event_id"]]
+            crosses = None if margin is None else ((remaining > 0, remaining < 0) != (margin > 0, margin < 0))
+            removed_mean = None if margin is None else fee + remaining / (count - 1)
             leave.append({
                 "event_id": item["event_id"],
                 "removed_excess_change": item["excess_change"],
                 "mean_excess_change": str(loo),
+                "clears_cost": None if remaining is None else remaining > 0,
+                "crosses_cost": crosses,
+                **_comparison(loo, removed_mean, cost),
             })
         loo_means = [Decimal(row["mean_excess_change"]) for row in leave]
         sensitivity = {
@@ -1676,10 +1768,15 @@ def _audit_rows(rows, method):
             "min_mean": str(min(loo_means)),
             "max_mean": str(max(loo_means)),
             "leave_one_out": leave,
+            "any_removal_crosses_cost": None if margin is None else any(row["crosses_cost"] for row in leave),
+            **_comparison(mean, exact, cost),
         }
     return {
         "n": count,
         "mean": mean,
+        "cost": cost,
+        "clears_cost": None if margin is None else margin > 0,
+        **_comparison(mean, exact, cost),
         "missing_count": missing_count,
         "events": events,
         "by_event": {item["event_id"]: item["excess_change"] for item in events if item["excess_change"] is not None},
@@ -1826,6 +1923,10 @@ def _check_historical(audit, historical, independents):
     revised = independents[historical["revised"]["run_id"]]
     audit.eq("historical.original", historical["original_mean"], original["mean"])
     audit.eq("historical.revised", historical["revised_mean"], revised["mean"])
+    for key, source in (("original", original), ("revised", revised)):
+        audit.eq(f"historical.{key}.clears", historical[key + "_clears_cost"], source["clears_cost"])
+        audit.eq(f"historical.{key}.summary.clears", historical[key]["clears_cost"], source["clears_cost"])
+        audit.comparison(f"historical.{key}", historical[key], source, source["cost"])
     audit.eq("historical.delta", historical["delta"], str(Decimal(revised["mean"]) - Decimal(original["mean"])))
     left = {item["event_id"]: item for item in original["events"]}
     right = {item["event_id"]: item for item in revised["events"]}
@@ -1900,7 +2001,8 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
                 audit.fail(model["summary"]["run_id"], "generic recompute failed", str(exc))
             continue
         try:
-            indie = _audit_rows(source["rows"], source["method"])
+            cost = model["finding"].get("round_trip_cost")
+            indie = _audit_rows(source["rows"], source["method"], cost if isinstance(cost, str) and cost.strip() else None)
             pnl = _audit_pnl(source.get("ledger"), source.get("marks")) if source.get("marks") else None
         except (ValueError, KeyError, TypeError, InvalidOperation, ArithmeticError) as exc:
             audit.fail(model["summary"]["run_id"], "recompute failed", str(exc))
@@ -1923,11 +2025,9 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
             continue
         audit.eq(f"{run['run_id']}.mean", run.get("mean_excess_change"), indie["mean"])
         audit.eq(f"{run['run_id']}.n", run.get("sample_size"), indie["n"])
-        cost = run.get("round_trip_cost")
-        expected_clear = None if indie["mean"] is None or not cost else Decimal(indie["mean"]) > Decimal(str(cost))
-        audit.eq(f"{run['run_id']}.clears", run.get("clears_cost"), expected_clear)
-        stored_cost = by_id[run["run_id"]]["finding"].get("round_trip_cost")
-        audit.eq(f"{run['run_id']}.cost", cost, stored_cost if isinstance(stored_cost, str) and stored_cost.strip() else None)
+        audit.eq(f"{run['run_id']}.clears", run.get("clears_cost"), indie["clears_cost"])
+        audit.eq(f"{run['run_id']}.cost", run.get("round_trip_cost"), indie["cost"])
+        audit.comparison(run["run_id"], run, indie, indie["cost"])
     historical = spec.get("historical_comparison")
     if historical:
         _check_historical(audit, historical, independents)
@@ -1938,6 +2038,7 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
             if indie is None:
                 continue
             audit.eq(f"{run['run_id']}.overall.mean", run["overall"]["mean_excess_change"], indie["mean"])
+            audit.comparison(f"{run['run_id']}.overall", run["overall"], indie, indie["cost"])
             audit.eq(f"{run['run_id']}.overall.n", run["overall"]["events"], indie["n"])
             audit.eq(f"{run['run_id']}.overall.missing", run["overall"]["missing_count"], indie["missing_count"])
             got = {row["cohort"]: row for row in indie["cohorts"]}
@@ -1965,6 +2066,8 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
                     audit.eq(f"{event['event_id']}.{field}", event.get(field), source[field])
                 audit.eq(f"{event['event_id']}.missing", event.get("missing"), source["excess_change"] is None)
     sensitivity = spec.get("sensitivity")
+    audit.eq("sensitivity.runs", [run["run_id"] for run in (sensitivity or {}).get("runs", [])],
+             [key for key, source in independents.items() if source["sensitivity"]])
     if sensitivity:
         for run in sensitivity["runs"]:
             indie = independents.get(run["run_id"])
@@ -1972,14 +2075,19 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
                 audit.fail(f"{run['run_id']}.sensitivity", run.get("full_mean"), None)
                 continue
             source = indie["sensitivity"]
+            audit.eq(f"{run['run_id']}.loo.cost", run["round_trip_cost"], indie["cost"])
+            audit.comparison(f"{run['run_id']}.loo", run, source, indie["cost"])
+            audit.eq(f"{run['run_id']}.loo.any", run["any_removal_crosses_cost"], source["any_removal_crosses_cost"])
             audit.eq(f"{run['run_id']}.loo.full", run["full_mean"], source["full_mean"])
             audit.eq(f"{run['run_id']}.loo.min", run["min_mean"], source["min_mean"])
             audit.eq(f"{run['run_id']}.loo.max", run["max_mean"], source["max_mean"])
             audit.eq(f"{run['run_id']}.loo.n", run["n"], source["n"])
-            got = {row["event_id"]: row for row in source["leave_one_out"]}
-            for row in run["leave_one_out"]:
-                item = got.get(row["event_id"])
-                audit.eq(f"{row['event_id']}.loo", row["mean_excess_change"], None if item is None else item["mean_excess_change"])
+            audit.eq(f"{run['run_id']}.loo.count", len(run["leave_one_out"]), len(source["leave_one_out"]))
+            for row, item in zip(run["leave_one_out"], source["leave_one_out"]):
+                path = f"{run['run_id']}.{item['event_id']}.loo"
+                for field in ("event_id", "removed_excess_change", "mean_excess_change", "clears_cost", "crosses_cost"):
+                    audit.eq(f"{path}.{field}", row.get(field), item[field])
+                audit.comparison(path, row, item, indie["cost"])
     pnl = spec.get("pnl_drawdown")
     if pnl:
         for run in pnl["runs"]:
@@ -2009,14 +2117,14 @@ def _reconcile(spec, models, openui_lang, text_fallback, *, stored_rows):
                 audit.eq(f"{run['run_id']}.phase.{index}.net", phase.get("net"), item.get("net"))
     if re.search(r"\b(None|null|nan|NaN)\b", text_fallback):
         audit.fail("text.blank-number", "None, null, or nan", "a word for what is missing")
-    display_values = {_metric(value) for value in audit.allowed}
+    display_values = {_metric(value) for value in audit.allowed} | audit.precise
     for token in _numeric_tokens(text_fallback, spec):
         if not _known_token(token, display_values):
             audit.fail("text.number", token, "an independently recomputed value")
     if spec.get("generic_metrics"):
         expected_lines = _generic_text_lines(spec["generic_metrics"])
         expected_block = "\n".join(expected_lines).lstrip("\n")
-        marker = "## Verified metrics\n"
+        marker = _generic_heading(spec["generic_metrics"]) + "\n"
         actual_block = text_fallback.split(marker, 1)[1].split("\n## ", 1)[0].rstrip()
         audit.eq("text.generic", marker + actual_block, expected_block.rstrip())
     # Compare complete data bindings, including signs, labels and field positions.

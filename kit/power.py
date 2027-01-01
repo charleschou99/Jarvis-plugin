@@ -162,7 +162,7 @@ def planned_tries(plan):
     return 1 + (plan.get("attempts_elsewhere") or {}).get("count", 0) + (plan.get("search") or {}).get("attempt", 0)
 
 
-def assess(plan, *, training=None, holdout_n=None, tries=None, above=0.0, outside=1):
+def assess(plan, *, training=None, holdout_n=None, tries=None, above=0.0, outside=1, cost_basis="after costs"):
     """What the holdout can show of the planned effect. ``training`` gives only the variability, never the effect. ``tries`` are the attempts known
     so far and never fewer than the plan states. ``above`` is the approved criterion for the mean after costs. ``required_mean`` in the answer is what the
     mean has to exceed with this variability. The holdout has its own, so it is a forecast of the one in kit/answer.py.
@@ -186,7 +186,7 @@ def assess(plan, *, training=None, holdout_n=None, tries=None, above=0.0, outsid
     statement = (f"If the true effect is {plan['expected_effect']} per observation, {_observations(n, 'independent ')} show{'s' * (n == 1)} it with a chance of {_percent(found)}, "
                  f"with {words} of {sd:.4g}. That is {verdict}. An 80% chance needs "
                  + (f"{_observations(enough)}." if enough else "more observations than any study has."))
-    costs = "" if plan.get("study_type") == "prediction" else " after costs"
+    costs = "" if plan.get("study_type") == "prediction" or not cost_basis else f" {cost_basis}"
     statement += f" The mean{costs} has to lie above about {required:.4g}, " + ("the approved criterion" if required == above else f"which is {mark:.2f} standard errors above 0")
     statement += (f". After one attempt {pass_mark(1):.2f} would do, and these are {tries}." if tries > 1 and required != above else ".")
     if effect <= above:

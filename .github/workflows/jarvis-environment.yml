@@ -1,0 +1,217 @@
+name: Verify one Jarvis environment
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      python:
+        required: true
+        type: string
+      base:
+        required: true
+        type: string
+    secrets:
+      JARVIS_BENCHMARK_READ:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+  BASE_SHA: ${{ inputs.base }}
+  GATE_COMMIT: ${{ vars.JARVIS_GATE_COMMIT }}
+  JOB_OS: ${{ inputs.os }}
+  JOB_PYTHON: ${{ inputs.python }}
+
+jobs:
+  measure:
+    name: Tests (${{ inputs.os }}, Python ${{ inputs.python }})
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 240
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      files: ${{ steps.record.outputs.files }}
+    defaults:
+      run:
+        working-directory: plugin
+    steps:
+      - name: Check runner configuration before starting the long suites
+        working-directory: .
+        shell: bash
+        run: '[[ "$GATE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Missing JARVIS_GATE_COMMIT"; exit 1; }'
+      - &plugin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          fetch-depth: 0
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python }}
+      - name: Verify clean candidate, version and historical baseline
+        run: python -B release/checks.py identity --output ../reports/identity.json
+      - name: Install uv
+        run: python -m pip install uv==0.13.10
+      - name: Install Chromium
+        run: uv run --no-project --python python --with playwright==1.66.0 python -m playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+      - name: Plugin and review tests without the benchmark
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 --with playwright==1.66.0 python -B release/checks.py suite tests --output ../reports/plugin.json
+      - name: Behavior tests on Linux
+        if: runner.os == 'Linux'
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/checks.py suite behavior_tests --output ../reports/behavior.json
+      - name: Behavior tests as a standard Windows user
+        if: runner.os == 'Windows'
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B release/hosted/windows_suite.py
+      - name: Rebuild the Claude extension
+        run: python -B clients/claude/build_bundle.py
+      - name: Reject a stale extension
+        run: git diff --exit-code -- clients/claude/jarvis.mcpb
+      - name: Source tool contracts and synthetic workflow
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_mcp.py . --save ../reports/contracts.json
+      - name: Packaged tool contracts and synthetic workflow
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_mcp.py clients/claude/jarvis.mcpb --compare ../reports/contracts.json
+      - name: Resume a daily briefing across MCP launches
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B tests/check_daily_clients.py
+      - name: Browser, fuzz and served resource checks
+        run: uv run --no-project --python python --with playwright==1.66.0 python -B tests/check_view_host.py --report ../reports/view.json
+      - name: Resolve the pinned benchmark tag
+        id: pin
+        shell: bash
+        run: python -B release/checks.py ref >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: charleschou99/Jarvis-benchmark
+          ref: ${{ steps.pin.outputs.ref }}
+          path: evaluator
+          token: ${{ secrets.JARVIS_BENCHMARK_READ || github.token }}
+          persist-credentials: false
+      - name: Verify the entire benchmark checkout before execution
+        run: python -B release/checks.py verify ../evaluator --output ../reports/evaluator.json
+      - name: Benchmark self-tests and duplicate decisions
+        working-directory: evaluator
+        env:
+          JARVIS_PLUGIN_ROOT: ${{ github.workspace }}/plugin
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B ../plugin/release/checks.py suite benchmark/tests --output ../reports/benchmark.json
+      - name: Score synthetic retrieval and enforce floors
+        working-directory: evaluator
+        run: uv run --no-project --python python --with mcp==2.3.0 --with python-dotenv==1.2.4 python -B -m benchmark.retrieval --plugin-root ../plugin --packs frozen,nearmiss --report ../reports/retrieval.json --enforce-floors
+      - name: Compare the tested commit with the base and independent gold
+        working-directory: evaluator
+        shell: bash
+        run: python -B -m benchmark compare --plugin-root ../plugin --repo ../plugin --base "$BASE_SHA" --candidate "$GITHUB_SHA" --report ../reports/compare.json
+      - name: Replay ten isolated mornings
+        working-directory: evaluator
+        run: python -B -m benchmark.week --plugin-root ../plugin --report ../reports/week.json
+      - name: Recheck the evaluator
+        run: python -B release/checks.py verify ../evaluator
+      - &require-gate
+        name: Require an independently reviewed gate revision
+        shell: bash
+        working-directory: .
+        run: |
+          if [[ ! "$GATE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Set JARVIS_GATE_COMMIT to the approved verifier commit in Jarvis-benchmark."
+            exit 1
+          fi
+      - &checkout-gate
+        name: Check out the independent verifier and historical tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: charleschou99/Jarvis-benchmark
+          ref: ${{ env.GATE_COMMIT }}
+          path: gate
+          token: ${{ secrets.JARVIS_BENCHMARK_READ || github.token }}
+          persist-credentials: false
+      - name: Bind measured reports to the tested commit and runner
+        id: record
+        working-directory: .
+        run: python -I -B gate/record.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: always()
+        with:
+          name: reports-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os }}-${{ inputs.python }}
+          path: reports/*.json
+          if-no-files-found: error
+
+  capture:
+    name: Historical capture (${{ inputs.os }}, Python ${{ inputs.python }})
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      files: ${{ steps.record.outputs.files }}
+      receipts: ${{ steps.record.outputs.receipts }}
+    steps:
+      - *python
+      - *require-gate
+      - *checkout-gate
+      - *plugin
+      - &pinned-evaluator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: charleschou99/Jarvis-benchmark
+          ref: b4dbcdf23dd460a2804b05ea6bd06127b1c7961e
+          path: evaluator
+          token: ${{ secrets.JARVIS_BENCHMARK_READ || github.token }}
+          persist-credentials: false
+      - name: Prepare the public synthetic adapter
+        run: python -m pip install mcp==2.3.0 python-dotenv==1.2.4
+      - name: Retain six original attempts on an independent runner
+        id: record
+        run: python -I -B gate/produce.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: always()
+        with:
+          name: capture-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os }}-${{ inputs.python }}
+          path: capture/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  verify:
+    name: Verify both comparisons (${{ inputs.os }}, Python ${{ inputs.python }})
+    needs: [measure, capture]
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - *python
+      - *require-gate
+      - *checkout-gate
+      - *plugin
+      - *pinned-evaluator
+      - name: Require both original artifact IDs before downloading
+        shell: bash
+        env:
+          REPORT_ID: ${{ needs.measure.outputs.artifact }}
+          CAPTURE_ID: ${{ needs.capture.outputs.artifact }}
+        run: |
+          [[ "$REPORT_ID" =~ ^[1-9][0-9]*$ && "$CAPTURE_ID" =~ ^[1-9][0-9]*$ && "$REPORT_ID" != "$CAPTURE_ID" ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.measure.outputs.artifact }}
+          merge-multiple: true
+          path: reports
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.capture.outputs.artifact }}
+          merge-multiple: true
+          path: capture
+          digest-mismatch: error
+      - name: Independently verify raw evidence and require the full release checks
+        env:
+          EXPECTED_CAPTURE: ${{ needs.capture.outputs.files }}
+          EXPECTED_REPORTS: ${{ needs.measure.outputs.files }}
+          EXPECTED_RECEIPTS: ${{ needs.capture.outputs.receipts }}
+        run: python -I -B gate/verify.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.os }}-${{ inputs.python }}
+          path: verification/verified.json
+          if-no-files-found: error

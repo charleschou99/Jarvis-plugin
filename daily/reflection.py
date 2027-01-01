@@ -737,8 +737,33 @@ def _lesson_events(state):
 
 def _for_reader(state, value):
     """A saved review as this request may see it, or a refusal."""
-    from kit import attempts
+    from kit import attempts, revisions
     shown = gate.stored(attempts.shown(state, _scrub_obj(value)))
+    changes = {}
+    latest = {item.get("case_id"): item for item in shown.get("interpretations", ())}
+    for entry in shown.get("interpretations", ()):
+        details = entry.get("details") or {}
+        if details.get("conclusion") in revisions.POSITIVE and (rid := entry.get("case_id")):
+            if details["conclusion"] == "validated":
+                entry["verification_scope"] = "This review records the decision as of that day. Use jarvis_recall for current support in the selected history."
+            if latest[rid] is not entry:
+                # The conflict record needs both dated readings. An older opinion
+                # is never today's recommendation, even if its numbers still check.
+                entry["verification_status"] = "historical"
+                entry["superseded_by"] = latest[rid].get("source_id")
+                continue
+            if change := revisions.support(state, rid, saved=details["conclusion"]):
+                changes[rid] = change
+                entry["when_saved"] = {"verification_status": entry.get("verification_status"), "conclusion": details["conclusion"]}
+                entry["verification_status"] = "historical"
+                entry["support"] = change
+                entry["details"] = {**details, "rationale": change["reason"], "revisit": change["next_step"]}
+                if change["status"] == "suspended":
+                    entry["details"].update(conclusion="inconclusive")
+                    entry["details"].pop("grade", None)
+    if changes:
+        shown["current_support"] = changes
+        shown["summary"] = "Historical review. Check the revised supporting evidence before acting on these conclusions."
     reason = memory.private(state)
     return {**without_personal(shown), 'personal_memory': reason} if reason else shown
 

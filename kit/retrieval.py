@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 import re
 
-from . import design as designs, gate, interpretations, profiles, standing, warm
+from . import design as designs, exposure, gate, interpretations, profiles, standing, warm
 from .store import MALFORMED, coded
 
 _FIELDS = ('question', 'hypothesis', 'universe', 'population', 'event_definition',
@@ -142,7 +142,8 @@ _POLICY_ACTOR_RE = re.compile(
 _POLICY_RE = re.compile(
     r'\b(?:monetary\s+policy|interest\s+rates?|policy\s+rates?|funds\s+rates?|'
     r'rate\s+(?:decisions?|hikes?|cuts?|announcements?))\b')
-_INFLATION_RE = re.compile(r'\b(?:cpi|pce|inflation|consumer\s+prices?)\b')
+# Indexation describes a contract. Its name alone does not request an event study.
+_INFLATION_RE = re.compile(r'\b(?:cpi|pce|inflation|consumer\s+prices?)\b(?![ -]+(?:linked|indexed|protected)\b)')
 _LABOR_RE = re.compile(
     r'\b(?:payrolls?|nonfarm|non-farm|unemployment|jobless\s+claims|'
     r'jobs?\s+reports?|employment\s+(?:reports?|situation))\b')
@@ -261,11 +262,10 @@ def _collect(state, *, paused='keep'):
                          'priority': next((n['value'] for n in profile_notes if n['kind'] == 'priority'), None),
                          'corrections': [n for n in profile_notes if n['seq'] in corrected],
                          'differences': []}
-            if finding and 'conclusion_note' in finding:
-                candidate['conclusion_note'] = finding['conclusion_note']
-            if finding and 'attempts_note' in finding:
-                candidate['attempts_note'] = finding['attempts_note']
             if finding:
+                for key in ('conclusion_note', 'support', 'attempts_note', 'shows', 'history_check'):
+                    if key in finding:
+                        candidate[key] = finding[key]
                 candidate['design']['dataset_id'] = finding.get('dataset_id')
                 candidate['design']['partition'] = finding.get('partition')
                 candidate['result'] = finding.get('result') if verified else None
@@ -319,6 +319,9 @@ def _prepare(value):
 
 @lru_cache(maxsize=16384)
 def _stem(word):
+    if word == 'banking':
+        # Banking a permit or a credit is different from a bank as policy actor.
+        return word
     if word in _ALIASES:
         return _ALIASES[word]
     if len(word) > 5 and word.endswith('ing'):
@@ -1139,6 +1142,8 @@ def _sibling(snapshot):
             'evidence_sha256': snapshot.get('evidence_sha256'),
             'partition': (snapshot.get('design') or {}).get('partition'),
             'study_status': snapshot.get('study_status'), 'conclusion': snapshot.get('conclusion'),
+            **({'history_check': snapshot['history_check']} if 'history_check' in snapshot else {}),
+            **({'support': snapshot['support']} if 'support' in snapshot else {}),
             'evidence_status': snapshot.get('evidence_status'),
             **({'attempts_note': snapshot['attempts_note']} if 'attempts_note' in snapshot else {}),
             'differences': list(snapshot.get('differences') or [])}
@@ -1225,6 +1230,22 @@ def _leader_class(query, _design, leaders):
     if _same_text(query, winner.get('question')):
         return 'exact'
     return 'equivalent'
+
+
+def _ambiguous_event(related):
+    """A reference to a common event can leave several variants equally plausible.
+
+    A missing event by itself still counts as a difference. Ask only when the same
+    event is the sole unresolved field of different otherwise compatible designs.
+    """
+    eligible = [c for _, _, c in related if c['differences'] == ['event_definition']
+                and not c['conflicts'] and not c['unaccounted_terms'] and c['unstated_event'] and _ok_run(c)]
+    if len(eligible) < 2 or eligible[0] is not related[0][2]:
+        return False
+    event = eligible[0]['saved_facets'].get('event_definition')
+    return bool(event and any(c['saved_facets'].get('event_definition') == event
+                              and c['profile_id'] != eligible[0]['profile_id']
+                              and c['design'] != eligible[0]['design'] for c in eligible[1:]))
 
 
 _RESPONSES = {
@@ -1362,6 +1383,8 @@ def _answer(query, design, reproduce, include_paused, candidates, coverage, paus
     else:
         differences = [] if leaders else list(related[0][2]['differences'])
         match = _leader_class(query, design, leaders) if leaders else 'related'
+        if not leaders and _ambiguous_event(related):
+            match = 'ambiguous'
         response = _RESPONSES[match]
         next_step = ('Review the candidate sources and resolve material differences before reuse.'
                      if match in ('ambiguous', 'related')
@@ -1395,6 +1418,9 @@ def _answer(query, design, reproduce, include_paused, candidates, coverage, paus
             fields = ', '.join(selected[0]['confirm_before_reuse'])
             next_step = f'Confirm the saved {fields} before treating the request as the same design.'
     if selected:
+        basis = [r.get('support') for r in (selected[0], *selected[0].get('sibling_runs', []))]
+        if any(item and item.get('status') == 'suspended' for item in basis):
+            next_step = 'Pause the dependent recommendation. Check the corrected supporting evidence before reusing this result.'
         next_step += (' Compare the original request with the saved design. For a match, call '
                       'jarvis_recall by profile_id and check evidence_scope. Report separate results '
                       'for each requested partition, or all matching partitions if unspecified. '
@@ -1420,4 +1446,6 @@ def _answer(query, design, reproduce, include_paused, candidates, coverage, paus
             result['warnings'] = warnings + [
                 f'{left_out} paused idea(s) left out of this search; {len(pointers)} would have matched. '
                 'Pass include_paused=true to include them, or recall one by profile_id.']
+            if any(item['conclusion'] == 'validated' for item in pointers):
+                result['warnings'].append(exposure.HISTORY_SCOPE)
     return result

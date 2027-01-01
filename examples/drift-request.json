@@ -149,6 +149,11 @@
       "count": 0,
       "note": "Nothing else was tried."
     },
-    "search": null
+    "search": null,
+    "result_type": "return_after_costs",
+    "data_version": {
+      "state": "never_revised",
+      "note": "Made up for this example."
+    }
   }
 }

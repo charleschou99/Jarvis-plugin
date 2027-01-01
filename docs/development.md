@@ -103,6 +103,10 @@ Run `python run.py list-datasets` to display source metadata. Use `python run.py
 
 A holdout event is `repeated` when it is on record, and `unknown` when it may be. It may be when a recorded row has the same instrument or issuer on the same day, whatever its type, source ID or times. It also may be when a row has the same measured values on the same day, or the same measured values for the same instrument on any day. Measured values are the numeric cells of a row without its names, IDs and times. They are compared as numbers, and only when there are at least three. Daily data whose values repeat exactly for one instrument is therefore `unknown`.
 
+A nonzero ledger trade with a distinctive trade ID, day and net amount already on record is `repeated`. Plain numeric or calendar IDs alone have little identifying power. Use a stable source pair when possible. Changed fees, booking dates or IDs can still leave evidence of reuse. See [the matching rules, checkpoint and migration guide](history.md).
+
+"Fresh" says only that this register has no earlier look at the data. Another register is not known to it.
+
 Known limits: an event whose instrument was renamed and whose values were also altered passes as new. So does an event moved to another day with altered values. An added or removed numeric column also changes the measured values. Run the same order and input IDs with `--partition holdout`. The bundled demo command records its predefined splits before running the study. Bundled CSV hashes use LF newlines and operator snapshots use the hash of the file's exact bytes.
 
 ## Langfuse per factory
@@ -114,6 +118,8 @@ Each entry in `factories.json` controls the factory's trace name, tags, environm
 Use `--trace off` for fully local execution, `--trace on` to require an explicit trace status, or the default `auto` to send when configured. Live telemetry includes redacted factory inputs, outputs, generations and contract checks. A trace outage is visible alongside the work product. Run `python run.py verify-trace RUN_ID` to check the exact root, factory identity, tags, environment, model calls and eval against Langfuse through the official npm CLI. It can be retried after ingestion. To exercise configured tracing with only synthetic fixture inputs and zero model calls, run `python demo.py --trace-fixtures`.
 
 ## P&L, risk and evidence
+
+Ledger CSVs can include `source_ledger_id` and `source_entry_id`. Supply both for a row or leave both empty. Each nonempty pair must be unique in the submitted partition, ignoring case, Unicode spelling and redundant spaces. Preserve that pair for the same source entry across exports and corrections. Every entry needs its own ID, including separate lifecycle rows for the same trade. These checks apply when a new study asks for data. Replaying a historical calculation uses its original ledger.
 
 Add `--ledger-dataset-id synthetic-ledger --marks-dataset-id synthetic-marks` when trying P&L with the bundled index example. Use a consistent reporting currency and precision across both files. Ledger lines identify date, trade and lifecycle (entry, hold, exit). Fees are positive charges, carry is positive for a cost, and dividends are signed cash flows. A source providing only net marks can set `basis=net_mark` and omit the gross components. The report identifies those contributions as unallocated net. Supply independent portfolio marks for each day, including idle days. A failed reconciliation records a material issue. The report explains consecutive gain, drawdown, recovery and flat periods and shows the contributing trades, lifecycle totals and cash flows for each. These phases describe the recorded equity path.
 
@@ -138,7 +144,7 @@ The separate Jarvis-benchmark checkout owns the runner, packets, evaluator keys 
 
 ## Research methods and generic metrics
 
-A method is an installed `recipes/<module>.py` with an `evaluate(order, rows)` function and a module docstring. A topic's recipe JSON records the module, measure, required input columns, checks, and any method-specific settings. Profile creation binds the module's content hash, and a later implementation change requires a new revision and approval. `recipes/index-options.json` and `recipes/paired_event_change.py` are a working example. A method must also be in the catalog `recipes/catalog.json`, which lists its study type, version hashes, markets, measures, units, input roles and allowed evidence. Add the new hash there when a module changes. Until then Jarvis refuses the method.
+A method is an installed `recipes/<module>.py` with an `evaluate(order, rows)` function and a module docstring. A topic's recipe JSON records the module, measure, required input columns, checks, and any method-specific settings. Profile creation binds the module's content hash, and a later implementation change requires a new revision and approval. `recipes/index-options.json` and `recipes/paired_event_change.py` are a working example. A method must also be in the catalog `recipes/catalog.json`, which lists its study type, version hashes, markets, measures, units, input roles and allowed evidence. Add the new hash there when a module changes. Until then Jarvis refuses the method. A method that is not meant for everybody goes into a [folder of its own](private-methods.md) and never into this repository.
 
 Methods default to chronological splits. No cataloged method splits by user, so `user_column` is refused; earlier user splits stay readable. Register a dataset and record the split before training. Freeze the training run before evaluating holdout. [From a question to a verdict](study-path.md) lists the checks in between.
 

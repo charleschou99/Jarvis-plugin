@@ -38,7 +38,7 @@ LENGTHS = {"dataset_id": 128, "by": 100}
 # Columns of the usual names that hold a date or a time. A method may name others, and checks them itself.
 DATED = {*exposure.AVAILABLE, *(name for pair in custody.WINDOWS for name in pair), "decision_at", "decision_time", "decision_date"}
 # Names, not measurements. A company can have the ticker NAN or INF.
-NAMED = {*exposure.WHO, *exposure.SOURCE, "event_id", "event_type", "cohort"}
+NAMED = {*exposure.WHO, *exposure.SOURCE, "event_id", "event_type", "cohort", "source_ledger_id", "source_entry_id"}
 _NOT_FINITE = re.compile(r"[+-]?(?:nan|inf|infinity)", re.I)
 _NOTHING = re.compile(r"n/?a|null|none", re.I)
 _BROKEN = re.compile(r"#(?:n/?a|div/0!|value!|ref!|num!|name\?|null!|spill!|calc!)", re.I)

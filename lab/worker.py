@@ -10,22 +10,26 @@ is killed with everything it started when the person stops the job, and also whe
 on Windows by a job object, which the system closes with this process, elsewhere by the child itself, whose standard input ends.
 The attempts, model calls and minutes are counted in the job's own records, so nothing is lost with either program.
 """
+import os
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if __name__ == "__main__":
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
+from kit import runtime
+
 import argparse
 import contextlib
 import ctypes
 import json
-import os
 from pathlib import Path
 import signal
 import socket
 import subprocess
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from kit import gate, identity
 from lab import engine, service
@@ -242,7 +246,7 @@ def environment(folder, setup):
     system = found.get("SYSTEMROOT", r"C:\Windows")
     return {**found, "PATH": f"{system}\\System32;{system}" if WINDOWS else "/usr/bin:/bin",
             **dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "MPLCONFIGDIR"), str(folder / "home")), **dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(folder / "temp")),
-            "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "JARVIS_STATE_DIR": str(service.state_dir()),
+            "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1", "JARVIS_STATE_DIR": str(service.state_dir()), **runtime.environment(),
             identity.CLIENT_ENV: "worker", identity.MODEL_ENV: setup["model"],
             "NO_PROXY": "*",  # Without it Python would take a proxy from the Windows settings.
             # RD-Agent and LiteLLM: write into this folder only, keep prompts out of the log, load no .env file, fetch no price list.
@@ -296,6 +300,8 @@ def session(lab, job, setup, python, failures):
             except OSError:
                 pass  # It has ended already, which ``watch`` sees.
             code = watch(lab, job, tree)
+            if code == runtime.CHILD_REFUSED:
+                raise SystemExit(runtime.CHANGED)
         finally:
             tree.end()
             try:
@@ -371,6 +377,8 @@ def work(lab, python, once=False):
     failures, troubles, tidy = {}, 0, True
     while True:
         pause, job = 0, None
+        if runtime.status() != "current":  # Before a job is touched or a model is asked.
+            raise SystemExit(runtime.CHANGED)
         try:
             if tidy:
                 lab.tidy()
@@ -422,6 +430,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--once", action="store_true", help="end when no job can go on")
     args = parser.parse_args(argv)
+    runtime.load()
     if gate.configured():
         raise SystemExit("Research jobs are switched off while an access policy is configured.")
     for stream in (sys.stdout, sys.stderr):

@@ -1,0 +1,40 @@
+{
+  "mcpServers": {
+    "jarvis": {
+      "command": "uv",
+      "args": ["run", "--script", "server.py"],
+      "cwd": "./",
+      "env_vars": [
+        "JARVIS_ALERT_DIR",
+        "JARVIS_APPROVED_BUILD",
+        "JARVIS_ARCHIVED_REPLAY",
+        "JARVIS_DATASETS_FILE",
+        "JARVIS_DECISIONS_DIR",
+        "JARVIS_DESK",
+        "JARVIS_DESTINATION",
+        "JARVIS_EXPORT_DESTINATION",
+        "JARVIS_EXPORT_DIR",
+        "JARVIS_EXPOSURE_FILE",
+        "JARVIS_EXPOSURE_AUTHORITY",
+        "JARVIS_HISTORY_ANCHOR",
+        "JARVIS_GRAPH",
+        "JARVIS_IMPORT_DIR",
+        "JARVIS_LIMITS_FILE",
+        "JARVIS_POLICY_FILE",
+        "JARVIS_POLICY_SIGNERS",
+        "JARVIS_PORTABLE_LATEST",
+        "JARVIS_PRINCIPAL",
+        "JARVIS_PRIVATE_METHODS",
+        "JARVIS_PRIVATE_METHODS_SHA256",
+        "JARVIS_PURPOSE",
+        "JARVIS_RESEARCH_DATA",
+        "JARVIS_RESEARCH_PYTHON",
+        "JARVIS_SERVICE",
+        "JARVIS_STATE_DIR",
+        "JARVIS_WORKSPACE",
+        "JARVIS_WORKSPACE_DATA_CLASS",
+        "UV_PYTHON"
+      ]
+    }
+  }
+}

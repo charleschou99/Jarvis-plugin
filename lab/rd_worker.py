@@ -5,13 +5,13 @@ From RD-Agent, unchanged: the loop with its steps and saved sessions (RDLoop, Lo
 Ours: the scenario, one Qlib formula instead of several LaTeX factors, a coder that writes no code, a runner that asks Jarvis,
 and feedback in which the number decides. RD-Agent's code generation, Qlib runner, Docker, web pages and pickled log are not used.
 """
-from pathlib import Path
 import os
 import sys
 
 if __name__ == "__main__":
     # First the ties to the supervisor and the guard, then RD-Agent. Everything below is loaded as ``lab.rd_worker``, the name that saved sessions use.
-    sys.path[0] = str(Path(__file__).resolve().parents[1])
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    sys.dont_write_bytecode, sys.pycache_prefix = True, os.path.join(os.path.abspath(__file__), "no-bytecode")
     from lab import engine, worker
     task = worker.receive()
     worker.guard(task["host"], task["port"], os.environ.get(engine.PYTHON_ENV, ""))
@@ -22,6 +22,7 @@ if __name__ == "__main__":
 
 import asyncio
 from importlib.metadata import version
+from pathlib import Path
 import json
 import re
 import shutil

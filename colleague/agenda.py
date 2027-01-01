@@ -2,7 +2,7 @@
 
 import re
 
-from kit import profiles, specification
+from kit import methods, profiles, specification
 from kit.store import digest
 
 from .briefing import render
@@ -49,7 +49,7 @@ def _brief(event, old):
         "ready",
         profiles.NEEDS_IMPLEMENTATION,
         profiles.IMPLEMENTATION_CHANGED,
-    ) and not str(execution).startswith(specification.CONFLICT):
+    ) and not str(execution).startswith((specification.CONFLICT, methods.NOT_LOADED)):
         raise ValueError("Unknown or inconsistent framing status.")
     if execution == "ready":
         method = body.get("analysis_method")

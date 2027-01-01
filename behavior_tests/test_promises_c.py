@@ -211,10 +211,11 @@ $selected = if ($me.StartsWith("*")) { $me.Substring(1) } else {
 }
 if ($selected -eq $env:JARVIS_TEST_ACCOUNT) { [Console]::WriteLine("guide-account-matched") }
 '''
-        # Report only numeric diagnostics. The PowerShell error text can contain account names or paths.
+        # The PowerShell error text can contain account names or paths.
         trap = r'''trap {
-    [Console]::WriteLine(('guide-error line={0} category={1} code={2}' -f
-        $_.InvocationInfo.ScriptLineNumber, [int]$_.CategoryInfo.Category, $_.Exception.HResult))
+    [Console]::WriteLine(('guide-error line={0} category={1} code={2} type={3}' -f
+        $_.InvocationInfo.ScriptLineNumber, [int]$_.CategoryInfo.Category,
+        $_.Exception.GetBaseException().HResult, $_.Exception.GetType().Name))
     exit 1
 }
 '''
@@ -223,7 +224,7 @@ if ($selected -eq $env:JARVIS_TEST_ACCOUNT) { [Console]::WriteLine("guide-accoun
                                   env={**os.environ, "JARVIS_TEST_ACCOUNT": user}, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             raise self.failureException("Custody guide Step 2 timed out") from None
-        failure = re.search(rb"guide-error line=[0-9]+ category=[0-9]+ code=-?[0-9]+", done.stdout)
+        failure = re.search(rb"guide-error line=[0-9]+ category=[0-9]+ code=-?[0-9]+ type=[a-zA-Z]+Exception", done.stdout)
         self.assertEqual((done.returncode, bool(done.stderr.strip())), (0, False),
                          failure[0].decode() if failure else "Custody guide Step 2 failed during setup")
         self.assertTrue(b"guide-account-matched" in done.stdout.splitlines(), "Step 2 selected a different account from the test process")

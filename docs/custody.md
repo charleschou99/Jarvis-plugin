@@ -60,11 +60,11 @@ $base = "C:\JarvisCustody"
     $custodian = Get-JarvisSid $keeper
     if ($reader -eq $custodian) { throw "Jarvis and the custodian need separate accounts." }
     if (Test-Path -LiteralPath $base) { throw "The custody folder already exists. Stop here." }
-    New-Item -ItemType Directory -Path $base | Out-Null
-    $folders = "program", "incoming", "vault", "inbox"
-    foreach ($name in $folders) { New-Item -ItemType Directory -Path "$base\$name" | Out-Null }
+    $root = New-Item -ItemType Directory -Path $base
 
-    foreach ($name in @(".") + $folders) {
+    # Protect each child before restricting its parent.
+    foreach ($name in "program", "incoming", "vault", "inbox", ".") {
+        $folder = if ($name -eq ".") { $root } else { New-Item -ItemType Directory -Path "$base\$name" }
         $acl = [Security.AccessControl.DirectorySecurity]::new()
         $acl.SetAccessRuleProtection($true, $false)
         Grant-JarvisAccess (Get-JarvisSid "*S-1-5-32-544") FullControl
@@ -88,14 +88,17 @@ $base = "C:\JarvisCustody"
                 Grant-JarvisAccess (Get-JarvisSid "*S-1-3-0") FullControl "ObjectInherit,ContainerInherit" InheritOnly
             }
         }
-        $path = Join-Path $base $name
         $expected = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        Set-Acl -LiteralPath $path -AclObject $acl
-        $saved = Get-Acl -LiteralPath $path
+        if ($PSVersionTable.PSEdition -eq "Desktop") {
+            $folder.SetAccessControl($acl)
+        } else {
+            [IO.FileSystemAclExtensions]::SetAccessControl($folder, $acl)
+        }
+        $saved = [Security.AccessControl.DirectorySecurity]::new($folder.FullName, "Access")
         $actual = $saved.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
         $fields = "IdentityReference", "FileSystemRights", "AccessControlType", "InheritanceFlags", "PropagationFlags", "IsInherited"
         if (-not $saved.AreAccessRulesProtected -or (Compare-Object $expected $actual -Property $fields)) {
-            throw "The permissions on $path differ from the request. Stop here."
+            throw "The permissions on $($folder.FullName) differ from the request. Stop here."
         }
     }
 }

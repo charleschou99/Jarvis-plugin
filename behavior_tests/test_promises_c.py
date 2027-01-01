@@ -55,48 +55,6 @@ def printed(call, *arguments):
     return code or 0, out.getvalue(), err.getvalue()
 
 
-def _vault_permissions(held, user, groups):
-    """Inspect only the failed temporary fixture. Report access categories, never identities or paths."""
-    vault = held.parent
-    labels = {False: "allowed", True: "denied", None: "unknown"}
-    probes = (("list", vault, custody.READ), ("create", vault, custody.WRITE),
-              ("change-permissions", vault, custody.TAKE_OVER[0]),
-              ("file-read", held, custody.READ), ("file-write", held, custody.WRITE))
-    summary = []
-    for name, path, mask in probes:
-        try:
-            summary.append(f"{name}={labels[custody._refused(path, mask)]}")
-        except Exception:
-            summary.append(f"{name}=unknown")
-    try:
-        import ntsecuritycon as rights
-        import win32security as security
-
-        roles = {"S-1-5-20": "keeper", custody.SYSTEM: "system", custody.ALL_FILES[0]: "admin",
-                 custody.ALL_FILES[1]: "backup", user: "self"}
-        descriptor = security.GetFileSecurity(str(vault), security.DACL_SECURITY_INFORMATION | security.OWNER_SECURITY_INFORMATION)
-        owner = security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner())
-        summary.append("owner=" + roles.get(owner, "other"))
-        acl = descriptor.GetSecurityDescriptorDacl()
-        entries = []
-        for index in range(acl.GetAceCount() if acl is not None else 0):
-            (kind, flags), mask, *rest = acl.GetAce(index)
-            if flags & security.INHERIT_ONLY_ACE or not mask & (rights.FILE_ADD_FILE | rights.GENERIC_WRITE | rights.GENERIC_ALL):
-                continue
-            sid = security.ConvertSidToStringSid(rest[-1])
-            role = roles.get(sid, "other")
-            if sid in groups:
-                role += "+enabled" if groups[sid] & 4 else "+disabled"
-            origin = "inherited" if flags & security.INHERITED_ACE else "explicit"
-            action = {security.ACCESS_ALLOWED_ACE_TYPE: "allow", security.ACCESS_DENIED_ACE_TYPE: "deny"}.get(kind, "other")
-            entries.append(f"{origin}/{action}/{role}")
-        summary.append("create-rules=" + (",".join(entries) or ("null-acl" if acl is None else "none")))
-    except Exception:
-        # Diagnostics must never replace the original failure or leak an operating-system error.
-        summary.append("create-rules=unavailable")
-    return " ".join(summary)
-
-
 # ---------------------------------------------------------------- docs/custody.md, registering a file
 
 class Registering(test_register.RegisterCase):
@@ -256,13 +214,9 @@ if ($selected -eq $env:JARVIS_TEST_ACCOUNT) { [Console]::WriteLine("guide-accoun
         self.assertEqual((done.returncode, bool(done.stderr.strip())), (0, False), "Custody guide Step 2 failed during setup")
         self.assertTrue(b"guide-account-matched" in done.stdout.splitlines(), "Step 2 selected a different account from the test process")
         elevated = any(groups.get(group, 0) & 4 for group in custody.ALL_FILES)
-        try:
-            with self.assertRaises(PermissionError):
-                held.write_bytes(b"planted")
-        except self.failureException:
-            detail = _vault_permissions(held, user, groups)
-            raise self.failureException("Step 2 allowed file creation in the vault before the fixture grant "
-                                        f"(administrator or backup operator enabled: {elevated}). {detail}") from None
+        with self.assertRaises(PermissionError, msg="Step 2 allowed file creation in the vault before the fixture grant "
+                                                   f"(administrator or backup operator enabled: {elevated})"):
+            held.write_bytes(b"planted")
         # The custodian would put the file there. This account made the folder, so it may give itself the right to add one, which no file inherits.
         grant = subprocess.run(["icacls", str(base / "vault"), "/grant", f"*{user}:(WD)"], capture_output=True)
         self.assertEqual(grant.returncode, 0, "Could not grant file creation in the temporary vault")

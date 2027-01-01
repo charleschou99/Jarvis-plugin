@@ -48,9 +48,12 @@ $keeper = "$env:COMPUTERNAME\jarvis-custodian"
 $base = "C:\JarvisCustody"
 & {
     $ErrorActionPreference = "Stop"
-    function Set-JarvisFolderAccess {
-        icacls.exe @args
+    function Set-JarvisFolderAccess($path) {
+        icacls.exe $path /reset
+        if ($LASTEXITCODE -ne 0) { throw "Could not reset permissions. Stop here." }
+        icacls.exe $path /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" @args
         if ($LASTEXITCODE -ne 0) { throw "Could not set permissions. Stop here." }
+        if (-not (Get-Acl -LiteralPath $path).AreAccessRulesProtected) { throw "Folder still inherits permissions. Stop here." }
     }
 
     if (Test-Path -LiteralPath $base) { throw "The custody folder already exists. Stop here." }
@@ -58,12 +61,11 @@ $base = "C:\JarvisCustody"
     $folders = "program", "incoming", "vault", "inbox"
     foreach ($name in $folders) { New-Item -ItemType Directory -Path "$base\$name" | Out-Null }
 
-    Set-JarvisFolderAccess $base /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "${keeper}:(OI)(CI)RX" "${me}:RX"
-    # Start each empty folder with only the permissions inherited from the secured parent.
-    foreach ($name in $folders) { Set-JarvisFolderAccess "$base\$name" /reset }
-    Set-JarvisFolderAccess "$base\incoming" /grant "${keeper}:(OI)(CI)M"
-    Set-JarvisFolderAccess "$base\vault" /grant "${keeper}:(OI)(CI)F" "${me}:(OI)(CI)(RC,RA,S)"
-    Set-JarvisFolderAccess "$base\inbox" /grant "${keeper}:(OI)(CI)M" "${me}:(OI)(CI)RX" "${me}:(WD)" "*S-1-3-0:(OI)(CI)(IO)F"
+    Set-JarvisFolderAccess $base "${keeper}:(OI)(CI)RX" "${me}:RX"
+    Set-JarvisFolderAccess "$base\program" "${keeper}:(OI)(CI)RX"
+    Set-JarvisFolderAccess "$base\incoming" "${keeper}:(OI)(CI)M"
+    Set-JarvisFolderAccess "$base\vault" "${keeper}:(OI)(CI)F" "${me}:(OI)(CI)(RC,RA,S)"
+    Set-JarvisFolderAccess "$base\inbox" "${keeper}:(OI)(CI)M" "${me}:(OI)(CI)RX" "${me}:(WD)" "*S-1-3-0:(OI)(CI)(IO)F"
 }
 ```
 

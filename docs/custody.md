@@ -97,7 +97,8 @@ $base = "C:\JarvisCustody"
         $saved = [Security.AccessControl.DirectorySecurity]::new($folder.FullName, "Access")
         $actual = $saved.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
         $fields = "IdentityReference", "FileSystemRights", "AccessControlType", "InheritanceFlags", "PropagationFlags", "IsInherited"
-        if (-not $saved.AreAccessRulesProtected -or (Compare-Object $expected $actual -Property $fields)) {
+        # Compare individual rules, since the collections themselves do not expose the rule fields.
+        if (-not $saved.AreAccessRulesProtected -or (Compare-Object @($expected) @($actual) -Property $fields)) {
             throw "The permissions on $($folder.FullName) differ from the request. Stop here."
         }
     }

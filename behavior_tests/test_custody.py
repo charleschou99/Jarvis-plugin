@@ -685,16 +685,49 @@ class Status(CustodyCase):
 def locked_file(path, readable=False):
     """Take away the right to read a file, or only the right to change it, and give it back."""
     if os.name == "nt":
-        user = custody._account()[0]
-        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r", f"*{user}:" + ("RX" if readable else "(RC,RA,S)")], check=True, capture_output=True)
-        undo = ["icacls", str(path), "/reset"]
-    else:
-        mode = path.stat().st_mode
-        path.chmod(0o444 if readable else 0)
+        # Replace the whole DACL. A grant to a group can otherwise leave the file readable.
+        text, number, pointer, ref = ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.byref
+        get = custody._api("advapi32", "GetNamedSecurityInfoW", number, text, number, number, *[pointer] * 5)
+        put = custody._api("advapi32", "SetNamedSecurityInfoW", number, text, number, number, *[pointer] * 4)
+        flags = custody._api("advapi32", "GetSecurityDescriptorControl", ctypes.c_int, pointer, pointer, pointer)
+        parse = custody._api("advapi32", "ConvertStringSecurityDescriptorToSecurityDescriptorW", ctypes.c_int, text, number, pointer, pointer)
+        dacl_of = custody._api("advapi32", "GetSecurityDescriptorDacl", ctypes.c_int, pointer, pointer, pointer, pointer)
+        free = custody._api("kernel32", "LocalFree", pointer, pointer)
+        file, dacl, protected, inherit = 1, 4, 0x80000000, 0x20000000
+
+        def apply(access, protection):
+            error = put(str(path), file, dacl | protection, None, None, access, None)
+            if error:
+                raise ctypes.WinError(error)
+
+        old, original, new, locked = pointer(), pointer(), pointer(), pointer()
+        control, revision, present, defaulted = ctypes.c_uint16(), number(), number(), number()
+        rights = "FRFX" if readable else "0x120080"  # RX or read control, read attributes and synchronize
+        descriptor = f"D:P(A;;{rights};;;{custody._account()[0]})"
+        with ExitStack() as cleanup:
+            error = get(str(path), file, dacl, None, None, ref(original), None, ref(old))
+            if error:
+                raise ctypes.WinError(error)
+            cleanup.callback(free, old)
+            if not flags(old, ref(control), ref(revision)) or not parse(descriptor, 1, ref(new), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            cleanup.callback(free, new)
+            if not dacl_of(new, ref(present), ref(locked), ref(defaulted)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not locked:
+                raise AssertionError("Missing test file permissions")
+            apply(locked, protected)
+            try:
+                yield
+            finally:
+                apply(original, protected if control.value & 0x1000 else inherit)  # SE_DACL_PROTECTED
+        return
+    mode = path.stat().st_mode
+    path.chmod(0o444 if readable else 0)
     try:
         yield
     finally:
-        subprocess.run(undo, check=True, capture_output=True) if os.name == "nt" else path.chmod(mode)
+        path.chmod(mode)
 
 
 def directory_link(link, target):
